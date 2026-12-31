@@ -198,8 +198,9 @@ def _envelope(command, op, report):
 
 
 def _open(args, result):
+    """Open the dashboard's address. True when a browser took it."""
     if args.no_open or not result.get("dashboard") or result["state"]["service"] != "running":
-        return
+        return False
     url = result["dashboard"]["url"]
     warnings = result["warnings"]
     headless = any(os.environ.get(k) for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
@@ -207,26 +208,29 @@ def _open(args, result):
     if headless or not desktop:
         if args.open:
             warnings.append("No usable local desktop; use the printed URL or SSH forwarding.")
-        return
+        return False
     if (args.json or args.non_interactive) and not args.open:
-        return
+        return False
     opener = shutil.which("xdg-open")
     if not opener:
         warnings.append("browser_open_failed: no browser opener; use the printed URL.")
-        return
+        return False
     try:
         # A launched browser may inherit the opener's streams and outlive it. Never capture them.
         opened = subprocess.run([opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=15, check=False)
         if opened.returncode == 0:
-            return
+            return True
     except (OSError, subprocess.TimeoutExpired):
         pass
     warnings.append("browser_open_failed: use the printed URL; service remains available.")
+    return False
 
 
 def cmd_setup(args):
-    result, _ = install.run_setup(args)
+    with prompt.task("Setting up AIRA", "AIRA is installed and running.") as work:
+        result, _ = install.run_setup(args)
+        work.failed = result["outcome"] != "ok"
     if result["state"]["service"] == "running":
         if result["state"]["configuration"] == "setup_required":
             result["nextAction"] = {
@@ -311,10 +315,13 @@ def main(argv=None, repo_root=None):
     op = operations.new_operation_id()
     command = "cli"
     use_json = "--json" in raw
+    prompt.force_plain(use_json or "--non-interactive" in raw)
     try:
         args = build_parser().parse_args(raw)
         command = args.command or "cli"
         use_json = args.json
+        # Also for an abbreviated flag, which only the parser knows.
+        prompt.force_plain(use_json or args.non_interactive)
         args.repo_root = repo_root or launcher.repo_root_for(Path(__file__).resolve())
         if command == "setup":
             result = cmd_setup(args)

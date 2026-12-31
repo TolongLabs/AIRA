@@ -576,7 +576,7 @@ The owner site: its front end, write protection, hosting and footer editing. 15 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 32 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 33 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
@@ -612,6 +612,7 @@ Images, deploys, repository process, records of failures and retention checks. 3
 | ADR-0263 | 2026-12-30 | [Hold Messages While the Core Restarts][ADR-0263]                      | Accepted                 |
 | ADR-0265 | 2026-12-30 | [Offer Update Notices That Only the CLI Shows][ADR-0265]               | Accepted                 |
 | ADR-0284 | 2027-01-01 | [Check the Install Documents With a CommonMark Parser][ADR-0284]       | Accepted                 |
+| ADR-0286 | 2027-01-01 | [Draw the Guided Setup as One Thread][ADR-0286]                        | Accepted                 |
 
 [ADR-0163]: 0163-build-one-container-image-per-tagged-release.md
 [ADR-0164]: 0164-deploy-every-merge-to-main-through-a-self-hosted-runner.md
@@ -645,6 +646,7 @@ Images, deploys, repository process, records of failures and retention checks. 3
 [ADR-0263]: 0263-hold-messages-while-the-core-restarts.md
 [ADR-0265]: 0265-offer-update-notices-that-only-the-cli-shows.md
 [ADR-0284]: 0284-check-the-install-documents-with-a-commonmark-parser.md
+[ADR-0286]: 0286-draw-the-guided-setup-as-one-thread.md
 
 ## Search Depth
 

@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import compose, install, update
+from . import compose, install, prompt, update
 from .result import (
     CommandError, args_error, conflict_error, error_envelope, ok_envelope, operational_error, prereq_error, progress,
 )
@@ -885,6 +885,16 @@ def _detail(home, manifest, planned, applied):
     }
 
 
+def plan_rows(detail):
+    """The plan as the owner reads it."""
+    return [
+        ("Directory", detail["directory"]), ("Image", detail["imageId"][:19]), ("Bundle", detail["bundleId"][:12]),
+        ("Revision", detail["revision"]), ("Files", ", ".join(detail["files"])), ("Download", detail["download"]),
+        ("Disk", f"at least {detail['diskRequiredBytes'] // 1024 ** 3} GiB free"), ("Project", detail["project"]),
+        ("Network", detail["network"]),
+    ]
+
+
 def _fetch(bundle, staging):
     base = f"https://{SOURCE_HOST}/{SOURCE_REPOSITORY}/{bundle['revision']}/{bundle['source']}/"
     for name, digest in sorted(bundle["files"].items()):
@@ -1313,10 +1323,15 @@ def _status(home, manifest):
     }
 
 
-def _confirm(args, prompt, detail):
+def _confirm(args, question, detail, verb, rows):
     if args.yes:
         return
-    sys.stderr.write(json.dumps(detail, indent=2, sort_keys=True) + f"\n{prompt} [y/N] ")
+    if prompt.styled():
+        prompt.show_plan(rows)
+        if prompt.confirm(question, verb):
+            return
+        raise conflict_error("whatsapp_declined", "No change was made.")
+    sys.stderr.write(json.dumps(detail, indent=2, sort_keys=True) + f"\n{question} [y/N] ")
     sys.stderr.flush()
     if sys.stdin.readline().strip().lower() not in ("yes", "y"):
         raise conflict_error("whatsapp_declined", "No change was made.")
@@ -1360,8 +1375,9 @@ def _run(args, home, manifest):
         if args.apply:
             asked = not planned["unchanged"]
             if asked:
-                _confirm(args, "Prepare and start the WhatsApp runtime?", detail)
-            planned, detail = apply_reviewed(args, home, detail, shown, asked)
+                _confirm(args, "Prepare and start the WhatsApp runtime?", detail, "Prepare", plan_rows(detail))
+            with prompt.task("Preparing the WhatsApp runtime", "The WhatsApp runtime is running."):
+                planned, detail = apply_reviewed(args, home, detail, shown, asked)
         return planned["report"], detail
 
     root = home / "whatsapp"
@@ -1383,7 +1399,9 @@ def _run(args, home, manifest):
 
     entries, _, shown, detail = inventory()
     if args.apply and (entries or _present(root)):
-        _confirm(args, "Remove the WhatsApp runtime and delete its session?", detail)
+        _confirm(args, "Remove the WhatsApp runtime and delete its session?", detail, "Remove", [
+            ("Directory", detail["directory"]), ("Project", detail["project"] or "none"),
+            ("Deletes", ", ".join(detail["paths"]) or "nothing")])
         with install.DeployLock(home):
             manifest = install.read_manifest(home)
             _require_standalone(manifest)  # It can have changed while the lock was waited for.
@@ -1408,6 +1426,6 @@ def run_whatsapp(args, op):
         return error_envelope(COMMAND, op, err)
     result = ok_envelope(COMMAND, op, report["state"], report["checks"], report["warnings"], report["dashboard"])
     result["whatsapp"] = detail
-    if not args.json:
+    if not args.json and not prompt.styled():
         sys.stdout.write("whatsapp: " + json.dumps(detail, indent=2, sort_keys=True) + "\n")
     return result

@@ -7,7 +7,9 @@ No raw subprocess output, secret, token or environment ever enters either.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import sys
 from dataclasses import dataclass
 
@@ -28,6 +30,7 @@ from . import (
 )
 
 from .pack_output import render_pack_human
+from . import prompt
 from .prompt import wrap
 
 START_TITLES = {
@@ -187,51 +190,120 @@ def emit(envelope: dict, as_json: bool) -> int:
 
 
 def progress(message: str) -> None:
-    sys.stderr.write(f"aira: {message}\n")
+    if prompt.progressed(message):
+        return
+    # A terminal that is gone must not end the work that this line reports on.
+    with contextlib.suppress(OSError):
+        sys.stderr.write(f"aira: {message}\n")
 
 
 def _render_start(envelope: dict) -> None:
     """The guided start's own report, at most 60 columns. The other commands' state line is wider than that."""
-    def write(stream, text, indent=""):
-        stream.write("\n".join(wrap(text, indent)) + "\n")
+    styled = prompt.styled()
+
+    def write(stream, text, indent="", sign=""):
+        if styled:
+            lead = prompt.paint(*sign) + "  " if sign else "   "
+            text = ("\n   ".join(wrap(text, indent, prompt.WIDTH - 3)))
+            stream.write((lead + text if text else prompt.RAIL) + "\n")
+        else:
+            stream.write("\n".join(wrap(text, indent)) + "\n")
+
+    failed, warned = (prompt.RED, prompt.FAILED), (prompt.YELLOW, prompt.NOTICE)
 
     if envelope.get("outcome") != "ok":
         err = envelope.get("error", {})
-        write(sys.stderr, f"error [{err.get('code', 'unknown')}]: {err.get('message', '')}")
+        write(sys.stderr, f"error [{err.get('code', 'unknown')}]: {err.get('message', '')}", sign=failed)
         if err.get("recovery"):
             # A second line is a command to copy, which stays in one piece.
             text, _, command = err["recovery"].partition("\n")
             write(sys.stderr, f"Recovery: {text}")
             if command:
-                sys.stderr.write(f"  {command}\n")
+                sys.stderr.write(f"{'' if styled else '  '}{command}\n")
         write(sys.stderr, f"Log: {err.get('log')}")
     view = envelope.get("start")
     dashboard = (envelope.get("dashboard") or {}).get("url")
     if view and envelope.get("outcome") == "ok":
         step = view["step"]
-        write(sys.stdout, "")
+        if not styled or step != "complete":  # The last finished step has left an empty line.
+            write(sys.stdout, "")
         if step == "complete":
-            write(sys.stdout, "Setup is finished.")
+            write(sys.stdout, "Setup is finished.", sign=(prompt.GREEN, prompt.DONE))
         else:
-            write(sys.stdout, f"{'Paused at' if view['paused'] else 'Step'}: {START_TITLES[step]}")
+            write(sys.stdout, f"{'Paused at' if view['paused'] else 'Step'}: {START_TITLES[step]}",
+                  sign=(prompt.DIM, "└"))
             done = ", ".join(START_TITLES[name] for name in view["completed"])
-            if done:
+            if done and not styled:  # The styled form still shows each finished step.
                 write(sys.stdout, f"Done: {done}")
         label = "Resume with" if view["paused"] and view["next"].startswith("aira start") else "Next"
         if view["next"].startswith("aira ") and " --home " in view["next"]:
             # A command to copy stays in one piece, whatever its path holds.
-            sys.stdout.write(f"{label}: {view['next']}\n")
+            sys.stdout.write(f"{'   ' if styled else ''}{label}: {view['next']}\n")
         else:
             write(sys.stdout, f"{label}: {view['next']}")
         if dashboard:
             write(sys.stdout, f"Dashboard: {dashboard}")
     for warning in envelope.get("warnings", []):
-        write(sys.stdout, f"Warning: {warning}")
+        write(sys.stdout, f"Warning: {warning}", sign=warned)
+
+
+def _words(name: str) -> str:
+    """`publicUrl` as `Public url`."""
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|_", " ", name)
+    return spaced[:1].upper() + spaced[1:].lower()
+
+
+def _plain_value(value) -> str:
+    if isinstance(value, list):
+        return ", ".join(map(_plain_value, value)) or "none"
+    if isinstance(value, dict):
+        return ", ".join(f"{_words(key).lower()} {_plain_value(item)}" for key, item in value.items()) or "none"
+    return {"True": "yes", "False": "no", "None": "not reported"}.get(str(value), str(value))
+
+
+def _render_styled(envelope: dict) -> None:
+    """The report of a setup command in the form of the guided start. It says what the plain report says."""
+    command, state, ok = envelope["command"], envelope["state"], envelope["outcome"] == "ok"
+    if not ok:
+        err = envelope["error"]
+        prompt.mark(prompt.FAILED, f"error [{err['code']}]: {err['message']}")
+        if err.get("recovery"):
+            text, _, copied = err["recovery"].partition("\n")
+            prompt.say(f"Recovery: {text}")
+            if copied:
+                prompt.copy(copied)
+        prompt.say(f"Log: {err['log']}")
+    for check in envelope["checks"]:
+        status = check.get("status") or ("pass" if check.get("ok") else "fail")
+        reason = f" ({check['reason']})" if check.get("reason") else ""
+        prompt.mark(prompt.DONE if status == "pass" else prompt.NOTICE,
+                    f"Check {status}: {_words(check.get('name', '?')).lower()}{reason}")
+        if check.get("recovery"):
+            prompt.say(f"Recovery: {check['recovery']}")
+    if command in envelope:
+        prompt.show_plan([(_words(key), _plain_value(value)) for key, value in envelope[command].items()],
+                         title=_words(command))
+    prompt.show_plan([(_words(key), _plain_value(value)) for key, value in state.items()], title="State")
+    for warning in envelope["warnings"]:
+        prompt.mark(prompt.NOTICE, f"Warning: {warning}")
+    dashboard = envelope.get("dashboard") or {}
+    if dashboard.get("url"):
+        prompt.say("Dashboard:")
+        prompt.copy(dashboard["url"])
+        if dashboard.get("forwarding"):
+            prompt.copy(dashboard["forwarding"])
+    # The agents setup has already said its next action.
+    if envelope.get("nextAction") and command != "agents":
+        prompt.say(envelope["nextAction"]["message"])
+    prompt.mark("└", "Done." if ok else "Not finished.")
 
 
 def render_human(envelope: dict) -> None:
     if envelope.get("command") == "start":
         _render_start(envelope)
+        return
+    if envelope.get("command") in ("setup", "whatsapp", "agents") and prompt.styled():
+        _render_styled(envelope)
         return
     state = envelope.get("state", {})
     if envelope.get("command") == "login" and envelope.get("outcome") == "ok":

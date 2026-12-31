@@ -139,12 +139,38 @@ whether it is online, is `service_unavailable`.
   `aira start` tells the owner to run carries the same `--home`, also in `next`, in a warning and in a recovery text.
   No punctuation follows such a path.
 - `SIGTERM` and `SIGHUP` pause too. `--open` and `--no-open` work as for `aira dashboard`. The command never passes the
-  sign-in link to the browser opener.
-- It uses the terminal's own colors, marks the highlighted choice with a character and not by color alone, honors
-  `NO_COLOR`, works at 60 columns, and restores the terminal mode on every exit, also after a signal or an error.
+  sign-in link to the browser opener. When a browser took the page, the command says on which desktop it was opened
+  and prints the address, because the owner may look at another desktop.
+- It works at 60 columns, and restores the terminal mode on every exit, also after a signal or an error.
+- Before each question about a plan, one line says what comes next and that nothing changes until the owner chooses it.
 - `--no-open` prints the sign-in link and opens nothing. Over SSH the command prints the tunnel command of `aira login`.
 - Without a terminal on both input and output, or with `--json` or `--non-interactive`, the command asks and changes
   nothing. It reports the current step and the command or page that comes next.
+
+### Styled Form
+
+On a terminal that can show it, the command draws one connected thread. Everything else gets the plain form: the same
+words, without color or moving lines. The styled form never says something that the plain form does not say, except
+what a finished step chose.
+
+- **Signs.** A rail on the left connects the steps. `✓` is done, `◆` is the current step, `○` waits, `▲` is a warning or
+  unfinished work, and `✖` is an error. The head of a step also says its number in words. No state depends on color.
+- **Finished Steps.** A finished step folds into one line that says what was chosen. Its plan, its questions and its
+  sign-in link leave the screen. A step that is higher than the window, or a window that changed its width, keeps its
+  lines.
+- **Plans.** A plan stands in a frame with aligned labels. The frame has no right side, because a path or an address is
+  never broken.
+- **Long Work.** A download, a start and a wait show one moving line. An installation or a preparation ends it as done
+  or as not finished.
+- **Lines to Copy.** An address or a command that stands alone has no rail beside it.
+- **Banner.** AIRA's name is drawn once, when the run starts on a computer without AIRA.
+- **When.** Input, output and errors all go to one terminal of at least 60 columns, its locale is UTF-8, and `TERM` is
+  neither `dumb` nor `linux`. `NO_COLOR` or `AIRA_PLAIN`, set to any value, selects the plain form; `AIRA_PLAIN` is
+  for screen readers. `--json` and `--non-interactive` never use the styled form.
+
+`aira setup`, `aira whatsapp` and `aira agents` use the same signs, frames and moving line under the same conditions.
+There a question before a change has **Change Nothing** first. In the plain form they print and ask what they always
+did.
 
 ## Start Results
 

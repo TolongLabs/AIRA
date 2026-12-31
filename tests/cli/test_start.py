@@ -136,7 +136,8 @@ def _child(root, argv):
         if state["planRefuses"]:
             raise prereq_error("image_unsupported", "The installed image has no managed WhatsApp runtime.",
                                "Run aira update.")
-        return {"report": None, "bundle": {"id": "b" * 64, "revision": "1" * 40, "files": {"bridge.js": ""}},
+        return {"report": install.observe(home, manifest, strict=True),
+                "bundle": {"id": "b" * 64, "revision": "1" * 40, "files": {"bridge.js": ""}},
                 "treeId": None, "identity": ["fixture"],
                 "unchanged": (state["prepared"] or state["linked"])
                 and state["runtime"].get("container", "running") == "running"
@@ -731,10 +732,6 @@ class JourneyTests(Base):
         self.assertNotRegex(plain.raw.decode(), r"\x1b\[[0-9;]*m")
         self.assertIn("> Open the Model Page", plain.text)
         self.assertIn("  Pause", plain.text)
-        colored = self.start()
-        colored.ask("Open the model page?", ESC)
-        self.assertEqual(colored.finish(), 0)
-        self.assertRegex(colored.raw.decode(), r"\x1b\[3[0-7]m")
 
 
 class BoundaryTests(Base):

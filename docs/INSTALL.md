@@ -101,7 +101,8 @@ Only the installation and the WhatsApp runtime change the computer, and neither 
 goes back from a plan that you have to confirm. Everywhere else it pauses, as at the question about the reply and while
 the command waits. **Ctrl+C** pauses. During an installation or a preparation, it interrupts
 that command, which is safe to repeat. Run `aira start` again to continue at the first unfinished step. The terminal
-never asks for a key, a pairing code or a phone number. The [guided start contract](trd/guided-start.md) has the full
+never asks for a key, a pairing code or a phone number. For a screen reader, start it as `AIRA_PLAIN=1 ./aira start`:
+it then prints plain lines without signs or moving text. The [guided start contract](trd/guided-start.md) has the full
 rules.
 
 ## Installation and State

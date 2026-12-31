@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from . import agents_connector, agents_owner, agents_setup, compose, install, standalone_agents, whatsapp
+from . import agents_connector, agents_owner, agents_setup, compose, install, prompt, standalone_agents, whatsapp
 from .result import (
     CommandError, args_error, conflict_error, error_envelope, ok_envelope, operational_error, prereq_error,
 )
@@ -22,6 +22,11 @@ POLICY = """Before you sign in, in the Tailscale admin console:
        "tagOwners": { "tag:aira-agents": ["autogroup:admin"] },
        "nodeAttrs": [ { "target": ["tag:aira-agents"], "attr": ["funnel"] } ]
      Remove any "funnel" grant to "autogroup:member" that you do not need."""
+PLAN_LABELS = (
+    ("providerAccount", "Account"), ("publicUrl", "Address"), ("readsInTransit", "Can read"), ("project", "Project"),
+    ("containers", "Containers"), ("publishedPorts", "Ports"), ("configChanges", "Settings"), ("adapter", "Gateway"),
+    ("coreRestarts", "Restarts"),
+)
 SIGN_OUT = "Changing the address later signs everyone out."
 # The provider states that prove there is no sign-in. Any other but Running proves nothing.
 SIGNED_OUT = ("NeedsLogin", "NeedsMachineAuth", "Stopped", "NoState")
@@ -82,10 +87,13 @@ def _envelope(op, detail, checks=None, warnings=None):
     return result
 
 
-def _confirm(args, host, question, code):
+def _confirm(args, host, question, code, verb):
     if args.yes:
         return
-    answer = host.ask(question + " [y/N] ")
+    if prompt.styled() and host.interactive():
+        answer = "y" if prompt.confirm(question, verb) else None
+    else:
+        answer = host.ask(question + " [y/N] ")
     if answer is None or answer.lower() not in ("y", "yes"):
         raise conflict_error(code, "No change was made." if code == "agents_declined" else
                              "The provider account was not confirmed.")
@@ -198,6 +206,16 @@ class PreflightError(Exception):
 def _choose(args, host):
     if args.address:
         return args.address
+    if prompt.styled() and host.interactive():
+        for _, label, needs, readers in CHOICES:
+            prompt.mark(prompt.WAITING, label)
+            prompt.say(f"Needs: {needs}. Can read messages in transit: {readers}.")
+        with prompt.stop_as_interrupt():
+            picked = prompt.choose("How does AIRA get its public address?", [label for _, label, _, _ in CHOICES],
+                                   pause="cancels")
+        if picked is None:
+            raise conflict_error("agents_declined", "No change was made.")
+        return CHOICES[picked][0]
     host.say("Choose how AIRA gets its public address:")
     for number, (_, label, needs, readers) in enumerate(CHOICES, 1):
         host.say(f"  {number}. {label}\n     Needs: {needs}\n     Can read messages in transit: {readers}")
@@ -225,6 +243,10 @@ def _plan_detail(args, ctx, address):
 
 
 def _show_plan(host, plan, label):
+    if prompt.styled():
+        prompt.show_plan([(name, ", ".join(plan[key]) or "none" if isinstance(plan[key], list) else str(plan[key]))
+                          for key, name in PLAN_LABELS], (plan["warning"],), f"Plan: {label}")
+        return
     host.say(f"Plan: {label}")
     for key in ("providerAccount", "publicUrl", "readsInTransit", "project", "containers", "publishedPorts",
                 "configChanges", "adapter", "coreRestarts"):
@@ -313,11 +335,11 @@ def cmd_setup(args, host, op):
             host.say(POLICY)
     if args.dry_run:
         return _envelope(op, {**plan, "dryRun": True, "changed": False}, checks, warnings)
-    _confirm(args, host, "Create this?", "agents_declined")
+    _confirm(args, host, "Create this?", "agents_declined", "Create")
 
     def confirm_account(status):
         host.say(f"Signed in to the Tailscale tailnet: {status['tailnet']}")
-        _confirm(args, host, "Use this account?", "agents_account_declined")
+        _confirm(args, host, "Use this account?", "agents_account_declined", "Use This Account")
 
     with install.DeployLock(home):
         if agents_setup.read_journal(home) is not None:
@@ -512,7 +534,7 @@ def cmd_remove(args, host, op):
         loc = standalone_agents.locate(home)
         if standalone_agents.marker_of(args, loc, record) is not None:
             standalone_agents.require_stopped(loc, ctx.effects())
-    _confirm(args, host, "Remove?", "agents_declined")
+    _confirm(args, host, "Remove?", "agents_declined", "Remove")
     with install.DeployLock(home):
         ctx.record = agents_owner.proved(home, manifest)
         current = _removal(home, ctx.record)

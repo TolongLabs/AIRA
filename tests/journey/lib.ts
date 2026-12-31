@@ -210,6 +210,7 @@ export class Installation {
       PATH: process.env['PATH'],
       LANG: 'C.UTF-8',
       TERM: 'xterm',
+      AIRA_PLAIN: '1', // The words of the plain form. tests/cli/test_start_styled.py covers the styled one.
       DOCKER_HOST: process.env['DOCKER_HOST'],
       HOME: user,
       XDG_DATA_HOME: join(user, 'data'),
