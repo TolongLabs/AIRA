@@ -563,8 +563,9 @@ partial result. Only a first-party API can stop the chain on a confirmed private
   rejects forbidden and non-public addresses. A share redirect is read manually only on the platform's own
   domains, for at most two hops. Threads keeps its existing one-hop page lookup. The final address must parse
   as the same platform. Other redirects fail.
-  yt-dlp runs in a fresh temporary home with an isolated environment and an 8 MiB output cap. When the binary
-  is missing, lookups fail as `binary_missing`.
+  yt-dlp runs in a fresh temporary home with an isolated environment and an 8 MiB output cap. A YouTube read
+  requests selected fields only, because caption tracks alone can pass the cap. Other platforms keep the full
+  output. When the binary is missing, lookups fail as `binary_missing`.
 
 Official direct paths include Reddit comment permalinks, TikTok photos, Threads posts with or without an account,
 Facebook stories and photos, Instagram TV, YouTube live and embeds, and X web-status links. Official short

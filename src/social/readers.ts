@@ -26,6 +26,7 @@ import {
   type SocialPlatform,
   type SocialPostTarget
 } from './urls.js'
+import { YOUTUBE_FIELDS } from './yt-dlp.js'
 
 export const DEFAULT_HTTP_READER_TIMEOUT_MS = 2500
 export const DEFAULT_YTDLP_TIMEOUT_MS = 9000
@@ -690,7 +691,10 @@ function ytDlpReader(
     isConfigured,
     async read(target, ctx): Promise<ReaderResult> {
       if (!env.ytDlpAvailable()) return { ok: false, reason: 'binary_missing' }
-      const result = await ctx.runExtractor(env.ytDlpPath, target.extractorUrl, ctx.timeoutMs)
+      const run = [env.ytDlpPath, target.extractorUrl, ctx.timeoutMs] as const
+      const result = await (target.platform === 'youtube'
+        ? ctx.runExtractor(...run, [], YOUTUBE_FIELDS)
+        : ctx.runExtractor(...run))
       if ('reason' in result) return { ok: false, reason: result.reason }
       const page = object(result.metadata).webpage_url
       const declared = typeof page === 'string' ? parseOfficialSocialPostUrl(page) : null
