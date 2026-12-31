@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from . import agents_connector, agents_owner, compose, install, standalone_agents
-from .result import CommandError, conflict_error, operational_error, rollback_error
+from .result import CommandError, conflict_error, operational_error, progress, rollback_error
 
 AGENTS_PATH = "/owner-api/core/agents"
 ENV_ANCHOR = "      AIRA_DASHBOARD_ENTRY: dashboard\n"
@@ -322,8 +322,10 @@ def run_steps(ctx, journal, confirm_account):
 
     loc = standalone_agents.locate(ctx.home)
     journal["attach"] = True
+    progress("Attaching the agents adapter to the gateway.")
     begin("attach")
     standalone_agents.attach(ctx.args, loc, ctx.effects(), ctx.op, ctx.record, ctx.save_record)
+    progress("Opening the public address.")
     begin("connect")
     connector = ctx.connector(journal)
     connector.write_files(ctx.record)
@@ -339,6 +341,7 @@ def run_steps(ctx, journal, confirm_account):
         if not re.fullmatch(r"https://[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net", journal["publicUrl"]):
             raise operational_error("agents_connector_failed", "Tailscale returned no usable name.", "connect")
     _turn_on(ctx, journal)
+    progress("Testing the public address.")
     begin("test")
     checked = agents_connector.test_public(ctx.host, journal["publicUrl"], journal["header"], journal["address"])
     # The before and after texts stay until ready is durable: a failed write here is undone from them.

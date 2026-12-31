@@ -180,6 +180,7 @@ class Guide:
         self.proposed = None
         self.generated_since = None
         self.warnings = []
+        self.folded = self.open = self.place = None
 
     def _hint(self, text):
         """A command that the owner is told to run selects the chosen installation too. No punctuation follows its
@@ -350,15 +351,51 @@ class Guide:
         while True:
             view = self.observe()
             step = view["step"]
-            if step == "complete":
-                return self._result(False, view["next"])
             if step == "computer":
                 raise self.blocked
-            prompt.say()
-            prompt.say(f"Step {STEPS.index(step) + 1} of {len(STEPS)}: {START_TITLES[step]}")
+            self._fold(view)
+            if step == "complete":
+                return self._result(False, view["next"])
+            self._head(step)
             failed = getattr(self, "_" + step)()
             if failed:
                 return failed
+
+    # The thread of steps
+
+    def _fold(self, view):
+        """Each finished step becomes one line that says what was chosen. Only the styled form prints it."""
+        if self.folded is None:
+            self.folded = set()
+            if "install" not in view["completed"]:
+                prompt.banner("Guided setup")
+        for name in view["completed"]:
+            if name not in self.folded:
+                prompt.close_step(self.place if name == self.open else None, START_TITLES[name], self._chosen(name))
+                self.folded.add(name)
+                if name == self.open:
+                    self.open = self.place = None
+
+    def _chosen(self, name):
+        bindings = self.report.get("bindings") or {}
+        attached = self.runtime == "hermes_attached"
+        return {
+            "computer": "ready",
+            "install": f"dashboard on port {bindings[9890][1]}" if 9890 in bindings else "installed",
+            "model": "applied in the dashboard",
+            "whatsapp": "attached Hermes profile" if attached else "phone linked",
+            "chat": "one chat approved", "reply": "it arrived",
+        }[name]
+
+    def _head(self, step):
+        """The head of the current step. A step that goes on keeps its head in the styled form."""
+        if self.open == step and self.place:
+            return
+        self.folded.discard(step)
+        titles = [START_TITLES[name] for name in STEPS]
+        self.place = prompt.open_step(titles, [START_TITLES[name] for name in self.view["completed"]],
+                                      START_TITLES[step])
+        self.open = step
 
     # Consent and waiting
 
@@ -376,8 +413,7 @@ class Guide:
         the clock finds no change (False)."""
         seen = self._signature()
         fd = sys.stdin.fileno()
-        with prompt.keys_mode(fd):
-            prompt.say("Waiting. Press Esc to pause.")
+        with prompt.keys_mode(fd), prompt.waiting("Waiting. Press Esc to pause."):
             last, failing = self.clock(), None
             while True:
                 if self.wait(POLL_S) == "esc":
@@ -429,6 +465,10 @@ class Guide:
         token."""
         manifest = self.report["manifest"]
         if self.linked == manifest.installId:
+            prompt.say("The dashboard is at this address:")
+            prompt.copy(f"  {self.report['dashboard']['url']}")
+            if os.environ.get("SSH_CONNECTION"):
+                prompt.say(self._hint("Keep the SSH tunnel open. To see its command again, run aira login."))
             return
         self._require_same_core()
         lines, _ = login.owner_link(self.home, manifest, self.report)
@@ -437,12 +477,15 @@ class Guide:
         prompt.say()
         for line in lines:
             # An address or a command is copied as a whole; prose wraps.
-            if "://" in line or line.lstrip().startswith("ssh "):
-                prompt.write(line + "\n")
+            if line.lstrip().startswith(("http://", "https://", "ssh ")):
+                prompt.copy(line)
             else:
                 prompt.say(self._hint(line.lstrip()), line[:len(line) - len(line.lstrip())])
         opened = {"state": self.report["state"], "dashboard": self.report["dashboard"], "warnings": []}
-        self.open_dashboard(self.args, opened)
+        if self.open_dashboard(self.args, opened):
+            prompt.say("The dashboard was opened in a browser on the desktop that this terminal belongs to. If you see "
+                       "no new page, open this address yourself:")
+            prompt.copy(f"  {opened['dashboard']['url']}")
         for warning in opened["warnings"]:
             prompt.say(warning)
         prompt.say()
@@ -456,14 +499,12 @@ class Guide:
         live = self.report["state"]["service"] != "stopped" and self.report.get("bindings")
         image, site, core = install.plan_values(self.home, manifest, self.args.image, live,
                                                 *(self.proposed or (self.args.site_port, self.args.core_port)))
-        prompt.say()
-        prompt.say("Plan")
-        prompt.say("Directory:", "  ")
-        prompt.say(str(self.home), "    ")
-        prompt.say(f"Image: {image[:19] if manifest and manifest.stage == 'installed' else image}", "  ")
-        prompt.say(f"Ports: dashboard {site}, gateway {core}, on this computer only", "  ")
-        prompt.say(f"Disk: at least {install.MIN_DISK_BYTES // 1024 ** 3} GiB free", "  ")
-        prompt.say(self._hint("AIRA does not update itself. Run aira update when you want a new release."))
+        prompt.show_plan([
+            ("Directory", str(self.home)),
+            ("Image", image[:19] if manifest and manifest.stage == "installed" else image),
+            ("Ports", f"dashboard {site}, gateway {core}, on this computer only"),
+            ("Disk", f"at least {install.MIN_DISK_BYTES // 1024 ** 3} GiB free"),
+        ], (self._hint("AIRA does not update itself. Run aira update when you want a new release."),))
         # Under the lock only a successful listing answers: its failure ends the setup with its own error.
         return install.Reviewed(self.home, manifest.installId if manifest else None, image, site, core,
                                 lambda home, current: whatsapp._own_core(home, current) is False, self.proposed)
@@ -471,12 +512,15 @@ class Guide:
     def _install(self):
         missing = self.report["state"]["installation"] == "not_installed"
         prompt.say("AIRA is not installed yet." if missing else "AIRA is not running. Its installation can resume.")
+        prompt.say("Next, AIRA shows what it would put on this computer. Nothing changes until you choose Install.")
         reviewed = self._consent("Show the installation plan?", self._install_plan, "Install AIRA now?", "Install")
         with prompt.default_signals():
             self.changing = True
             try:
-                result, _ = install.run_setup(
-                    argparse.Namespace(**{**vars(self.args), "home": str(reviewed.home)}), reviewed)
+                with prompt.task("Installing AIRA", "AIRA is installed and running.") as work:
+                    result, _ = install.run_setup(
+                        argparse.Namespace(**{**vars(self.args), "home": str(reviewed.home)}), reviewed)
+                    work.failed = result["outcome"] != "ok"
             except install.PlanChanged as changed:
                 result, self.proposed = None, changed.ports
             self.changing = False
@@ -498,7 +542,8 @@ class Guide:
             result["start"] = self._start(False, self.resume)
             return result
         self.warnings.extend(w for w in result["warnings"] if "launcher" in w)
-        prompt.say("AIRA is installed and running.")
+        if not prompt.styled():
+            prompt.say("AIRA is installed and running.")
 
     def _model(self):
         prompt.say("AIRA needs a model to write replies. Recommended: Anthropic. The other choice is a service with "
@@ -528,27 +573,18 @@ class Guide:
                 current = install.read_manifest(self.home)
                 planned = whatsapp.plan(self.args, self.home, current)
                 detail = whatsapp._detail(self.home, current, planned, False)
-                prompt.say()
-                prompt.say("Plan")
-                prompt.say("Directory:", "  ")
-                prompt.say(detail["directory"], "    ")
-                prompt.say(f"Image: {detail['imageId'][:19]}", "  ")
-                prompt.say(f"Bundle: {detail['bundleId'][:12]}", "  ")
-                prompt.say(f"Revision: {detail['revision']}", "  ")
-                prompt.say(f"Files: {', '.join(detail['files'])}", "  ")
-                prompt.say(f"Download: {detail['download']}", "  ")
-                prompt.say(f"Disk: at least {detail['diskRequiredBytes'] // 1024 ** 3} GiB free", "  ")
-                prompt.say(f"Project: {detail['project']}", "  ")
-                prompt.say(f"Network: {detail['network']}", "  ")
-                prompt.say("AIRA does not update itself.")
+                prompt.show_plan(whatsapp.plan_rows(detail), ("AIRA does not update itself.",))
                 return detail, planned["identity"]
 
             prompt.say(BEFORE_PLAN.get(self.runtime, "AIRA needs its WhatsApp runtime before you can link a phone."))
+            prompt.say("Next, AIRA shows what it would download and start on this computer. Nothing changes until you "
+                       "choose Prepare.")
             detail, identity = self._consent("Show the WhatsApp runtime plan?", plan,
                                              "Prepare and start the WhatsApp runtime?", "Prepare")
             with prompt.default_signals():
                 self.changing = True
-                whatsapp.apply_reviewed(self.args, self.home, detail, identity)
+                with prompt.task("Preparing the WhatsApp runtime", "The WhatsApp runtime is running."):
+                    whatsapp.apply_reviewed(self.args, self.home, detail, identity)
                 self.changing = False
             if self.observe()["step"] != "whatsapp":
                 return
@@ -569,8 +605,8 @@ class Guide:
 
     def _no_reply_help(self):
         prompt.say("To find the cause, run:")
-        prompt.say(self._hint("aira doctor"), "  ")
-        prompt.say(self._hint("aira logs --component gateway"), "  ")
+        prompt.copy("  " + self._hint("aira doctor"))
+        prompt.copy("  " + self._hint("aira logs --component gateway"))
 
     def _reply(self):
         reply = self.progress["milestones"]["reply"]

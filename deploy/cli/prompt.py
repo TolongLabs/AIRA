@@ -1,4 +1,4 @@
-"""A single-choice terminal prompt, standard library only (docs/trd/guided-start.md#terminal-behavior)."""
+"""Terminal questions and the styled form, standard library only (docs/trd/guided-start.md#terminal-behavior)."""
 
 from __future__ import annotations
 
@@ -10,24 +10,28 @@ import signal
 import sys
 import termios
 import textwrap
+import threading
+import time
 import tty
+import unicodedata
 
 WIDTH = 60
 # How long the bytes of an escape sequence may lag behind its first byte. A lone Esc is silent for longer.
 ESCAPE_WAIT_S = 0.1
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 HOME_COMMAND = re.compile(r"\baira [a-z]+(?: (?:prepare|remove|status|--[a-z]+|gateway))*? --home "
-                          r"""(?:'[^']*'|"[^"]*"|[^\s'"])+""")
+                          r"""(?:'[^']*'|"[^"]*"|[^\s'"])+|"""
+                          r"\baira [a-z-]+(?: [a-z-]+)?(?: --(?!home\b)[a-z-]+)+(?! --home)\b")
 
 
 class Stopped(BaseException):
     """A signal or a closed terminal ends the run. Like KeyboardInterrupt, no `except Exception` catches it."""
 
 
-def wrap(text: str, indent: str = "") -> list[str]:
-    """Lines of at most 60 columns. A path, address, command word or command with `--home` is never broken."""
+def wrap(text: str, indent: str = "", width: int = WIDTH) -> list[str]:
+    """Lines of at most `width` columns. A path, address, command word or command with options is never broken."""
     held = HOME_COMMAND.sub(lambda found: found[0].replace(" ", "\0"), text)
-    lines = textwrap.wrap(held, WIDTH, initial_indent=indent, subsequent_indent=indent,
+    lines = textwrap.wrap(held, width, initial_indent=indent, subsequent_indent=indent,
                           break_long_words=False, break_on_hyphens=False)
     return [line.replace("\0", " ") for line in lines] or [""]
 
@@ -69,7 +73,7 @@ def _lost(error):
     raise Stopped() from error
 
 
-def write(text: str) -> None:
+def _put(text: str) -> None:
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
@@ -77,8 +81,235 @@ def write(text: str) -> None:
         _lost(error)
 
 
+# The styled form
+
+CYAN, GREEN, RED, YELLOW, BOLD, DIM = "36", "32", "31", "33", "1", "2"
+RAIL = "\x1b[2m│\x1b[0m"
+DONE, CURRENT, WAITING, FAILED, NOTICE = "✓", "◆", "○", "✖", "▲"
+FRAMES = "◐◓◑◒"
+ESCAPES = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+BANNER = ("▄▀█ █ █▀█ ▄▀█", "█▀█ █ █▀▄ █▀█")
+
+
+class _Screen:
+    """What the styled form has drawn: the rows so far, and the one line that moves."""
+
+    def __init__(self):
+        self.plain = False
+        self.rows = 0
+        self.lock = threading.RLock()
+        self.spinning = None
+
+
+_screen = _Screen()
+
+
+def force_plain(plain: bool) -> None:
+    """JSON and unattended output are never styled, also on a terminal."""
+    _screen.plain = plain
+
+
+def styled() -> bool:
+    """Whether this terminal gets the styled form. Any doubt gives the plain one."""
+    if _screen.plain or os.environ.get("NO_COLOR") or os.environ.get("AIRA_PLAIN"):
+        return False
+    if os.environ.get("TERM", "dumb") in ("dumb", "linux"):
+        return False
+    # Python itself sets LC_CTYPE to C.UTF-8 when no locale is set, which says nothing about the terminal.
+    names = [os.environ.get(name, "") for name in ("LC_ALL", "LC_CTYPE", "LANG")]
+    locale = next((name for name in (names[0], "" if names[1] == "C.UTF-8" else names[1], names[2]) if name), "")
+    if not re.search(r"utf-?8", locale, re.I) or "utf" not in (getattr(sys.stdout, "encoding", None) or "").lower():
+        return False
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty() and _size().columns >= WIDTH
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _size():
+    return os.get_terminal_size(sys.stdout.fileno())
+
+
+def paint(code: str, text: str) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m"
+
+
+def _inner() -> int:
+    """The columns that prose may use beside the rail."""
+    return min(_size().columns, 80) - 3
+
+
+def write(text: str) -> None:
+    if not styled():
+        _put(text)
+        return
+    with _screen.lock:
+        columns = _size().columns
+        for line in text.split("\n")[:-1]:
+            _screen.rows += max(1, -(-_cells(ESCAPES.sub("", line)) // columns))
+        _put(("\r\x1b[2K" if _screen.spinning else "") + text)
+
+
+def _cells(text: str) -> int:
+    """The columns that a terminal gives a text."""
+    return sum(0 if unicodedata.combining(char) else 2 if unicodedata.east_asian_width(char) in "WF" else 1
+               for char in text)
+
+
+def _place() -> tuple[int, int]:
+    return _screen.rows, _size().columns
+
+
+def _erase(place) -> bool:
+    """Take back everything since `place`. Not when it has left the screen or its lines were wrapped anew."""
+    rows, size = _screen.rows - place[0], _size()
+    if size.columns != place[1] or rows >= size.lines:
+        return False
+    if rows:
+        _put(f"\r\x1b[{rows}A\x1b[J")
+    _screen.rows = place[0]
+    return True
+
+
 def say(text: str = "", indent: str = "") -> None:
-    write("\n".join(wrap(text, indent)) + "\n")
+    if styled():
+        write("".join(RAIL + ("  " + line if line else "") + "\n" for line in wrap(text, indent, _inner())))
+    else:
+        write("\n".join(wrap(text, indent)) + "\n")
+
+
+def copy(line: str) -> None:
+    """An address or a command that is copied as a whole: never broken, and without the rail beside it."""
+    write((line.strip() if styled() else line) + "\n")
+
+
+def mark(sign: str, text: str, note: str = "") -> None:
+    """One line with a sign of its own on the rail."""
+    color = {DONE: GREEN, CURRENT: CYAN, FAILED: RED, NOTICE: YELLOW}.get(sign, DIM)
+    first, *rest = wrap(text, "", _inner())
+    write(f"{paint(color, sign)}  {paint(BOLD, first) if sign == CURRENT else first}"
+          + (paint(DIM, f"  {note}") if note else "") + "\n" + "".join(f"{RAIL}  {line}\n" for line in rest))
+
+
+def banner(text: str) -> None:
+    if styled():
+        write(f"\n{paint(CYAN, BANNER[0])}\n{paint(CYAN, BANNER[1])}   {text}\n\n")
+
+
+def open_step(titles: list[str], done: list[str], title: str):
+    """Head one step. Returns what `close_step` needs to fold it into one line."""
+    number = titles.index(title) + 1
+    if not styled():
+        say()
+        say(f"Step {number} of {len(titles)}: {title}")
+        return None
+    place = _place()
+    trail = " ".join(CURRENT if name == title else DONE if name in done else WAITING for name in titles)
+    mark(CURRENT, title, f"step {number} of {len(titles)}  {trail}")
+    return place
+
+
+def close_step(place, title: str, note: str) -> None:
+    if styled():
+        if place:
+            _erase(place)
+        mark(DONE, title, note)
+        say()
+
+
+def show_plan(rows: list[tuple[str, str]], notes: tuple = (), title: str = "Plan") -> None:
+    """The framed summary of what a change will do. Values stay whole, so the frame has no right side."""
+    say()
+    if not styled():
+        say(title)
+        for label, value in rows:
+            if label == "Directory":
+                say("Directory:", "  ")
+                say(value, "    ")
+            else:
+                say(f"{label}: {value}", "  ")
+        for note in notes:
+            say(note)
+        return
+    inner, column = _inner(), max(len(label) for label, _ in rows) + 2
+    write(f"{RAIL}  {paint(DIM, '╭')} {paint(BOLD, title)} {paint(DIM, '─' * (inner - len(title) - 4))}\n")
+    for label, value in rows:
+        for index, line in enumerate(wrap(value, "", inner - column - 2)):
+            write(f"{RAIL}  {paint(DIM, '│')} {paint(DIM, ('' if index else label).ljust(column))}{line}\n")
+    write(f"{RAIL}  {paint(DIM, '╰' + '─' * (inner - 2))}\n")
+    for note in notes:
+        say(note)
+
+
+def waiting(text: str):
+    """The line of a wait: it moves in the styled form and leaves nothing behind."""
+    if not styled():
+        say(text)
+    return task(text)
+
+
+def _spin(stop: threading.Event) -> None:
+    for index in range(1 << 30):
+        with _screen.lock:
+            if stop.is_set() or not _screen.spinning:
+                return
+            took = int(time.monotonic() - _screen.spinning[1])
+            try:
+                label = _screen.spinning[0][:max(10, _size().columns - 12)]
+                sys.stdout.write(f"\r\x1b[2K{paint(CYAN, FRAMES[index % len(FRAMES)])}  {label}"
+                                 + (paint(DIM, f"  {took} s") if took >= 3 else ""))
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                return  # The terminal is gone. The run finds out at its next own line.
+        if stop.wait(0.12):
+            return
+
+
+class Task:
+    failed = False
+
+
+@contextlib.contextmanager
+def task(text: str, done: str = ""):
+    """A moving line for work that takes long, with a clear end line. Without `done` it leaves nothing behind."""
+    result = Task()
+    if not styled():
+        yield result
+        return
+    began, stop = time.monotonic(), threading.Event()
+    _screen.spinning = [text, began]
+    thread = threading.Thread(target=_spin, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        yield result
+    except BaseException:
+        result.failed = True
+        raise
+    finally:
+        with _screen.lock:
+            label, _screen.spinning = _screen.spinning[0], None
+            stop.set()
+        thread.join()
+        took = int(time.monotonic() - began)
+        # A terminal that is gone must not hide how the work itself ended.
+        with contextlib.suppress(Stopped):
+            _put("\r\x1b[2K")
+            if done and result.failed:
+                mark(NOTICE, f"Not finished: {label}")
+            elif done:
+                mark(DONE, done, f"{took} s" if took >= 3 else "")
+
+
+def progressed(message: str) -> bool:
+    """Whether the styled form has shown this progress message. A terminal that is gone does not end the work."""
+    if not styled():
+        return False
+    if _screen.spinning:
+        _screen.spinning[0] = message
+    else:
+        with contextlib.suppress(Stopped):
+            mark(WAITING, message)
+    return True
 
 
 def _stop(number, frame):
@@ -174,34 +405,68 @@ def read_key(fd: int, timeout: float | None = None) -> str | None:
     return {b"A": "up", b"B": "down"}.get(sequence, "other")
 
 
-def _draw(choices, selected: int) -> None:
-    color = "" if os.environ.get("NO_COLOR") else "\x1b[36m"
+def _draw(choices, selected: int, fancy: bool) -> None:
     for index, label in enumerate(choices):
-        line = ("> " if index == selected else "  ") + label
-        if color and index == selected:
-            line = color + line + "\x1b[0m"
-        write("\r\x1b[2K" + line + "\n")
+        if fancy:
+            line = f"{RAIL}  " + (paint(CYAN, "●") + " " + paint(BOLD, label) if index == selected
+                                 else paint(DIM, "○ " + label))
+        else:
+            line = ("> " if index == selected else "  ") + label
+        _put("\r\x1b[2K" + line + "\n")
+    if fancy:
+        _screen.rows += len(choices)
 
 
-def choose(question: str, choices: list[str], *, back: bool = False) -> int | None:
+def choose(question: str, choices: list[str], *, back: bool = False, pause: str = "pauses") -> int | None:
     """Ask one question. The first choice is highlighted and the highlight never wraps around. None means Esc."""
     fd = sys.stdin.fileno()
-    selected = 0
+    selected, fancy = 0, styled()
     with keys_mode(fd):
         say()
-        say(question)
-        _draw(choices, selected)
-        say(f"Up/Down move, Enter chooses, Esc {'goes back' if back else 'pauses'}.")
+        place = _place() if fancy else None
+        if fancy:
+            write("".join(f"{RAIL}  {paint(BOLD, line)}\n" for line in wrap(question, "", _inner())))
+        else:
+            say(question)
+        _draw(choices, selected, fancy)
+        hint = f"Up/Down move, Enter chooses, Esc {'goes back' if back else pause}."
+        if fancy:
+            write(f"{RAIL}  {paint(DIM, hint)}\n")
+        else:
+            say(hint)
         while True:
             key = read_key(fd)
-            if key == "enter":
-                return selected
-            if key == "esc":
-                return None
+            if key in ("enter", "esc"):
+                answer = selected if key == "enter" else None
+                if fancy and styled() and _erase(place):
+                    said = choices[selected] if key == "enter" else \
+                        "Go Back" if back else "Pause" if pause == "pauses" else "Cancel"
+                    say(question)
+                    write(f"{RAIL}  {paint(CYAN, '›')} {said}\n")
+                return answer
             moved = max(0, min(len(choices) - 1, selected + {"up": -1, "down": 1}.get(key, 0)))
             if moved != selected:
                 selected = moved
                 # Over the choices and the hint, which stays.
-                write(f"\x1b[{len(choices) + 1}A")
-                _draw(choices, selected)
-                write("\x1b[1B\r")
+                _put(f"\x1b[{len(choices) + 1}A")
+                if fancy:
+                    _screen.rows -= len(choices)
+                _draw(choices, selected, fancy)
+                _put("\x1b[1B\r")
+
+
+@contextlib.contextmanager
+def stop_as_interrupt():
+    """For a question of a single command: a signal restores the terminal and then ends it as Ctrl+C does."""
+    try:
+        with stop_signals():
+            yield
+    except Stopped:
+        release_lost_terminal()
+        raise KeyboardInterrupt from None
+
+
+def confirm(question: str, verb: str) -> bool:
+    """The styled question before a change of a single command. The safe choice is first."""
+    with stop_as_interrupt():
+        return choose(question, ["Change Nothing", verb], pause="changes nothing") == 1
