@@ -311,6 +311,9 @@ there. A draft that no refused write made, such as a clear that was never sent, 
 page is left, no late write tells the owner anything, and none is undone. A draft whose pack is no
 longer loaded stays, says why and offers Discard.
 
+A direct character choice on an active chat carries the pack `revision` that the page showed as `characterRevision`. A
+successful chat read that no longer lists the chat ends a character action: nothing is written, and the page says so.
+
 A character draft keeps the chosen pack's source and revision. Applying it first reads the characters again; a pack that
 differs keeps the draft, says so and writes nothing. The write then carries the reviewed revision as
 `characterRevision`, so a pack that changes while the draft is applied is refused too. That refusal, like
@@ -353,7 +356,8 @@ opening, when the options change. A list too long to show in full keeps a place 
 view after opening and after an update. That place follows the option highlighted at opening, by filtering, by new
 options or by the keyboard: moving the pointer neither scrolls the list nor changes which options it shows. It also
 keeps the standalone starter visible at its foot until a filter is typed, without covering the focused option. A long
-list without the starter scrolls its "more" note with its options.
+list without the starter scrolls its "more" note with its options. When new options put the one under the pointer past
+the cut, it stays listed and highlighted. When too few options are left for the search field, the filter is cleared.
 
 The [operation contract](#character-studio-operation-contract) describes validation, revisions, expression
 conversion and recovery. The [state matrix](dashboard-state.md) identifies read-only sources and activation.

@@ -144,7 +144,8 @@ export function Picker({
     // Focus and highlight are one: the search field names the highlighted option, a short list focuses it.
     if (open && searchable) searchRef.current?.focus()
     else if (open) listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.focus()
-    if (!open) setQ('')
+    // Without its search field a filter could not be seen or cleared.
+    if (!open || !searchable) setQ('')
   }, [open, searchable])
 
   useEffect(() => {
@@ -154,8 +155,8 @@ export function Picker({
   // Before the next click can land, so that nothing below the list is used where it no longer is.
   useLayoutEffect(() => onOpenChange?.(open), [open, onOpenChange])
 
-  /** The options a filter leaves. A list cut short still has a place for the highlighted option, and an unfiltered
-   *  one for the option it keeps. */
+  /** The options a filter leaves. A list cut short still has a place for the highlighted option, the one under the
+   *  pointer included, and an unfiltered one for the option it keeps. */
   function listed(filter: string, held = heldValue) {
     const needle = filter.trim().toLowerCase()
     const matches = needle
@@ -167,7 +168,7 @@ export function Picker({
         )
       : options
     const cut = matches.slice(0, MAX_RENDERED)
-    const kept = (o: PickerOption) => o.value === held || (!needle && !!o.keep)
+    const kept = (o: PickerOption) => o.value === held || o.value === activeValue || (!needle && !!o.keep)
     const past = matches.slice(MAX_RENDERED).filter(kept)
     // Room for those past the cut comes from the last of the others.
     for (let i = cut.length - 1, room = past.length; i >= 0 && room > 0; i--)

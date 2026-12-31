@@ -157,6 +157,24 @@ describe('a draft applied over another session’s activation', () => {
   })
 })
 
+describe('a chat that a successful read no longer lists', () => {
+  it('ends the action, with nothing written or staged', async () => {
+    const acted: (string | null)[] = []
+    const surface: CharacterPage = {
+      gated: () => false,
+      begin: () => 1,
+      overtaken: () => false,
+      reread: async () => ({ n: 1 }),
+      seen: () => undefined,
+      write: async (id) => acted.push(id) > 0,
+      choose: (id) => acted.push(id) > 0
+    }
+    await expect(characterAction(surface, 'a')).resolves.toEqual({ name: 'gone' })
+    await expect(characterAction(surface, null)).resolves.toEqual({ name: 'gone' })
+    expect(acted).toEqual([])
+  })
+})
+
 /* Two character actions that overlap each other, a language save and a Reload. The chat was turned off elsewhere
    while the page still showed it active: the first status reread may predate that, every later read sees it. */
 
@@ -193,7 +211,8 @@ async function play({ events, early }: Trail) {
     return done
   }
   const tick = () => new Promise((resolve) => setImmediate(resolve))
-  const writes: { id: string | null; chat: ChatFacts }[] = []
+  /** `own`: the number of the action that wrote; `current`: the latest number at that write. */
+  const writes: { id: string | null; chat: ChatFacts; own: number; current: number }[] = []
   const taken: { id: string; after: number }[] = []
   let decisions = 0
   const actions: Promise<unknown>[] = []
@@ -212,15 +231,24 @@ async function play({ events, early }: Trail) {
     seen: (n, chat) => {
       state = reduce(state, { type: 'succeeded', source: 'chats', n, chat })
     },
-    async write(id) {
-      writes.push({ id, chat: state.chat })
-      return true
-    },
+    write: () => Promise.reject(new Error('a write outside an action')),
     choose(id, action) {
       const before = state
       state = reduce(state, { type: 'choose', id, action })
       if (state !== before) taken.push({ id, after: decisions })
       return state !== before
+    }
+  }
+  /** The surface of one action, so that each write carries the number of the action that made it. */
+  const actionSurface = (): CharacterPage => {
+    let own = 0
+    return {
+      ...surface,
+      begin: () => (own = surface.begin()),
+      async write(id) {
+        writes.push({ id, chat: state.chat, own, current: state.actions })
+        return true
+      }
     }
   }
   const first = read()
@@ -235,7 +263,7 @@ async function play({ events, early }: Trail) {
     const before = next
     if (event === 'a' || event === 'b') {
       latest = { name: event, at: ++decisions }
-      actions.push(characterAction(surface, event))
+      actions.push(characterAction(actionSurface(), event))
     } else if (event === 'save') void read().catch(() => undefined)
     else if (event === 'reload') {
       latest = { name: 'reload', at: ++decisions }
@@ -259,7 +287,10 @@ async function play({ events, early }: Trail) {
       expect([latest.name, ...stale.map((item) => item.id)], 'an older choice came back ' + trail).toContain(
         state.preview.pack.id
       )
-    for (const write of writes) expect(write.chat.status, 'written to a pending chat ' + trail).toBe('active')
+    for (const write of writes) {
+      expect(write.chat.status, 'written to a pending chat ' + trail).toBe('active')
+      expect(write.own, 'written by an overtaken action ' + trail).toBe(write.current)
+    }
     if (out.size) expect(canActivate(state), 'activation enabled with a read out ' + trail).toBe(false)
   }
   return { out, state }

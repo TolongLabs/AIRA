@@ -878,8 +878,8 @@ function ChatRow({
             'character',
             value,
             { about, origin: applied?.origin },
-            // A draft applied sends the revision the owner reviewed.
-            value === null ? undefined : reviewedRevision(applied?.about)
+            // The revision the owner reviewed: a draft's, or that of the pack as this page showed it.
+            value === null ? undefined : reviewedRevision(about)
           ),
         blocked: () => !activation.acceptsNow(),
         choose: activation.choose,
@@ -900,6 +900,10 @@ function ChatRow({
       toast(reasonText(outcome.error), false)
       // An applied draft is still there; a first clear has none yet.
       if (outcome.unsent && !applied) drafts.keep('character')
+    }
+    if (outcome.name === 'gone') {
+      toast('That chat is no longer listed, so nothing was changed.', false)
+      onChanged()
     }
     if (outcome.name === 'refused') toast(reasonText(new CoreError(400, 'unknown_character')), false)
     if (outcome.name === 'kept') {
