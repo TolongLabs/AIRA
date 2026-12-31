@@ -308,6 +308,136 @@ describe('identity', () => {
     expect(h.scope().identity).toMatchObject({ address: PHONE, verified: true })
   })
 
+  /** Phone rows in every state that a joined LID row can meet without a grant or a block. */
+  const phoneRows: [string, (h: ReturnType<typeof harness>) => Promise<void> | void][] = [
+    ['requested', (h) => void h.report()],
+    [
+      'revoked',
+      async (h) => {
+        h.report()
+        await h.approve()
+        h.access.revoke(h.scope().requestId, h.decision())
+      }
+    ],
+    [
+      'expired',
+      (h) => {
+        h.report()
+        h.advance(8 * DAY)
+        h.access.list()
+      }
+    ],
+    [
+      'unblocked',
+      (h) => {
+        h.report()
+        h.access.block(h.scope().requestId, h.decision())
+        h.access.unblock(h.scope().requestId, h.decision())
+      }
+    ],
+    [
+      'declined before',
+      (h) => {
+        h.report()
+        h.access.decline(h.scope().requestId, h.decision())
+        h.advance(DAY)
+      }
+    ]
+  ]
+  const lidRow = (h: ReturnType<typeof harness>) => {
+    const found = h.access.list().requests.findIndex((request) => request.identity.address === LID)
+    return { requestId: h.scope(found).requestId, decision: h.decision(found) }
+  }
+
+  for (const [name, prepare] of phoneRows) {
+    it(`keeps a decline of the LID when it joins a phone that is ${name}`, async () => {
+      const h = harness()
+      await prepare(h)
+      h.advance(11_000)
+      h.report({ address: LID })
+      const { requestId, decision } = lidRow(h)
+      h.access.decline(requestId, decision)
+      h.advance(11_000)
+      expect(h.report({ twin: LID })).toBe('ignored')
+      // One entry, which shows the phone and still names the pause.
+      expect(h.access.list().requests).toHaveLength(1)
+      expect(h.scope()).toMatchObject({ state: 'declined', identity: { address: PHONE, verified: true } })
+      h.advance(DAY - 12_000)
+      expect(h.report()).toBe('ignored')
+      h.advance(1000)
+      expect(h.report()).toBe('stored')
+      expect(h.scope().state).toBe('requested')
+    })
+
+    it(`keeps a waiting request of the LID at the hourly limit when it joins a phone that is ${name}`, async () => {
+      const h = harness({ limits: { newPerHour: 2 } })
+      await prepare(h)
+      h.advance(11_000)
+      h.report({ address: LID })
+      // The hour then has its two new requests, whichever way the phone row came to its state.
+      if (name === 'expired' || name === 'declined before') h.report({ address: OTHER_PHONE })
+      h.advance(11_000)
+      expect(h.report({ twin: LID })).toBe('stored')
+      const joined = h.access.list().requests.filter((request) => request.identity.address === PHONE)
+      expect(joined).toMatchObject([{ state: 'requested', identity: { verified: true } }])
+      // Joining is no new request, and the history of the LID row stays with the joined one.
+      expect(h.rows('SELECT DISTINCT scope_id FROM access_change')).toHaveLength(h.access.list().requests.length)
+      expect(h.access.list().requests.map((request) => request.identity.address)).not.toContain(LID)
+    })
+  }
+
+  it('keeps the later end of two declines that are joined', () => {
+    const h = harness()
+    h.report()
+    h.access.decline(h.scope().requestId, h.decision())
+    h.advance(3_600_000)
+    h.report({ address: LID })
+    const { requestId, decision } = lidRow(h)
+    h.access.decline(requestId, decision)
+    h.advance(11_000)
+    expect(h.report({ twin: LID })).toBe('ignored')
+    h.advance(DAY - 3_600_000)
+    expect(h.report()).toBe('ignored')
+    h.advance(3_600_000)
+    expect(h.report()).toBe('stored')
+  })
+
+  it('never extends the expiry of a request that is joined', async () => {
+    const h = harness()
+    await phoneRows[1]![1](h)
+    h.advance(11_000)
+    h.report({ address: LID })
+    const at = h.access.list().requests.findIndex((request) => request.identity.address === LID)
+    const { firstSeen, expiresAt } = h.scope(at)
+    h.advance(DAY)
+    h.report({ twin: LID })
+    expect(h.scope()).toMatchObject({ state: 'requested', firstSeen, expiresAt })
+  })
+
+  it('leaves an approval as it is when a declined LID joins it, and a block above both', async () => {
+    const h = harness()
+    h.report()
+    await h.approve()
+    h.advance(11_000)
+    h.report({ address: LID })
+    const { requestId, decision } = lidRow(h)
+    h.access.decline(requestId, decision)
+    h.advance(11_000)
+    h.report({ twin: LID })
+    expect(h.access.list().requests).toHaveLength(1)
+    expect(h.scope().state).toBe('active')
+
+    const b = harness()
+    b.report()
+    b.access.block(b.scope().requestId, b.decision())
+    b.report({ address: LID })
+    const other = lidRow(b)
+    b.access.decline(other.requestId, other.decision)
+    b.advance(11_000)
+    expect(b.report({ twin: LID })).toBe('ignored')
+    expect(b.access.list().requests.map((request) => request.state)).toEqual(['blocked'])
+  })
+
   it('marks a contradicting pair ambiguous and unapprovable', async () => {
     const h = harness()
     h.report({ address: PHONE, twin: LID })

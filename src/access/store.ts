@@ -119,7 +119,33 @@ export function createRequestStore(context: AccessContext) {
        SELECT ?, mid_hash, sent_at, accepted, expires_at FROM access_seen WHERE scope_id = ?`
     ).run(into.id, from.id)
     db.prepare('DELETE FROM access_seen WHERE scope_id = ?').run(from.id)
+    db.prepare('UPDATE access_change SET scope_id = ? WHERE scope_id = ?').run(into.id, from.id)
     db.prepare('DELETE FROM access_scope WHERE id = ?').run(from.id)
+  }
+
+  /**
+   * What the joined scope takes over from its LID-only half: a decline that still runs, or a request that still waits.
+   * A grant, a running activation and a block stand above both, and a running decline above a request.
+   */
+  function carry(db: Db, into: ScopeRow, from: ScopeRow, phone: Address, at: Date): void {
+    const runs = (row: ScopeRow) => row.state === 'declined' && row.declined_until! > at.toISOString()
+    const declined = runs(from) && !(runs(into) && into.declined_until! >= from.declined_until!)
+    const waits = from.state === 'requested' && into.state !== 'requested' && !runs(into)
+    if (into.state === 'active' || into.state === 'activating' || !(declined || waits)) return
+    db.prepare(
+      `UPDATE access_scope SET state = ?, declined_until = ?, first_seen = ?, last_seen = ?, expires_at = ?, address = ?,
+         name = coalesce(?, name), reason = NULL, character = NULL, chat_id = NULL, block_id = NULL
+       WHERE id = ?`
+    ).run(
+      from.state,
+      from.declined_until,
+      from.first_seen,
+      from.last_seen,
+      from.expires_at,
+      phone.value,
+      from.name,
+      into.id
+    )
   }
 
   function store(
@@ -177,8 +203,10 @@ export function createRequestStore(context: AccessContext) {
     if (!block && !teaches && recent && isOpen(scope!.state)) return 'dropped'
 
     if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
-      if (byPhone) merge(db, byPhone, lidOnly)
-      else {
+      if (byPhone) {
+        merge(db, byPhone, lidOnly)
+        if (!block) carry(db, byPhone, lidOnly, phone!, at)
+      } else {
         db.prepare('UPDATE access_scope SET binding_key = ?, address = ?, ambiguity = ? WHERE id = ?').run(
           phoneKey,
           phone!.value,
