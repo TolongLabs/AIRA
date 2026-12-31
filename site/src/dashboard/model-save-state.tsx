@@ -28,23 +28,14 @@ export function ModelsHead({
   )
 }
 
-/** The one save state of the page, in words, with the action that moves it on. */
-export function SaveState({
-  state,
-  action,
-  children
-}: {
-  state: SaveStateView['word']
-  action?: ReactNode
-  children: ReactNode
-}) {
+/** The one save state of the page, in words. The save bar holds its action and announces its changes. */
+export function SaveState({ state, children }: { state: SaveStateView['word']; children: ReactNode }) {
   return (
     <div className="core-apply core-save-state" data-state={state.toLowerCase()}>
-      <div role="status">
+      <div>
         <strong>{state}</strong>
         {children}
       </div>
-      {action}
     </div>
   )
 }

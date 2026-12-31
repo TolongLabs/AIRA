@@ -168,6 +168,9 @@ const secret = (page: Page, role: string) => group(page, role).getByLabel('API k
 const toggle = (page: Page, name: string) => page.getByRole('switch', { name })
 const save = (page: Page) => page.getByRole('button', { name: 'Save revision', ...exact })
 const apply = (page: Page) => page.getByRole('button', { name: 'Apply saved revision', ...exact })
+const bar = (page: Page) => page.getByRole('group', { name: 'Pending changes', ...exact })
+const barText = (page: Page, title: string) => page.getByRole('status').getByText(title, exact)
+const discardChanges = (page: Page) => page.getByRole('button', { name: 'Discard changes', ...exact })
 const card = (page: Page, title: string) =>
   page.locator('.core-model').filter({ has: page.getByRole('heading', { name: title, ...exact }) })
 
@@ -447,7 +450,8 @@ it('keeps a stale draft, ignores a late readback and names what still runs after
     release()
     await answered
     await page.waitForTimeout(500)
-    await page.getByRole('button', { name: 'Reset to saved' }).click()
+    // The old readback made no change of it, so nothing is unsaved.
+    expect(await discardChanges(page).count()).toBe(0)
     expect(await field(page, 'main model').inputValue()).toBe('newest-model')
     expect(await page.getByText('Settings changed in another session.').count()).toBe(0)
     await page.unroute(address)
@@ -497,6 +501,7 @@ it('keeps a stale draft, ignores a late readback and names what still runs after
     await page.reload()
     const select = choice(page, 'main', 'API provider')
     await select.getByText('fixture-provider', exact).waitFor()
+    await field(page, 'main effort').fill('high')
     await save(page).click()
     await page.getByText(/model_config_invalid/).waitFor()
     expect(await select.textContent()).toBe('fixture-provider')
@@ -597,9 +602,9 @@ it('keeps the valid baseline through an invalid or older readback and saves noth
     })
     await refocus(page)
     await state(page, 'Failed').waitFor()
-    expect(await save(page).isDisabled()).toBe(true)
+    expect(await field(page, 'main effort').isDisabled()).toBe(true)
     expect(await field(page, 'fallback model').inputValue()).toBe('fixture-backup')
-    expect(await page.getByRole('button', { name: 'Reset to saved', ...exact }).isDisabled()).toBe(true)
+    expect(await bar(page).count()).toBe(0)
     shape = 'valid'
     await refocus(page)
     await state(page, 'Active').waitFor()
@@ -666,6 +671,7 @@ it('shows Unknown after a refused save that it cannot read back', () =>
         ? route.fulfill({ status: 409, json: { error: 'stale_revision' } })
         : route.abort()
     )
+    await field(page, 'main effort').fill('low')
     await save(page).click()
     await state(page, 'Unknown').waitFor()
     expect(await state(page, 'Active').count()).toBe(0)
@@ -741,7 +747,7 @@ it('keeps the baseline, the draft and the typed key through a partial readback a
     await reshape(page, change)
     await refocus(page)
     await state(page, 'Unknown').waitFor()
-    expect(await save(page).isDisabled()).toBe(true)
+    expect(await field(page, 'main effort').isDisabled()).toBe(true)
     expect(await field(page, 'fallback model').inputValue()).toBe('fixture-backup')
     delete change.read
     await refocus(page)
@@ -793,6 +799,7 @@ it('records capabilities from write answers too and blocks writes while one is l
     await refocus(page)
     await page.getByText(/An older core may be running/).waitFor()
     expect(await apply(page).isDisabled()).toBe(true)
+    await field(page, 'main deepEffort').fill('high')
     await save(page).click()
     await page.waitForTimeout(300)
     expect(writes).toHaveLength(1)
@@ -800,7 +807,8 @@ it('records capabilities from write answers too and blocks writes while one is l
     older = false
     await refocus(page)
     await page.getByText(/An older core may be running/).waitFor({ state: 'detached' })
-    expect(await apply(page).isDisabled()).toBe(false)
+    await discardChanges(page).click()
+    await expect.poll(() => apply(page).isDisabled()).toBe(false)
   }))
 
 it('forgets a typed media key when its field leaves the page', () =>
@@ -938,10 +946,13 @@ it('offers only Discard while both sessions changed the same role', () =>
     await refocus(page)
     await page.getByText('Both sessions changed the same role.').waitFor()
     expect(await apply(page).count()).toBe(0)
-    expect(await page.getByRole('button', { name: 'Reset to saved', ...exact }).count()).toBe(0)
+    expect(await discardChanges(page).count()).toBe(0)
+    await bar(page)
+      .getByRole('button', { name: 'Review', ...exact })
+      .waitFor()
     expect(await overwrite(page).count()).toBe(0)
     await discard(page).click()
-    expect(await apply(page).isDisabled()).toBe(false)
+    await expect.poll(() => apply(page).isDisabled()).toBe(false)
   }))
 
 it('never reads status automatically from a core that does not advertise the cached answer', () =>
@@ -994,8 +1005,10 @@ it('shows Unknown when the host settings read fails, first and while applying', 
     await page.route(address, (route) => route.abort())
     await pending.click()
     await unavailable.waitFor()
-    await state(page, 'Unknown').waitFor()
-    expect(await pending.count()).toBe(1)
+    // The page still waits for that activation, so it is not unknown yet.
+    await state(page, 'Applying').waitFor()
+    await barText(page, 'Applying changes').waitFor()
+    expect(await pending.count()).toBe(0)
   } finally {
     await browser.close()
     host.server.closeAllConnections()
@@ -1469,11 +1482,11 @@ it('lets the owner edit while an accepted activation is pending, also after its 
     await apply(page).click()
     await state(page, 'Applying').waitFor()
     await expect.poll(() => field(page, 'main model').isDisabled()).toBe(false)
-    expect(await save(page).isDisabled()).toBe(true)
+    expect(await save(page).count()).toBe(0)
     await page.clock.fastForward(61_000)
     await state(page, 'Unknown').waitFor()
     expect(await field(page, 'main model').isDisabled()).toBe(false)
-    expect(await save(page).isDisabled()).toBe(true)
+    expect(await save(page).count()).toBe(0)
   }))
 
 it('does not claim that nothing runs when the revision pointer cannot be read', () =>
@@ -1627,7 +1640,7 @@ it('ends a host Apply that a newer save replaced or that the host never starts',
     await page.getByText('The host did not report the result in 60 seconds. Refresh to read it again.').waitFor()
     await page.getByRole('button', { name: 'Refresh', ...exact }).click()
     await state(page, 'Saved').waitFor()
-    expect(await button.isDisabled()).toBe(false)
+    await expect.poll(() => button.isDisabled()).toBe(false)
     expect(await page.getByText(/did not report/).count()).toBe(0)
   }))
 
@@ -1971,3 +1984,313 @@ const describedText = (control: ReturnType<Page['getByLabel']>) =>
       .map((id: string) => el.ownerDocument.getElementById(id)?.textContent ?? '')
       .join(' ')
   )
+
+type Box = { y: number; height: number }
+const clearOfBar = async (page: Page, control: ReturnType<Page['getByLabel']>) => {
+  const field = (await control.boundingBox()) as Box
+  const island = (await bar(page).boundingBox()) as Box
+  return field.y + field.height <= island.y
+}
+const onBar = (page: Page) =>
+  page.evaluate("document.activeElement === document.querySelector('.save-bar')") as Promise<boolean>
+
+async function audit(page: Page) {
+  const result = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze()
+  return result.violations.map((row) => row.id + ' ' + row.nodes.map((node) => node.target).join(','))
+}
+
+for (const [size, viewport] of [
+  ['desktop', desktop],
+  ['phone', phone]
+] as const)
+  it(`walks the save bar through its states on ${size}, keeping the keyboard`, () =>
+    applied(async (page, fixture) => {
+      await page.setViewportSize(viewport)
+      expect(await bar(page).count()).toBe(0)
+
+      // Unsaved: Discard returns to the last saved revision, and the keyboard goes to the page.
+      await field(page, 'main effort').fill('low')
+      await barText(page, 'Unsaved changes').waitFor()
+      expect(await apply(page).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Save revision', ...exact }).count()).toBe(1)
+      await capture(page, `bar-unsaved-${size}-light`)
+      expect(await audit(page)).toEqual([])
+      await discardChanges(page).press('Enter')
+      await bar(page).waitFor({ state: 'detached' })
+      expect(await field(page, 'main effort').inputValue()).toBe('')
+      await expect.poll(() => page.evaluate('document.activeElement.tagName')).toBe('H2')
+
+      // Saved, not applied: the pressed button left with its state.
+      await field(page, 'main effort').fill('low')
+      await save(page).press('Enter')
+      await barText(page, 'Saved, not applied').waitFor()
+      expect(await save(page).count()).toBe(0)
+      await expect.poll(() => onBar(page)).toBe(true)
+      await page.keyboard.press('Tab')
+      expect(await apply(page).evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
+      // The word of the save does not lie over the next step.
+      const toast = (await page.locator('.owner-toast').first().boundingBox()) as Box
+      expect(toast.y + toast.height).toBeLessThanOrEqual(((await bar(page).boundingBox()) as Box).y)
+      await capture(page, `bar-saved-${size}-light`)
+
+      // Applying: progress and no second action.
+      await expect.poll(() => apply(page).isEnabled()).toBe(true)
+      await apply(page).press('Enter')
+      await barText(page, 'Applying changes').waitFor()
+      expect(await bar(page).getByRole('button').count()).toBe(0)
+      await expect.poll(() => onBar(page)).toBe(true)
+      await capture(page, `bar-applying-${size}-light`)
+      await expect.poll(() => fixture.restart.mock.calls.length).toBe(1)
+
+      // Nothing pending: no bar.
+      await fixture.boot()
+      await state(page, 'Active').waitFor()
+      await bar(page).waitFor({ state: 'detached' })
+
+      await page.evaluate("localStorage.setItem('tolongai-theme', 'dark')")
+      await page.reload()
+      await state(page, 'Active').waitFor()
+      await field(page, 'main model').fill('another-model')
+      await barText(page, 'Unsaved changes').waitFor()
+      await capture(page, `bar-unsaved-${size}-dark`)
+      expect(await audit(page)).toEqual([])
+      await save(page).click()
+      await barText(page, 'Saved, not applied').waitFor()
+      await capture(page, `bar-saved-${size}-dark`)
+      expect(await page.locator('html').evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(viewport.width)
+    }))
+
+it('keeps the draft and says why in the bar when a save is refused or its answer is lost', () =>
+  applied(async (page) => {
+    await page.setViewportSize(phone)
+    let answer: 'refused' | 'lost' = 'refused'
+    await page.route(configAddress, (route) => {
+      // A lost answer with no readback to settle it.
+      if (answer === 'lost') return route.abort()
+      if (route.request().method() !== 'PUT') return route.continue()
+      return route.fulfill({ status: 400, json: { error: 'model_config_invalid' } })
+    })
+    await field(page, 'main model').fill('next-model')
+    await secret(page, 'main').fill(replacement)
+    await save(page).click()
+    await bar(page)
+      .getByText(/model_config_invalid/)
+      .waitFor()
+    expect(await page.getByText(/model_config_invalid/).count()).toBe(1)
+    expect(await field(page, 'main model').inputValue()).toBe('next-model')
+    expect(await secret(page, 'main').inputValue()).toBe(replacement)
+    await capture(page, 'bar-refused-phone-light')
+
+    answer = 'lost'
+    await expect.poll(() => save(page).isEnabled()).toBe(true)
+    await save(page).click()
+    await state(page, 'Unknown').waitFor()
+    await barText(page, 'Unsaved changes').waitFor()
+    await bar(page).getByText('The last save is not confirmed.').waitFor()
+    expect(await save(page).isDisabled()).toBe(true)
+    expect(await field(page, 'main model').inputValue()).toBe('next-model')
+    expect(await secret(page, 'main').inputValue()).toBe(replacement)
+    await capture(page, 'bar-lost-phone-light')
+  }))
+
+it('never covers the field in hand, also when a keyboard shrinks a phone window', () =>
+  applied(async (page) => {
+    await page.setViewportSize(phone)
+    // The last field of the form is at the bottom of the window when the first letter opens the bar.
+    const last = page.getByRole('group', { name: 'Media Model', ...exact }).getByLabel('API key', exact)
+    await toggle(page, 'Use a media model').click()
+    await discardChanges(page).click()
+    await toggle(page, 'Use a media model').click()
+    const model = page
+      .getByRole('group', { name: 'Media Model', ...exact })
+      .getByRole('textbox', { name: 'Model ID', ...exact })
+    await model.fill('fixture-gemini')
+    await last.focus()
+    await page.keyboard.type('synthetic')
+    await expect.poll(() => clearOfBar(page, last)).toBe(true)
+    await page.setViewportSize({ width: phone.width, height: 360 })
+    await expect.poll(() => clearOfBar(page, last)).toBe(true)
+    await capture(page, 'bar-keyboard-phone')
+    // And at the end of the page nothing lies under the bar.
+    await page.setViewportSize(phone)
+    await page.evaluate("document.querySelectorAll('*').forEach((el) => (el.scrollTop = el.scrollHeight))")
+    const end = page.locator('.core-settings > section').last()
+    await expect.poll(() => clearOfBar(page, end)).toBe(true)
+  }))
+
+it('keeps the host Apply in the same bar', () =>
+  onHost('pending', async (page) => {
+    await barText(page, 'Saved, not applied').waitFor()
+    expect(await page.getByRole('button', { name: 'Apply saved changes' }).count()).toBe(1)
+    await page.setViewportSize(phone)
+    await capture(page, 'bar-host-saved-phone-light')
+    expect(await audit(page)).toEqual([])
+    await expect.poll(() => page.getByRole('button', { name: 'Apply saved changes' }).isEnabled()).toBe(true)
+    await page.getByRole('button', { name: 'Apply saved changes' }).press('Enter')
+    await barText(page, 'Applying changes').waitFor()
+    expect(await bar(page).getByRole('button').count()).toBe(0)
+    await expect.poll(() => onBar(page)).toBe(true)
+    await capture(page, 'bar-host-applying-phone-light')
+  }))
+
+// Saving and applying are two steps: no press that was meant for one of them does the other.
+const middle = async (control: ReturnType<Page['getByRole']>) => {
+  const box = (await control.boundingBox())!
+  return [box.x + box.width / 2, box.y + box.height / 2] as const
+}
+const under = (page: Page, [x, y]: readonly [number, number]) =>
+  page.evaluate(`document.elementFromPoint(${x}, ${y})?.textContent ?? ''`) as Promise<string>
+
+it('does not apply with the second click of a double click on Discard changes', () =>
+  applied(async (page, fixture) => {
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await barText(page, 'Saved, not applied').waitFor()
+    await field(page, 'main deepEffort').fill('high')
+    const point = await middle(discardChanges(page))
+    await discardChanges(page).dblclick()
+    // The hazard: Apply now stands where Discard stood.
+    await expect.poll(() => under(page, point)).toContain('Apply saved revision')
+    await page.waitForTimeout(800)
+    expect(fixture.restart).not.toHaveBeenCalled()
+    await apply(page).click()
+    await expect.poll(() => fixture.restart.mock.calls.length).toBe(1)
+  }))
+
+it('does not apply with a second click or a slow double click on Save revision', () =>
+  applied(async (page, fixture) => {
+    await field(page, 'main effort').fill('low')
+    const point = await middle(save(page))
+    await page.mouse.click(...point)
+    await expect.poll(() => under(page, point), { interval: 10 }).toContain('Apply saved revision')
+    await page.mouse.click(...point)
+    await page.waitForTimeout(800)
+    expect(fixture.restart).not.toHaveBeenCalled()
+    // A double click that is slower than the wait, as the system of the owner counts it.
+    await page.mouse.move(...point)
+    await page.mouse.down({ clickCount: 2 })
+    await page.mouse.up({ clickCount: 2 })
+    await page.waitForTimeout(300)
+    expect(fixture.restart).not.toHaveBeenCalled()
+    await apply(page).click()
+    await expect.poll(() => fixture.restart.mock.calls.length).toBe(1)
+  }))
+
+it('does not take a held Enter through Save into Apply', () =>
+  applied(async (page, fixture) => {
+    await field(page, 'main effort').fill('low')
+    await save(page).focus()
+    await page.keyboard.down('Enter')
+    await barText(page, 'Saved, not applied').waitFor()
+    await page.keyboard.down('Enter')
+    // Also when the keyboard reaches Apply while the key is still held.
+    await page.keyboard.press('Tab')
+    await expect.poll(() => apply(page).isEnabled()).toBe(true)
+    await page.keyboard.down('Enter')
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await page.waitForTimeout(500)
+    expect(fixture.restart).not.toHaveBeenCalled()
+    await apply(page).press('Space')
+    await expect.poll(() => fixture.restart.mock.calls.length).toBe(1)
+  }))
+
+it('does not take a host Apply in the moment it appears', () =>
+  onHost('current', async (page) => {
+    await state(page, 'Active').waitFor()
+    let sends = 0
+    page.on('request', (request) => {
+      if (request.url().endsWith('/core_apply')) sends++
+    })
+    const script = await scriptedHost(page)
+    script.patch = { state: 'pending', revision: 'newer-revision' }
+    const button = page.getByRole('button', { name: 'Apply saved changes' })
+    await refreshButton(page).click()
+    await button.waitFor()
+    await page.mouse.click(...(await middle(button)))
+    await page.waitForTimeout(800)
+    expect(sends).toBe(0)
+    await button.click()
+    await expect.poll(() => sends).toBe(1)
+  }))
+
+it('keeps Applying while a poll fails, then says that the activation is not confirmed', () =>
+  applied(async (page) => {
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await state(page, 'Saved').waitFor()
+    await page.clock.install()
+    await page.reload()
+    await state(page, 'Saved').waitFor()
+    await apply(page).click()
+    await state(page, 'Applying').waitFor()
+    let failed = 0
+    await page.route(configAddress, (route) => {
+      failed++
+      return route.abort()
+    })
+    await field(page, 'main deepEffort').fill('high')
+    await expect.poll(() => failed, { timeout: 8_000 }).toBeGreaterThan(1)
+    await barText(page, 'Applying changes').waitFor()
+    expect(await state(page, 'Applying').count()).toBe(1)
+    expect(await bar(page).getByRole('button').count()).toBe(0)
+    expect(await page.getByText(/still runs/).count()).toBe(0)
+    // An answer that never comes still ends as unknown.
+    await page.clock.fastForward(61_000)
+    await state(page, 'Unknown').waitFor()
+    await bar(page).getByText('The activation is not confirmed.').waitFor()
+    expect(await page.getByText('The last save is not confirmed.').count()).toBe(0)
+  }))
+
+it('says that the settings could not be read when only a read failed', () =>
+  applied(async (page) => {
+    await field(page, 'main effort').fill('low')
+    await page.route(configAddress, (route) => route.abort())
+    await refocus(page)
+    await bar(page).getByText('The saved settings could not be read.').waitFor()
+    expect(await page.getByText('The last save is not confirmed.').count()).toBe(0)
+  }))
+
+it('keeps Applying on the host page while its reads fail, then says Unknown', () =>
+  onHost('pending', async (page) => {
+    const script = await scriptedHost(page)
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    await state(page, 'Applying').waitFor()
+    script.fails = true
+    await page.clock.runFor(6_000)
+    await page.getByText('The host settings middleware is unavailable. Refresh to reconnect.').waitFor()
+    await barText(page, 'Applying changes').waitFor()
+    expect(await state(page, 'Applying').count()).toBe(1)
+    expect(await bar(page).getByRole('button').count()).toBe(0)
+    await page.clock.runFor(70_000)
+    await state(page, 'Unknown').waitFor()
+    await barText(page, 'Saved, not confirmed').waitFor()
+  }))
+
+const announced = (page: Page, text: RegExp) =>
+  page.locator('[role="status"]:not([aria-live="off"]), [role="alert"]').filter({ hasText: text }).count()
+
+it('announces a save and a refusal once', () =>
+  applied(async (page) => {
+    let refuse = true
+    await page.route(configAddress, (route) =>
+      refuse && route.request().method() === 'PUT'
+        ? route.fulfill({ status: 400, json: { error: 'model_config_invalid' } })
+        : route.continue()
+    )
+    await field(page, 'main effort').fill('low')
+    await save(page).click()
+    await bar(page)
+      .getByText(/model_config_invalid/)
+      .waitFor()
+    await page.waitForTimeout(500)
+    expect(await announced(page, /model_config_invalid/)).toBe(1)
+    expect(await page.locator('[role="status"] [role="alert"]').count()).toBe(0)
+    refuse = false
+    await save(page).click()
+    await barText(page, 'Saved, not applied').waitFor()
+    await page.locator('.owner-toast').getByText('Saved. Apply to activate it.').waitFor()
+    expect(await announced(page, /saved/i)).toBe(1)
+  }))

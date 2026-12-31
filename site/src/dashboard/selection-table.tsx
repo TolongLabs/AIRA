@@ -2,6 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
+import './floating-bar.css'
 import './selection-table.css'
 import { bulkSummary, type RowFailure, runRows } from './selection-result'
 
@@ -283,7 +284,7 @@ export default function SelectionTable<T>({
         </div>
       )}
       {selected.size > 0 && (
-        <div className="selection-island" role="group" aria-label={selected.size + ' selected'}>
+        <div className="floating-bar selection-island" role="group" aria-label={selected.size + ' selected'}>
           <span className="selection-count">{selected.size} selected</span>
           <button type="button" disabled={!!runningId} onClick={(event) => openPanel('review', event.currentTarget)}>
             Review

@@ -15,6 +15,8 @@ import {
   type RoleField
 } from './model-role-fields'
 import { ModelsHead, SaveState } from './model-save-state'
+import { ApplyButton } from './apply-button'
+import { SaveBar } from './save-bar'
 import {
   boundStatus,
   cardModel,
@@ -24,6 +26,7 @@ import {
   formMedia,
   formRole,
   isComplete,
+  isDirty,
   lostCapability,
   movesSavedKey,
   saveBody,
@@ -44,6 +47,7 @@ import {
   reduce,
   submittable,
   typedPresence,
+  unknownText,
   type EditorInput,
   type KeyRole,
   type WriteFailure
@@ -357,6 +361,7 @@ export function StandaloneModels() {
   const mainKey = useRef<HTMLInputElement>(null)
   const fallbackKey = useRef<HTMLInputElement>(null)
   const mediaKey = useRef<HTMLInputElement>(null)
+  const staleNotice = useRef<HTMLDivElement>(null)
   const { snapshot, operation, offered, offline, refused, notice } = state
   // Only a core that serves the cached address is read without the owner asking.
   const cachedStatus = snapshot?.cachedStatus === true
@@ -462,7 +467,11 @@ export function StandaloneModels() {
     }
   }, [following, load])
   useEffect(() => {
-    if (notice) toast(notice.text, notice.failed ? false : undefined)
+    if (!notice) return
+    // With a newer change in the draft the bar speaks of that one, and the toast alone tells the news.
+    const { draft } = editor.current
+    const quiet = notice.inBar && !(draft && isDirty(draft, typedPresence(editor.current)))
+    toast(notice.text, !notice.failed, quiet)
   }, [notice])
 
   // Only health can say that an unreadable store still has a running model.
@@ -536,6 +545,22 @@ export function StandaloneModels() {
   const watcherEnabled = Boolean(
     media.enabled && !media.clearKey && (typed.media || snapshot.saved?.media?.credentialConfigured)
   )
+  const unapplied = !blocked && snapshot.savedRevision !== snapshot.appliedRevision
+  const changes = saving || (state.draft !== null && isDirty(state.draft, typed))
+  // An accepted activation shows progress only. Before the answer, the pressed button stays and waits.
+  const activating = view?.word === 'Applying'
+  const unknown = view?.word === 'Unknown'
+  const pending = activating
+    ? 'Applying changes'
+    : changes
+      ? 'Unsaved changes'
+      : unapplied
+        ? unknown
+          ? 'Saved, not confirmed'
+          : view?.word === 'Failed'
+            ? 'Activation failed'
+            : 'Saved, not applied'
+        : ''
   const onKey = (role: KeyRole) => (entered: boolean) => void send({ type: 'key', role, entered })
   const discard = () => void send({ type: 'discard' })
   return (
@@ -546,24 +571,17 @@ export function StandaloneModels() {
         disabled={saving || applying}
         onRefresh={() => void load()}
       />
-      {offline && <p role="alert">The readback failed. Showing the last known values.</p>}
+      {/* During an activation the core restarts, and a failed poll is expected. */}
+      {offline && !activating && (
+        <p role={changes ? undefined : 'alert'}>The readback failed. Showing the last known values.</p>
+      )}
       {view && (
-        <SaveState
-          state={view.word}
-          action={
-            !blocked &&
-            snapshot.savedRevision !== snapshot.appliedRevision && (
-              <Button disabled={waiting || lost} onClick={() => void submit('apply')}>
-                {applying && <Spinner />} Apply saved revision
-              </Button>
-            )
-          }
-        >
+        <SaveState state={view.word}>
           <span>{view.message}</span> <span title={snapshot.appliedRevision ?? ''}>{view.running}</span>
         </SaveState>
       )}
       {stale && (
-        <div className="core-apply" role="alert">
+        <div className="core-apply" role="alert" ref={staleNotice} tabIndex={-1}>
           <div>
             <p>Settings changed in another session. Your draft is kept.</p>
             <ul className="core-compare">
@@ -626,23 +644,6 @@ export function StandaloneModels() {
               onChange={(patch) => void send({ type: 'edit', role, patch })}
             />
           ))}
-          actions={
-            <>
-              <Button type="submit" disabled={waiting || stale}>
-                {saving && <Spinner />} Save revision
-              </Button>
-              {!blocked && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  disabled={saving || (applying && !operation.accepted) || !complete}
-                  onClick={discard}
-                >
-                  Reset to saved
-                </Button>
-              )}
-            </>
-          }
         >
           {offersMedia && (
             <MediaEditor
@@ -655,7 +656,7 @@ export function StandaloneModels() {
             />
           )}
           {(!complete || lost) && <p role="alert">{saveProblem(shown, snapshot, { offered })}</p>}
-          {state.error && <p role="alert">{state.error}</p>}
+          {state.error && !pending && <p role="alert">{state.error}</p>}
         </RouteForm>
       </section>
       <section className="dashboard-pane">
@@ -683,6 +684,35 @@ export function StandaloneModels() {
         <PairSummary pair={snapshot.applied} title="Applied Models (Last Good)" />
         <PairSummary pair={snapshot.saved} title="Saved Models" />
       </section>
+      <SaveBar
+        open={pending !== ''}
+        title={pending}
+        busy={activating}
+        detail={
+          // The bar is a status already, so nothing in it is an alert.
+          state.error || (changes && unknown ? unknownText(state) : null)
+        }
+      >
+        {activating ? null : changes && stale ? (
+          // The notice above holds the choices of a stale draft.
+          <button type="button" data-primary onClick={() => staleNotice.current?.focus()}>
+            Review
+          </button>
+        ) : changes ? (
+          <>
+            <button type="button" disabled={saving || applying} onClick={discard}>
+              Discard changes
+            </button>
+            <button type="button" data-primary disabled={waiting} onClick={() => void submit('save')}>
+              {saving && <Spinner />} Save revision
+            </button>
+          </>
+        ) : (
+          <ApplyButton blocked={waiting || lost} onPress={() => void submit('apply')}>
+            {applying && <Spinner />} Apply saved revision
+          </ApplyButton>
+        )}
+      </SaveBar>
     </div>
   )
 }

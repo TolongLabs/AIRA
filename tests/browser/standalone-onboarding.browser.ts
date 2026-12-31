@@ -294,6 +294,7 @@ it('walks standalone setup, saves private credentials and verifies activation af
     await page.getByRole('link', { name: 'Host Settings', exact: true }).first().click()
     await page.locator('#standalone-main-model').waitFor()
     expect(await page.getByRole('switch', { name: 'Use a media model' }).count()).toBe(0)
+    await page.locator('#standalone-main-effort').fill('low')
     await page.getByRole('button', { name: 'Save revision' }).click()
     await expect.poll(() => oldCoreWrites).toBe(1)
     await page.getByRole('button', { name: 'Save revision' }).waitFor()

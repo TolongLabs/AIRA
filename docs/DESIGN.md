@@ -89,6 +89,28 @@ island that is 36 pixels tall and visually thin, with 44-pixel hit areas and a 1
 bottom inset. The island only offers actions relevant to its table and dismisses when
 selection clears. A table without a bulk action shows no checkboxes.
 
+## Save Bar
+
+A settings page with changes that are not yet saved or applied shows one floating save bar. It is the bulk action
+island with words in it: the same position, surface, shadow and 44-pixel hit areas. On a narrow screen its text
+and actions wrap inside the island.
+
+| State              | Bar Shows                                                    |
+| ------------------ | ------------------------------------------------------------ |
+| Unsaved Edits      | **Unsaved changes**, **Discard changes** and the save action |
+| Saved, Not Applied | **Saved, not applied** and the apply action                  |
+| Applying           | **Applying changes** with a progress mark and no action      |
+| Nothing Pending    | No bar                                                       |
+
+- Saving and applying stay two steps. The bar replaces the page's own Save and Apply buttons.
+- The page ends with space for the bar, and a focused field scrolls clear of it, also when the window shrinks.
+- The bar text is a polite status, and it alone announces its changes. A refused save keeps the draft and shows the
+  reason in the bar.
+- Apply takes only a press that began after it had stood usable for half a second. The second click of a double
+  click and a key held from the save do not apply.
+- A failed read while an activation is followed keeps **Applying changes**, up to the deadline.
+- When a pressed button leaves the bar, focus stays on the bar. When the bar leaves, focus goes to the page heading.
+
 ## Field Marks
 
 A form that mixes needed and free fields says **Required** or **Optional** beside each label, in words. The hint

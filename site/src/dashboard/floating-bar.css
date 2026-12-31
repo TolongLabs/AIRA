@@ -1,0 +1,104 @@
+/* The floating island of the bulk action bar and the save bar (docs/DESIGN.md#save-bar). */
+.floating-bar {
+  position: fixed;
+  z-index: 5;
+  inset: auto auto 12px 50%;
+  translate: -50% 0;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  padding-inline: 8px;
+  border-radius: 12px;
+  gap: 2px;
+}
+.floating-bar::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 4px 0;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow:
+    inset 0 1px 0 var(--rim),
+    0 4px 18px rgb(10 36 34 / 0.16);
+}
+.floating-bar button {
+  display: inline-grid;
+  grid-auto-flow: column;
+  place-items: center;
+  gap: 4px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: inherit;
+  font-size: 13px;
+}
+.floating-bar button:disabled,
+.floating-bar button[aria-disabled='true'] {
+  opacity: 0.6;
+}
+.floating-bar button:hover:not(:disabled, [aria-disabled='true']) {
+  text-decoration: underline;
+}
+.floating-bar :focus-visible,
+.floating-bar:focus-visible {
+  outline: 3px solid #00877a;
+  outline-offset: -2px;
+}
+
+/* The save bar holds sentences, so it wraps, and its primary action is filled. */
+.save-bar {
+  flex-wrap: wrap;
+  justify-content: center;
+  width: max-content;
+}
+.save-bar > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 8px;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px;
+  text-align: center;
+  font-size: 13px;
+}
+.save-bar > p strong {
+  font-weight: 600;
+}
+.save-bar button[data-primary] {
+  min-height: 36px;
+  margin-block: 4px;
+  padding-inline: 14px;
+  background: var(--active, #d6f5ef);
+  font-weight: 600;
+}
+/* Nothing is pending: the bar leaves the page and its status stays for screen readers. */
+.save-bar[data-open='false'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* The page ends with room for the open bar, and a focused control scrolls clear of it. */
+[data-save-bar='open'] {
+  padding-bottom: var(--save-bar-room);
+}
+[data-save-bar='open'] :is(a, button, input, select, textarea, summary):not(.floating-bar *) {
+  scroll-margin-bottom: var(--save-bar-room);
+}
+@media (forced-colors: active) {
+  .floating-bar::before,
+  .floating-bar button {
+    border: 1px solid ButtonText;
+  }
+}

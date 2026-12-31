@@ -550,6 +550,7 @@ The owner site: its front end, write protection, hosting and footer editing. 14 
 | ADR-0253 | 2026-12-30 | [Share One Overview and Prove Setup by State][ADR-0253]               | Accepted |
 | ADR-0254 | 2026-12-30 | [Edit Models in One Shared Editor][ADR-0254]                          | Accepted |
 | ADR-0255 | 2026-12-30 | [Activate a Chat With the Character Previewed][ADR-0255]              | Accepted |
+| ADR-0283 | 2027-01-01 | [Keep Save and Apply in One Floating Bar][ADR-0283]                   | Accepted |
 
 [ADR-0157]: 0157-keep-the-react-front-end-and-design-contract.md
 [ADR-0158]: 0158-require-a-literal-host-and-allowed-origin-for-site-writes.md
@@ -565,6 +566,7 @@ The owner site: its front end, write protection, hosting and footer editing. 14 
 [ADR-0253]: 0253-share-one-overview-and-prove-setup-by-state.md
 [ADR-0254]: 0254-edit-models-in-one-shared-editor.md
 [ADR-0255]: 0255-activate-a-chat-with-the-character-previewed.md
+[ADR-0283]: 0283-keep-save-and-apply-in-one-floating-bar.md
 
 ## Deployment
 

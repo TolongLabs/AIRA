@@ -60,10 +60,11 @@ export interface EditorState {
   written: number
   /** Why the shown state is not to be trusted until a later readback. */
   doubt: 'unconfirmed' | 'timeout' | null
-  /** The doubt of a timeout is about a Save, and no activation. */
-  lateSave: boolean
+  /** The write that the doubt is about, if any. */
+  about: 'save' | 'apply' | null
   error: string
-  notice: { id: number; text: string; failed?: boolean } | null
+  /** `inBar`: the save bar says the same, so the toast is not announced too. */
+  notice: { id: number; text: string; failed?: boolean; inBar?: boolean } | null
   typed: Partial<Record<KeyRole, KeyTarget>>
   cleared: Typed
 }
@@ -98,7 +99,7 @@ export const initialEditor: EditorState = {
   operation: null,
   written: 0,
   doubt: null,
-  lateSave: false,
+  about: null,
   error: '',
   notice: null,
   typed: {},
@@ -149,29 +150,45 @@ export const polls = (state: EditorState): boolean =>
 
 export function editorView(state: EditorState, runs = false): SaveStateView | null {
   if (!state.snapshot) return null
+  // While an accepted activation is followed, a poll that fails is no news: the core restarts.
+  const following = state.operation?.kind === 'apply' && state.operation.accepted
   return saveState(state.snapshot, {
-    applying: state.operation?.kind === 'apply' && state.operation.accepted,
+    applying: following,
     timedOut: state.doubt === 'timeout',
-    lateSave: state.lateSave,
-    unconfirmed: state.doubt === 'unconfirmed' || state.offline,
+    lateSave: state.about === 'save',
+    unconfirmed: state.doubt === 'unconfirmed' || (state.offline && !following),
+    offline: state.offline,
     runs
   })
 }
 
-const announce = (state: EditorState, id: number, text: string, failed?: boolean): EditorState => ({
+/** What an Unknown state does not know, in words. */
+export const unknownText = (state: EditorState): string =>
+  state.doubt && state.about
+    ? state.about === 'save'
+      ? 'The last save is not confirmed.'
+      : 'The activation is not confirmed.'
+    : 'The saved settings could not be read.'
+
+const announce = (state: EditorState, id: number, text: string, failed?: boolean, inBar?: boolean): EditorState => ({
   ...state,
-  notice: { id, text, failed }
+  notice: { id, text, failed, inBar }
 })
 
 /** Doubt that a new failure adds. The doubt of a timeout outlasts it, because that activation can still be on its way. */
 const doubtOf = (state: EditorState): EditorState['doubt'] => (state.doubt === 'timeout' ? 'timeout' : 'unconfirmed')
 
+/** What a doubt is about once a write of this kind adds to it. An activation can still be on its way, so it stays. */
+const aboutOf = (state: EditorState, kind?: Operation['kind']): EditorState['about'] => {
+  if (state.doubt && state.about === 'apply') return 'apply'
+  return kind ?? (state.doubt ? state.about : null)
+}
+
 /** A deadline that has passed ends its operation before anything else is looked at, also when no timer ran yet. */
 function expire(state: EditorState, now: number): EditorState {
   if (!state.operation || now < state.operation.deadline) return state
-  // An activation in doubt outlasts a later Save: that one can still be on its way.
-  const lateSave = state.operation.kind === 'save' && (state.doubt !== 'timeout' || state.lateSave)
-  return { ...state, operation: null, doubt: 'timeout', lateSave, floor: state.issued }
+  const about = aboutOf(state, state.operation.kind)
+  return { ...state, operation: null, doubt: 'timeout', about, floor: state.issued }
 }
 
 /** What this page has seen the core offer, which a later answer never takes back. */
@@ -223,7 +240,7 @@ function settle(state: EditorState, id: number, now: number): EditorState {
   if (!applied && !next.lastFailure && !operation.recovering) return state
   const done = { ...state, operation: null }
   if (next.lastFailure)
-    return announce(done, id, 'Activation failed. The previous applied revision is unchanged.', true)
+    return announce(done, id, 'Activation failed. The previous applied revision is unchanged.', true, true)
   if (!applied) return done
   return announce(done, id, next.configuration === 'configured' ? 'Model revision applied.' : 'Setup still required.')
 }
@@ -238,7 +255,8 @@ function answered(state: EditorState, event: Extract<EditorEvent, { type: 'answe
   if (operation?.id === id && operation.writing) {
     const after = { ...operation, writing: false }
     if (event.replaced || operation.replaced) {
-      const doubted = { ...state, doubt: doubtOf(state), floor: state.issued, error: replacedMidway }
+      const about = aboutOf(state, operation.kind)
+      const doubted = { ...state, doubt: doubtOf(state), about, floor: state.issued, error: replacedMidway }
       return { ...doubted, operation: { ...after, recovering: true } }
     }
     // An answer that names the revision as applied already is no readback: what the last one confirmed stays shown.
@@ -250,7 +268,8 @@ function answered(state: EditorState, event: Extract<EditorEvent, { type: 'answe
     if (operation.kind === 'apply') return { ...shown, operation: { ...after, accepted: true } }
     // A core that lost an offered role does not become the baseline.
     const draft = lostCapability(shown.offered, answer) ? shown.draft : seedDraft(answer)
-    return announce({ ...shown, draft, operation: null, typed: {}, cleared: {} }, id, 'Saved. Apply to activate it.')
+    const saved = { ...shown, draft, operation: null, typed: {}, cleared: {} }
+    return announce(saved, id, 'Saved. Apply to activate it.', false, true)
   }
   if (!counts(state, id) || id === state.written) return state
   return settle({ ...accept(state, answer, false), floor: id }, id, now)
@@ -262,7 +281,8 @@ function failed(state: EditorState, event: Extract<EditorEvent, { type: 'failed'
   if (operation?.id === id && operation.writing) {
     // The refusal answers the credential before: what it says may no longer hold.
     const said = operation.replaced && error === 'invalid' ? replacedMidway : failures[error]
-    const doubted = { ...state, doubt: doubtOf(state), floor: state.issued, error: said }
+    const about = aboutOf(state, operation.kind)
+    const doubted = { ...state, doubt: doubtOf(state), about, floor: state.issued, error: said }
     const told = error === 'lost' && event.text ? announce(doubted, id, event.text, true) : doubted
     if (error === 'unsent' && operation.kind === 'apply') return { ...told, operation: null }
     return { ...told, operation: { ...operation, writing: false, recovering: true } }
@@ -325,6 +345,7 @@ function step(state: EditorState, event: EditorEvent): EditorState {
         operation: null,
         floor: state.issued,
         doubt: operation || state.doubt ? doubtOf(state) : null,
+        about: aboutOf(state, operation?.kind),
         error: operation ? 'The last change is unconfirmed. Check the saved state.' : ''
       }
     case 'renewed':
@@ -335,6 +356,7 @@ function step(state: EditorState, event: EditorEvent): EditorState {
         refused: false,
         floor: state.issued,
         doubt: state.doubt ?? 'unconfirmed',
+        about: aboutOf(state, operation?.kind),
         operation: operation && { ...operation, replaced: operation.writing }
       }
     case 'edit': {
