@@ -77,6 +77,7 @@ function systemBlocks(blocks: PromptBlock[]): Anthropic.TextBlockParam[] {
 /** The request body for one ModelRequest. Pure. Sampling parameters are not sent: Claude 5 models refuse them. */
 export function toMessagesBody(request: ModelRequest, effort = ''): Params {
   const messages: Anthropic.MessageParam[] = []
+  const toolList = JSON.stringify(request.tools)
   const pushUser = (block: Anthropic.ContentBlockParam) => {
     const last = messages.at(-1)
     if (last?.role === 'user' && Array.isArray(last.content)) last.content.push(block)
@@ -95,12 +96,16 @@ export function toMessagesBody(request: ModelRequest, effort = ''): Params {
       pushUser({ type: 'tool_result', tool_use_id: msg.toolCallId, content: msg.content })
     } else {
       const ids = new Set((msg.toolCalls ?? []).map((call) => call.id))
-      // Claude's own step goes back as it came, thinking included, without a call the loop dropped.
-      // Another provider's state is dropped.
+      // Claude's own step goes back as it came, thinking included, without a call the loop dropped. Claude refuses
+      // thinking that it made with another tool list, so that is left out. Another provider's state is dropped.
+      const { replay } = msg
+      const bound = replay?.provider !== 'anthropic' || replay.tools === undefined || replay.tools === toolList
       const content: Anthropic.ContentBlockParam[] =
-        msg.replay?.provider === 'anthropic'
-          ? (msg.replay.blocks as Anthropic.ContentBlockParam[]).filter(
-              (block) => block.type !== 'tool_use' || ids.has(block.id)
+        replay?.provider === 'anthropic'
+          ? (replay.blocks as Anthropic.ContentBlockParam[]).filter((block) =>
+              block.type === 'tool_use'
+                ? ids.has(block.id)
+                : bound || (block.type !== 'thinking' && block.type !== 'redacted_thinking')
             )
           : [
               ...(msg.content === '' ? [] : [{ type: 'text' as const, text: msg.content }]),
@@ -214,7 +219,9 @@ export function createAnthropicClient(options: AnthropicClientOptions): ModelCli
         }
         throw new ModelError('malformed', 'unexpected provider response')
       }
-      return fromMessage(message, options.prices)
+      const response = fromMessage(message, options.prices)
+      if (response.replay?.provider === 'anthropic') response.replay.tools = JSON.stringify(request.tools)
+      return response
     }
   })
 }
