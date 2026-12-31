@@ -64,7 +64,8 @@ export function createSocialSchedule(options: SocialScheduleOptions) {
     storage.read((db) =>
       db
         .prepare(
-          `SELECT ${column} FROM job_run WHERE kind = 'social_check' AND outcome IN (${outcomes}) ORDER BY id DESC LIMIT 1`
+          `SELECT ${column} FROM job_run WHERE kind = 'social_check' AND outcome IN (${outcomes})
+           ORDER BY id DESC LIMIT 1`
         )
         .pluck()
         .get()

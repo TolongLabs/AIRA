@@ -184,10 +184,10 @@ export async function runSocialCheck(
 
 export function formatSocialResults(results: SocialCheckResult[]): string {
   const cell = (value: string) => value.replaceAll('|', '/')
-  const rows = results.map(
-    (row) =>
-      `| ${row.platform} | ${cell(row.type)} | ${row.reader} | ${row.result} | ${cell(row.reason)} | ${(row.ms / 1000).toFixed(1)} |`
-  )
+  const rows = results.map((row) => {
+    const seconds = (row.ms / 1000).toFixed(1)
+    return `| ${row.platform} | ${cell(row.type)} | ${row.reader} | ${row.result} | ${cell(row.reason)} | ${seconds} |`
+  })
   const count = (result: SocialCheckResult['result']) => results.filter((row) => row.result === result).length
   return [
     '| Platform | Type | Reader | Result | Reason | Seconds |',
