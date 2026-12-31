@@ -517,6 +517,7 @@ function instagramPageReader(env: ReaderEnv, onGated: () => void): SocialReader 
           return { ok: false, reason: `http_${response.status}` }
         }
         if (result.status === 'post') return { ok: true, post: result.post }
+        if (result.status === 'unavailable') return { ok: false, reason: 'missing_post' }
         if (result.status === 'gated') {
           onGated()
           const reason = result.reason ?? 'gated'

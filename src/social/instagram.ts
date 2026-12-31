@@ -7,6 +7,7 @@ import { parseOfficialSocialPostUrl, type SocialPostTarget } from './urls.js'
 export type InstagramPageResult =
   | { status: 'post'; post: SocialPost }
   | { status: 'gated'; reason?: 'age_restricted'; post?: SocialPost }
+  | { status: 'unavailable' }
   | { status: 'none' }
 
 function metaTags(html: string): Map<string, string> {
@@ -53,6 +54,19 @@ function explicitRestriction(text: string): boolean {
 function sameReel(path: string, target: SocialPostTarget): boolean {
   const url = path.startsWith('/') ? 'https://www.instagram.com' + path : path
   return parseOfficialSocialPostUrl(url)?.canonicalUrl === target.canonicalUrl
+}
+
+/** Instagram's own error route for the requested Reel, in the page data. */
+function errorRoute(html: string, target: SocialPostTarget): 'age_restricted' | 'unavailable' | null {
+  let found: 'age_restricted' | 'unavailable' | null = null
+  walkPageData(html, (route) => {
+    if (found || object(route.polarisRouteConfig).pageID !== 'httpErrorPage') return
+    const props = object(object(route.rootView).props)
+    if (props.page_type !== 'MEDIA' || !sameReel(string(route.url), target)) return
+    if (typeof props.restricted_age === 'number') found = 'age_restricted'
+    else if (props.restricted_age === null && props.failure_reason === null) found = 'unavailable'
+  })
+  return found
 }
 
 // Follow render envelopes only. Never search translations, recommendations or strings containing JSON.
@@ -245,8 +259,10 @@ export function parseInstagramPageResult(
     post.replyCount = nonNegativeInteger(media.comment_count)
     return { status: 'post', post }
   }
-  const restricted =
-    target.canonicalUrl === `https://www.instagram.com/reel/${target.id}/` && restrictedReel(html, target)
+  const reel = target.canonicalUrl === `https://www.instagram.com/reel/${target.id}/`
+  const route = reel ? errorRoute(html, target) : null
+  if (!gated && route === 'unavailable') return { status: 'unavailable' }
+  const restricted = reel && (route === 'age_restricted' || restrictedReel(html, target))
   if (!gated && !restricted) return { status: 'none' }
   const partial = gated ? parseGatedMetadata(html, target, gated, maxTextChars) : undefined
   if (restricted) return { status: 'gated', reason: 'age_restricted', ...(partial ? { post: partial } : {}) }
