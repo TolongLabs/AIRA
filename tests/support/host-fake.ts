@@ -109,6 +109,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
   }
 
   let made = 0
+  let deaths = 0
   const readyAt = new Map<string, number>()
   const world: { cores: Core[] } = { cores: [] }
   function make(imageId: string, status: string): Core {
@@ -300,8 +301,17 @@ export function createFake(overrides: Partial<Controls> = {}) {
     return existsSync(path) ? readFileSync(path, 'utf8') : undefined
   }
 
+  /** A run that died still holds the lock of the install folder, so the next one gets a copy. */
+  function abandon() {
+    deaths += 1
+    const copy = join(root, `after-${deaths}`)
+    cpSync(installDir, copy, { recursive: true })
+    installDir = copy
+  }
+
   return {
     ops,
+    abandon,
     controls,
     calls,
     records,
@@ -318,7 +328,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
     },
     /** The journal's phase, or `none`. */
     phase: (): string => JSON.parse(file('deploy-journal.json') ?? '{"phase":"none"}').phase,
-    run: (extra: Partial<DeployHostConfig> = {}) => runDeployHost(ops, { ...config(), ...extra }),
+    run: (extra: Partial<DeployHostConfig> = {}, host: HostOps = ops) => runDeployHost(host, { ...config(), ...extra }),
     /**
      * Runs a deploy that dies when it makes this call: it never goes on. The install folder is then copied, because
      * the dead run still holds the lock of the old one.
@@ -350,9 +360,7 @@ export function createFake(overrides: Partial<Controls> = {}) {
         dead,
         run.then((result) => Promise.reject(new Error(`never reached ${label}: ${JSON.stringify(result)}`)))
       ])
-      const copy = join(root, `after-${calls.length}`)
-      cpSync(installDir, copy, { recursive: true })
-      installDir = copy
+      abandon()
     }
   }
 }
