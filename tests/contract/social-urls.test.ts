@@ -291,6 +291,26 @@ describe('Facebook photo links', () => {
     expect(isResolvedFacebookPost(target)).toBe(true)
   })
 
+  it.each([
+    ['an id', 'https://www.facebook.com/example_page/photos/1234567890/'],
+    ['a slug and id', 'https://www.facebook.com/example_page/photos/an-invented-caption/1234567890/'],
+    ['a slug with other letters', 'https://m.facebook.com/example_page/photos/caf%C3%A9/1234567890'],
+    ['an album and id', 'https://www.facebook.com/example_page/photos/a.987654321/1234567890/']
+  ])('reads a /photos/ address with %s as the same photo', (_name, url) => {
+    expect(parseSocialPostUrl(url)).toMatchObject({
+      lookupKey: 'facebook:photo:1234567890',
+      canonicalUrl: 'https://www.facebook.com/photo/?fbid=1234567890'
+    })
+  })
+
+  it.each([
+    'https://www.facebook.com/example_page/photos/',
+    'https://www.facebook.com/example_page/photos/a.987654321/',
+    'https://fbmirror.test/example_page/photos/12345678901234567/'
+  ])('does not take %s', (url) => {
+    expect(parseSocialPostUrl(url)).toBeNull()
+  })
+
   it('leaves a share unresolved until its redirect, and a video on yt-dlp', () => {
     expect(isResolvedFacebookPost(parseSocialPostUrl('https://www.facebook.com/share/p/1FrDwJtBqj/')!)).toBe(false)
     expect(isFacebookPost(parseSocialPostUrl('https://www.facebook.com/example_page/videos/1234567890')!)).toBe(false)

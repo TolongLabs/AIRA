@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { parseFacebookPage } from '../../src/social/facebook.js'
 import { parseSocialPostUrl } from '../../src/social/urls.js'
@@ -97,6 +98,67 @@ describe('parseFacebookPage', () => {
     const video = story('2921750018', { media: { __typename: 'Video', id: 'v1' } })
     expect(parseFacebookPage(pageWith(video), permalink, 1500)).toBeNull()
     expect(parseFacebookPage('<html></html>', permalink, 1500)).toBeNull()
+  })
+})
+
+// Trimmed from a real logged-out photo page: the photo is split over three objects, only one of them a `Photo`.
+describe('parseFacebookPage on a photo page', () => {
+  const html = readFileSync(new URL('../fixtures/social/facebook-photo.html', import.meta.url), 'utf8')
+  const linked = parseSocialPostUrl('https://www.facebook.com/photo/?fbid=1000000000000001')!
+  const picture = 'https://scontent.example.net/v/t39.30808-6/1000000000000001_n.jpg?stp=fixture&oh=fixture'
+  const extra = (value: Record<string, unknown>) =>
+    html.replace('</body>', `<script type="application/json" data-sjs>${JSON.stringify(value)}</script></body>`)
+  const image = (name: string, size: number) => ({ uri: `https://cdn.example/${name}.jpg`, width: size, height: size })
+
+  it('reads the caption, author, date and the one photo', () => {
+    expect(parseFacebookPage(html, linked, 1500)).toMatchObject({
+      authorName: 'Fixture Museum',
+      createdAt: '2026-12-29',
+      text: 'An invented caption about a star cluster. 🌟 Second paragraph.',
+      photoCount: 1,
+      videoCount: 0,
+      photoUrls: [picture],
+      imageUrl: picture,
+      attachments: [{ kind: 'image', owner: 'facebook:photo:1000000000000001', url: picture }]
+    })
+  })
+
+  it('takes the largest image of the linked photo and never another photo', () => {
+    const page = extra({
+      nodes: [
+        { __typename: 'Photo', id: linked.id, image: image('small', 100) },
+        { __typename: 'Photo', id: '1000000000000003', image: image('other', 9000) }
+      ]
+    })
+    expect(parseFacebookPage(page, linked, 1500)?.photoUrls).toEqual([picture])
+    const larger = extra({ __typename: 'Photo', id: linked.id, image: image('larger', 4000) })
+    expect(parseFacebookPage(larger, linked, 1500)?.photoUrls).toEqual(['https://cdn.example/larger.jpg'])
+  })
+
+  it('returns null when no photo matches, even beside another photo', () => {
+    const missing = parseSocialPostUrl('https://www.facebook.com/photo/?fbid=1000000000000009')!
+    const page = extra({ __typename: 'Photo', id: '1000000000000003', image: image('other', 9000) })
+    expect(parseFacebookPage(page, missing, 1500)).toBeNull()
+  })
+
+  it('does not take an image from a video or cover with the linked id', () => {
+    const video = `<script type="application/json" data-sjs>${JSON.stringify({
+      __typename: 'Video',
+      id: linked.id,
+      image: image('cover', 100)
+    })}</script>`
+    expect(parseFacebookPage(video, linked, 1500)).toBeNull()
+  })
+
+  it('does not name an actor who is not the owner', () => {
+    const page = html.replace(/("actors": \[\s*\{\s*"__typename": "User",\s*"id": )"\d+"/g, '$1"5"')
+    expect(page).not.toBe(html)
+    expect(parseFacebookPage(page, linked, 1500)?.authorName).toBe('')
+  })
+
+  it('reads a photo without a caption', () => {
+    const page = html.replace('"message":', '"other":')
+    expect(parseFacebookPage(page, linked, 1500)).toMatchObject({ text: '', photoUrls: [picture] })
   })
 })
 

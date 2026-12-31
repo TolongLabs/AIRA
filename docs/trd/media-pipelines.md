@@ -477,7 +477,8 @@ Concurrent consumers of an identical lookup share the pending work, as rule 5 of
   `/reels/<code>` and the account name before `/p/` or `/reel/`. Facebook takes its video links
   (`/share/v/<id>`, `/share/r/<id>`, `/reel/<id>`, `/watch?v=<id>`, `/<page>/videos/<id>`, `fb.watch/<id>`) and its
   post links (`/share/p/<id>`, `/groups/<group>/permalink/<id>`, `/groups/<group>/posts/<id>`, `/<page>/posts/<id>`,
-  `/permalink.php?story_fbid=<id>`). Strict direct-post path shapes can also match on an unknown host, with
+  `/permalink.php?story_fbid=<id>`). It takes photo links (`/photo/?fbid=<id>`, `/photo.php?fbid=<id>`, and on
+  official hosts `/<page>/photos/<id>` with an optional slug or album part before the id). Strict direct-post path shapes can also match on an unknown host, with
   YouTube limited to official hosts. Facebook requires a long numeric id or a `pfbid` post id. An Instagram
   `/p/<id>` match needs a hostname containing `insta`. Link extraction strips matched WhatsApp formatting marks
   around a link and preserves unwrapped identifiers.
@@ -531,7 +532,9 @@ search results must respect host exclusions before retrieving or passing content
   ([ADR-0213](../decisions/0213-fill-post-reading-gaps-from-first-party-pages.md)). Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
   a feed with no video is returned without calling yt-dlp. A Facebook post link is read from its logged-out page:
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
-  no post, or the post is a video, yt-dlp reads it. A `pfbid` link names its story by the page's own canonical numeric
+  no post, or the post is a video, yt-dlp reads it. A photo link with no matching story is read from the page's
+  objects whose id equals the linked id: the largest `image` of its `Photo`, the caption, the date, and the actor
+  whose id equals the photo's owner. A `pfbid` link names its story by the page's own canonical numeric
   post id, accepted only when the story's actor id also equals the link's numeric owner id. A page whose canonical address is
   a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not tried. A page's head tags (Instagram
   `og:` metadata, the Facebook canonical link) are read from the head a browser would build, parsed by parse5
