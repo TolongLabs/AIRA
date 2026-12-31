@@ -96,14 +96,15 @@ function photoPagePost(html: string, target: SocialPostTarget, maxTextChars: num
   const photos = photoList([largest?.uri])
   if (photos.length === 0) return null
 
-  const owner = parts.map((part) => string(object(part.owner).id)).find(Boolean)
+  const owners = parts.map((part) => object(part.owner))
+  const owner = owners.map((item) => string(item.id)).find(Boolean)
   const author = parts
     .flatMap((part) => array(object(part.container_story).actors).map(object))
     .find((actor) => owner && actor.id === owner)
   const createdAt = parts.map((part) => nonNegativeInteger(part.created_time)).find((time) => time !== null)
 
   const post = base(target)
-  post.authorName = string(author?.name)
+  post.authorName = owners.map((item) => string(item.name)).find(Boolean) ?? string(author?.name)
   post.createdAt = createdAt == null ? null : new Date(createdAt * 1000).toISOString().slice(0, 10)
   post.text = capped(parts.map((part) => string(object(part.message).text)).find(Boolean), maxTextChars)
   post.photoUrls = photos
