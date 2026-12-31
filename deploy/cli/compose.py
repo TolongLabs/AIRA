@@ -31,7 +31,7 @@ from .result import conflict_error, operational_error
 KNOWN_ENV_KEYS = (
     "AIRA_PORT", "AIRA_SITE_PORT", "AIRA_SITE_BIND", "AIRA_DATA_DIR",
     "AIRA_IMAGE", "AIRA_VERSION", "AIRA_INSTALL_MODE", "AIRA_UID", "AIRA_GID",
-    "AIRA_DASHBOARD_ENTRY",
+    "AIRA_DASHBOARD_ENTRY", "AIRA_PICKED_PORTS",
 )
 IMAGE_REF = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*(?::[a-zA-Z0-9._-]+)?$")
 # Every state and restart policy that Docker defines. `docker inspect` leaves the policy blank when none was set.

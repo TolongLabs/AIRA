@@ -218,7 +218,7 @@ def _render_start(envelope: dict) -> None:
             if done:
                 write(sys.stdout, f"Done: {done}")
         label = "Resume with" if view["paused"] and view["next"].startswith("aira start") else "Next"
-        if view["next"].startswith("aira start "):
+        if view["next"].startswith("aira ") and " --home " in view["next"]:
             # A command to copy stays in one piece, whatever its path holds.
             sys.stdout.write(f"{label}: {view['next']}\n")
         else:

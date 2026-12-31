@@ -78,7 +78,7 @@ def _child(root, argv):
         elif args[1] == "pull":
             pass
         elif args[1:3] == ["image", "inspect"]:
-            out = "linux/" + compose.normalize_arch(platform.machine())
+            out = IMAGE if "{{.Id}}" in args else "linux/" + compose.normalize_arch(platform.machine())
         elif args[1:3] == ["compose", "ls"]:
             if state.get("lsFails"):
                 change(lsFails=None)
@@ -502,6 +502,28 @@ class StepTests(unittest.TestCase):
             self.assertIsNone(start.parse_progress(value), value)
 
 
+class HintTests(unittest.TestCase):
+    def guide(self, home):
+        return start.Guide(SimpleNamespace(home=home), "op", None, None, None)
+
+    def test_a_hint_that_is_copied_takes_no_punctuation_with_the_path(self):
+        said = self.guide("/srv/aira")._hint("Run aira doctor, then aira start.")
+        self.assertEqual(said, "Run aira doctor --home /srv/aira then aira start --home /srv/aira")
+        said = self.guide("/srv/aira")._hint(install.recreate_recovery(Path("/srv/aira"), "aira-fixture"))
+        self.assertEqual(said.split("\n")[0].split("run ")[1], "aira start --home /srv/aira")
+
+    def test_observation_warnings_keep_the_chosen_directory(self):
+        guide = self.guide("/srv/aira")
+        guide.report = {"warnings": ["The Hermes route is unverified; run aira doctor."]}
+        self.assertEqual(guide._observed()[2], ["The Hermes route is unverified; run aira doctor --home /srv/aira"])
+
+    def test_a_path_with_quotes_and_spaces_stays_on_one_line(self):
+        home = "/srv/a long folder name/it's here/and some more words/aira"
+        command = "aira doctor --home " + shlex.quote(home)
+        lines = start.prompt.wrap("To find the cause of this problem you can run " + command + " now")
+        self.assertIn(command, "\n".join(lines))
+
+
 class JourneyTests(Base):
     def test_from_nothing_to_a_confirmed_reply(self):
         run = self.start(SSH_CONNECTION="198.51.100.7 52344 100.64.0.10 22")
@@ -518,8 +540,8 @@ class JourneyTests(Base):
         said = " ".join(run.text.split())
         # The model page has no spend limit control: the limit is set with the provider.
         self.assertIn("Set a spend limit with the provider, on the provider's own site.", said)
-        self.assertIn("In System, Host Settings: enter the model ID and the key, and for an OpenAI-compatible "
-                      "service also the API endpoint. Then save and apply.", said)
+        self.assertIn("In System, Host Settings: enter the model ID, for an OpenAI-compatible service the API "
+                      "endpoint, then the key.", said)
         self.assertNotIn("set the spend limit", said)
         self.assertNotIn("on the same page", said)
         self.core.progress = progress(True)
@@ -943,6 +965,85 @@ class ReviewTests(Base):
         self.assertEqual(run.finish(), 0, run.text)
         self.assertEqual(self.manifest()["sitePort"], other.ports[0])
 
+    def test_a_declined_port_retry_saves_no_new_port(self):
+        other = self.spare()
+        self.fake(portTaken=1, spare=other.ports, taken=[])
+        run = self.start()
+        self.plan_shown(run)
+        self.install_now(run)
+        run.expect("The plan changed")
+        self.fake(taken=self.core.ports, ports=other.ports)
+        run.ask("Show the installation plan?", ENTER)
+        run.expect(f"dashboard {other.ports[0]}")
+        run.ask("Install AIRA now?", ESC)
+        run.ask("Show the installation plan?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        saved = compose.parse_env_file(self.home / ".env")
+        self.assertEqual((int(saved["AIRA_SITE_PORT"]), int(saved["AIRA_PORT"])), tuple(self.core.ports))
+        # The owner chose no port, so a later run proposes free ones and still saves nothing before consent.
+        before = self.tree()
+        run = self.start()
+        run.ask("Show the installation plan?", ENTER)
+        run.expect(f"dashboard {other.ports[0]}")
+        run.expect("Install AIRA now?")
+        self.assertEqual(self.tree(), before)
+        self.install_now(run)
+        run.expect("AIRA is installed and running.")
+        run.ask("Open the model page?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        self.assertEqual(self.manifest()["sitePort"], other.ports[0])
+
+    def test_a_running_unfinished_installation_must_run_the_planned_image(self):
+        self.installed(stage="prepared")
+        self.fake(image="sha256:" + "b" * 64)
+        run = self.start()
+        run.ask("Show the installation plan?", ENTER)
+        run.ask("Install AIRA now?", DOWN, ENTER)
+        self.assertEqual(run.finish(), 4, run.text)
+        self.assertIn("repair_required", run.text)
+        self.assertEqual(self.manifest()["stage"], "prepared")
+        self.assertEqual(self.changes(), [])
+
+    def test_the_installation_plan_names_the_update_for_the_chosen_directory(self):
+        run = self.start()
+        self.plan_shown(run)
+        self.assertIn("aira update --home " + shlex.quote(str(self.home)), run.text)
+        run.send(ESC)
+        run.ask("Show the installation plan?", ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+
+    def test_hints_keep_the_chosen_directory(self):
+        self.installed(model=True, whatsapp=True, chat=True, reply="sent")
+        run = self.start()
+        run.ask("Did the reply arrive", ENTER)
+        self.assertEqual(run.finish(), 0, run.text)
+        option = " --home " + shlex.quote(str(self.home))
+        self.assertNotIn("aira doctor --home " + shlex.quote(str(self.home)) + ".", run.text)
+        for command in ("aira doctor", "aira logs --component gateway"):
+            self.assertIn(command + option, run.text)
+        self.assertIn("Next: aira doctor" + option, run.text)
+        self.runtime(online=False)
+        self.core.progress = progress(True, True, True)
+        _, result = self.json_report()
+        self.assertEqual(result["start"]["next"], "aira doctor" + option)
+
+    def test_a_recovery_keeps_the_chosen_directory(self):
+        self.installed(model=True)
+        self.fake(statusFails=True)
+        _, result = self.json_report()
+        self.assertEqual(result["error"]["recovery"], "Run aira doctor --home " + shlex.quote(str(self.home)))
+
+    def test_the_model_step_names_the_endpoint_before_the_key_and_the_prices(self):
+        self.installed()
+        run = self.start()
+        run.ask("Open the model page?", ENTER)
+        run.waiting()
+        run.send(ESC)
+        self.assertEqual(run.finish(), 0, run.text)
+        said = " ".join(run.text.split())
+        self.assertLess(said.index("the API endpoint, then the key"), said.index("save and apply"))
+        self.assertLess(said.index("token prices"), said.index("save and apply"))
+
     def test_the_reviewed_directory_is_the_one_installed(self):
         other = self.root / "other"
         run = Terminal(self, ["start"], {**self.env, "AIRA_TEST_SPEED": "1",
@@ -1023,8 +1124,9 @@ class ReviewTests(Base):
             with self.subTest(values):
                 self.runtime(**values)
                 code, result = self.json_report()
+                command = upcoming + (" --home " + shlex.quote(str(self.home)) if upcoming.startswith("aira") else "")
                 self.assertEqual((code, result["start"]["step"], result["start"]["next"]),
-                                 (0, "whatsapp", upcoming), result)
+                                 (0, "whatsapp", command), result)
                 run = self.start()
                 if upcoming.startswith("aira whatsapp"):
                     run.ask("Show the WhatsApp runtime plan?", ESC)
@@ -1442,7 +1544,7 @@ class ClosingReviewTests(Base):
         self.home = self.root / "my aira"
         command = "aira start --home " + shlex.quote(str(self.home))
         _, result = self.json_report()
-        self.assertEqual(result["start"]["next"], "aira setup")
+        self.assertEqual(result["start"]["next"], "aira setup --home " + shlex.quote(str(self.home)))
         run = self.start()
         run.ask("Show the installation plan?", ESC)
         self.assertEqual(run.finish(), 0, run.text)

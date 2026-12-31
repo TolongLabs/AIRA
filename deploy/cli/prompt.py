@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import select
 import signal
 import sys
@@ -15,6 +16,8 @@ WIDTH = 60
 # How long the bytes of an escape sequence may lag behind its first byte. A lone Esc is silent for longer.
 ESCAPE_WAIT_S = 0.1
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+HOME_COMMAND = re.compile(r"\baira [a-z]+(?: (?:prepare|remove|status|--[a-z]+|gateway))*? --home "
+                          r"""(?:'[^']*'|"[^"]*"|[^\s'"])+""")
 
 
 class Stopped(BaseException):
@@ -22,9 +25,11 @@ class Stopped(BaseException):
 
 
 def wrap(text: str, indent: str = "") -> list[str]:
-    """Lines of at most 60 columns. A path, address or command word is never broken."""
-    return textwrap.wrap(text, WIDTH, initial_indent=indent, subsequent_indent=indent,
-                         break_long_words=False, break_on_hyphens=False) or [""]
+    """Lines of at most 60 columns. A path, address, command word or command with `--home` is never broken."""
+    held = HOME_COMMAND.sub(lambda found: found[0].replace(" ", "\0"), text)
+    lines = textwrap.wrap(held, WIDTH, initial_indent=indent, subsequent_indent=indent,
+                          break_long_words=False, break_on_hyphens=False)
+    return [line.replace("\0", " ") for line in lines] or [""]
 
 
 def release_lost_terminal() -> bool:

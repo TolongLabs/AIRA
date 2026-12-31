@@ -193,6 +193,8 @@ class InstallerTests(unittest.TestCase):
             manifest = install.read_manifest(home)
             self.assertEqual(manifest.stage, "installed")
             self.assertEqual((manifest.sitePort, manifest.corePort), (9891, 9882))
+            # Ports that the owner chose are not marked as picked, so nothing ever moves them.
+            self.assertNotIn("AIRA_PICKED_PORTS", compose.parse_env_file(home / ".env"))
             self.assertEqual(result["state"]["configuration"], "setup_required")
             self.assertEqual(result["dashboard"]["url"], "http://127.0.0.1:9891/overview")
             self.assertEqual((home / ".env").stat().st_mode & 0o777, 0o600)

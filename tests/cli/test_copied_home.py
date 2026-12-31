@@ -6,6 +6,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from deploy.cli import compose, configure, install, login
@@ -107,6 +108,19 @@ class CopiedHome(unittest.TestCase):
             self.copy, install.read_manifest(self.copy), path, {"port": 9890}, True))
         self.assertEqual(path.read_text(), before)
         self.assertFalse([call for call in self.calls if "restart" in call])
+
+    def test_setup_of_a_copy_touches_nothing(self):
+        for self.state in ("running", "exited"):
+            del self.calls[:]
+            args = SimpleNamespace(home=str(self.copy), site_port=None, core_port=None, image=None, repo_root=None)
+            with patch.object(install, "preflight", return_value=[]), \
+                    patch.object(compose, "probe_core", side_effect=AssertionError("asked the original")):
+                result, _ = install.run_setup(args)
+            self.assertEqual(result["error"]["code"], "service_unverified", result)
+            self.assertIn("exactly " + str(self.copy / "compose.yml"), result["error"]["message"])
+            self.assertIn("compose.override.yml", result["error"]["recovery"])
+            self.assertEqual(self.sent, [])
+            self.assertEqual([c for c in self.calls if set(c) & {"up", "start", "stop"}], [])
 
 
 if __name__ == "__main__":
