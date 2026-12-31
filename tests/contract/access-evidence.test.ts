@@ -442,3 +442,104 @@ describe('a pair that the session contradicts', () => {
     expect(h.cancelled).toEqual([h.chatId])
   })
 })
+
+describe('a repeated report that names both forms of two records', () => {
+  /** One message was reported by the phone and, apart, by the LID. Then the owner blocks the LID. */
+  async function blockedLid() {
+    const h = harness()
+    h.report({ mid: 'm' })
+    h.report({ address: LID, mid: 'm' })
+    const find = (address: string) => h.access.list().requests.findIndex((each) => each.identity.address === address)
+    const lid = h.scope(find(LID))
+    h.access.block(lid.requestId, h.decision(find(LID)))
+    h.advance(11_000)
+    return { ...h, find, lid }
+  }
+  const listed = (h: ReturnType<typeof harness>) =>
+    h.access.list().requests.map((each) => [each.requestId, each.state, each.identity.address])
+
+  it('changes no id that the page holds, and keeps the person blocked', async () => {
+    const h = await blockedLid()
+    const before = listed(h)
+    const open = h.decision(h.find(LID))
+    expect(h.report({ twin: LID, mid: 'm' })).toBe('ignored')
+    expect(listed(h)).toEqual(before)
+    await expect(h.approve(h.find(PHONE))).rejects.toMatchObject({ code: 'stale_decision' })
+    expect(h.access.grants()).toEqual([])
+    expect(h.access.unblock(h.lid.requestId, open)).toEqual({ state: 'unblocked' })
+  })
+
+  it('ends a grant of the other form and leaves the blocked entry as it is', async () => {
+    const h = harness()
+    h.report({ address: LID, mid: 'm' })
+    h.access.block(h.scope().requestId, h.decision())
+    const id = h.scope().requestId
+    h.report({ mid: 'm' })
+    await h.approve(1)
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'm' })).toBe('ignored')
+    expect(h.access.grants()).toEqual([])
+    expect(h.scope()).toMatchObject({ requestId: id, state: 'blocked' })
+  })
+})
+
+describe('a repeat that teaches an open approval a new form', () => {
+  it('does not restart the ten second limit', async () => {
+    const h = await opened()
+    h.turn({ mid: 'm' })
+    const { lastSeen } = h.scope()
+    h.advance(60_000)
+    expect(h.report({ twin: LID, mid: 'm' })).toBe('stored')
+    expect(h.access.grants()[0]!.lid).toBe(LID)
+    expect(h.scope().lastSeen).toBe(lastSeen)
+  })
+})
+
+describe('a repeated report of a contradiction', () => {
+  it('marks no newer request as contradicting', async () => {
+    const h = harness()
+    h.report({ twin: LID })
+    await h.approve()
+    h.advance(11_000)
+    const event = { twin: OTHER_LID, mid: 'evidence' }
+    h.report(event)
+    expect(h.access.grants()).toEqual([])
+    h.report({ address: OTHER_PHONE, twin: OTHER_LID })
+    expect(h.scope(1)).toMatchObject({ state: 'requested', identity: { verified: true } })
+    expect(h.report(event)).toBe('ignored')
+    expect(h.scope(1)).toMatchObject({ state: 'requested', identity: { verified: true } })
+  })
+
+  it('still ends a grant that was opened since', async () => {
+    const h = harness()
+    h.report({ twin: LID })
+    await h.approve()
+    h.advance(11_000)
+    const event = { twin: OTHER_LID, mid: 'evidence' }
+    h.report(event)
+    h.report({ address: OTHER_PHONE, twin: OTHER_LID })
+    await h.approve(1)
+    h.advance(11_000)
+    h.report(event)
+    expect(h.access.grants()).toEqual([])
+  })
+})
+
+describe('a message that was reported by one form and then with both', () => {
+  it('teaches the request the pair', () => {
+    const h = harness()
+    h.report({ address: LID, mid: 'm' })
+    expect(h.report({ twin: LID, mid: 'm' })).toBe('stored')
+    expect(h.scope().identity).toMatchObject({ address: PHONE, verified: true })
+  })
+
+  it('reopens no closed scope', async () => {
+    const h = await opened()
+    h.turn({ mid: 'm' })
+    h.access.revoke(h.scope().requestId, h.decision())
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'm' })).toBe('ignored')
+    expect(h.scope().state).toBe('revoked')
+    expect(h.rows('SELECT lid FROM access_scope')).toEqual([{ lid: LID }])
+  })
+})
