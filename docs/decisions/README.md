@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 182 records, in ID order.
+social readers. 183 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -264,6 +264,7 @@ social readers. 182 records, in ID order.
 | ADR-0264 | 2026-12-30 | [Offer an Optional Claude Code Plugin With Shell Hooks][ADR-0264]                       | Accepted                                                      |
 | ADR-0266 | 2026-12-31 | [Take a Person's Other Address From the Session][ADR-0266]                              | Accepted                                                      |
 | ADR-0267 | 2027-01-01 | [Leave Out Claude Thinking After Its Prefix Changed][ADR-0267]                          | Accepted                                                      |
+| ADR-0268 | 2027-01-01 | [Give a Threads Page up to Five Seconds][ADR-0268]                                      | Accepted                                                      |
 | ADR-0269 | 2027-01-01 | [Let the Claiming Turn Answer an Earlier Message][ADR-0269]                             | Accepted                                                      |
 | ADR-0270 | 2027-01-01 | [Ship Codex and OpenCode Hooks as Files to Copy][ADR-0270]                              | Accepted                                                      |
 
@@ -447,6 +448,7 @@ social readers. 182 records, in ID order.
 [ADR-0257]: 0257-keep-unknown-whatsapp-chats-silent-until-approved.md
 [ADR-0258]: 0258-answer-approved-groups-only-when-mentioned.md
 [ADR-0267]: 0267-leave-out-claude-thinking-after-its-prefix-changed.md
+[ADR-0268]: 0268-give-a-threads-page-up-to-five-seconds.md
 [ADR-0269]: 0269-let-the-claiming-turn-answer-an-earlier-message.md
 [ADR-0270]: 0270-ship-codex-and-opencode-hooks-as-files-to-copy.md
 

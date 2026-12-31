@@ -251,7 +251,8 @@ function parseThreads(url: URL, unknown: boolean): SocialPostTarget | null {
   }
   if (unknown) return null
   const post = path.match(/^\/post\/([\w-]+)\/?$/)?.[1]
-  if (post) return target('threads', post, `https://www.threads.com/post/${post}`)
+  // `/post/<code>` redirects to `/t/<code>` and then to the post; asking for `/t/` leaves the one hop followed.
+  if (post) return target('threads', post, `https://www.threads.com/t/${post}`)
   // A short or share id is not a post code, so its key keeps the two apart; the post code comes from the redirect.
   const short = path.match(/^\/t\/([\w-]+)\/?$/)?.[1]
   if (short) return target('threads', short, `https://www.threads.com/t/${short}`)
