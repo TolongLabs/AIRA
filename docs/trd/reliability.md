@@ -159,7 +159,9 @@ core does not run it. It starts after the service is ready and never delays a re
 - It raises one `social_check` alert when a type that passed in the last finished run now fails. The alert's log line
   names each platform and type. `alerts.jsonl` holds the kind and time only.
 - A `gone` case raises no alert. It logs `social.check_needs_link`, and the type keeps its last result.
-- The next run starts 7 days after the last one that ended `ok` or `failed`. A stop ends a run as `interrupted`, and
+  When every real post of a platform with two or more is `gone`, the reader is the likely cause, so each type fails.
+- The next run starts 7 days after the last one that ended `ok` or `failed`, or at once when that run is dated in the
+  future. A stop ends a run as `interrupted`, and
   the next start runs it again.
 
 ## Operator Alerts

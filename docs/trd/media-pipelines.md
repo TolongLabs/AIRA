@@ -614,8 +614,8 @@ Video delivery requires a native video attachment bound to the selected post. En
 platform's video operation only after three successful live checks on each host. Keep a platform at its
 verified capability if either host lacks a suitable attachment. Preserve mirror settings and per-chat scope.
 A Bilibili link with an explicit positive part number keeps that part in the canonical URL, extractor URL,
-lookup key and repeat reservation. Match the extractor's BV and part before delivery. An `av` link names no BV, so the extractor's old archive id must
-name the linked number and part. An unqualified link cannot
+lookup key and repeat reservation. Match the extractor's BV and part before delivery. An `av` link names no BV,
+so the extractor's old archive id must name the linked number and part. An unqualified link cannot
 deliver an ambiguous multipart result. Malformed or repeated part selectors remain recognizable for read
 policy and cannot select a delivery attachment. The fetch catalog lists extractor-backed video operations
 only when the extractor is installed. Live streams and playlists supply no delivery attachment.

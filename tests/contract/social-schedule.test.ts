@@ -15,7 +15,7 @@ const cases: SocialCase[] = [
   { platform: 'bluesky', type: 'text', url: 'https://bsky.app/profile/agency.example/post/abc', expect: ['text'] }
 ]
 
-function setup() {
+function setup(list = cases) {
   const storage = tmpStorage()
   const logs: string[] = []
   const logger = createLogger({ level: 'debug', module: 'test', sink: (line) => logs.push(line) })
@@ -24,7 +24,7 @@ function setup() {
   const now = () => new Date(state.time)
   const schedule = createSocialSchedule({
     storage,
-    cases: () => cases,
+    cases: () => list,
     viewer: {
       async lookup(target: SocialPostTarget, _signal, observe) {
         state.asked++
@@ -100,6 +100,32 @@ it('raises no alert for a type that never passed or a post that is gone', async 
   await schedule.checkIfDue()
   expect(alerts()).toEqual([])
   expect(JSON.parse(runs()[1]!.counts)).toEqual({ 'x:text': 0, 'bluesky:text': 1 })
+})
+
+it('alerts when every post of a platform is gone at once', async () => {
+  const { state, schedule, alerts } = setup([
+    ...cases,
+    { platform: 'x', type: 'photo', url: 'https://x.com/agency/status/2', expect: ['text'] },
+    { platform: 'x', type: 'unavailable', url: 'https://x.com/agency/status/3', expect: 'unavailable' }
+  ])
+  await schedule.checkIfDue()
+  state.answers['x'] = 'http_404'
+  state.time += WEEK
+  await schedule.checkIfDue()
+  expect(alerts()).toHaveLength(1)
+  expect(alerts()[0]).toContain('x text')
+  expect(alerts()[0]).toContain('x photo')
+})
+
+it('runs again after a clock that was ahead is corrected', async () => {
+  const { state, schedule, runs } = setup()
+  state.time += 52 * WEEK
+  await schedule.checkIfDue()
+  state.time -= 52 * WEEK
+  await schedule.checkIfDue()
+  expect(runs()).toHaveLength(2)
+  await schedule.checkIfDue()
+  expect(runs()).toHaveLength(2)
 })
 
 it('ends a stopped run as interrupted', async () => {
