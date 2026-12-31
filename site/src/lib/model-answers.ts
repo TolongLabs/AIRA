@@ -131,3 +131,12 @@ export function isStatusAnswer(value: unknown, standalone = false): boolean {
     value.roles.every(isStatusRole)
   )
 }
+
+/** A host status belongs to the running settings that it names. It is compared while drawing too, so that an earlier
+ *  one is not on a new card for one frame. A standalone status is bound to its revision elsewhere. */
+export const drawnStatus = <T extends { appliedAt?: string; roles: unknown[] }>(
+  status: T | null,
+  applied: string | undefined,
+  standalone: boolean
+): T | { roles: [] } | null =>
+  standalone || !status?.appliedAt || status.appliedAt === applied ? status : { roles: [] }

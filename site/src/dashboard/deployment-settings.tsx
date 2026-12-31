@@ -13,7 +13,9 @@ import { ModelsHead, SaveState } from './model-save-state'
 import { useModelStatus } from './use-model-status'
 import './deployment-settings.css'
 
-const readStatus = (refresh: boolean) => get('/api/core/model-status' + (refresh ? '?refresh=1' : ''))
+// A refresh asks the providers, so a refused one is not sent again after sign-in.
+const readStatus = (refresh: boolean) =>
+  get('/api/core/model-status' + (refresh ? '?refresh=1' : ''), { once: refresh })
 
 /** A host write that is never answered is a lost one: the controls come back and the state is Unknown. */
 const late = () => new Error('The host did not answer in 60 seconds.')
@@ -265,7 +267,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     // The Save and the read that follows it share one deadline.
     const until = Date.now() + 60_000
     try {
-      await answered(post('/api/settings/core_save', { revision: host.revision, ...payload }), until)
+      await answered(post('/api/settings/core_save', { revision: host.revision, ...payload }, { once: true }), until)
       settled()
       // What was read before this Save no longer speaks for the host.
       setUnconfirmed(true)
@@ -290,7 +292,7 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
     const settled = guard.write()
     try {
       const next = startHostApply(host.revision, Date.now())
-      await answered(post('/api/settings/core_apply', { revision: host.revision }), next.until)
+      await answered(post('/api/settings/core_apply', { revision: host.revision }, { once: true }), next.until)
       settled()
       setConfirmed('')
       setApplied(next)
@@ -350,12 +352,12 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           <span>
             {applying || found
               ? 'Applying changes. Reconnecting to the core…'
-              : host?.state === 'pending'
-                ? 'Saved changes are waiting. Applying restarts the core.'
-                : file.error
-                  ? 'The last settings read failed.'
-                  : unconfirmed
-                    ? 'The last change is unconfirmed. Refresh to read the host again.'
+              : file.error
+                ? 'The last settings read failed.'
+                : unconfirmed
+                  ? 'The last change is unconfirmed. Refresh to read the host again.'
+                  : host?.state === 'pending'
+                    ? 'Saved changes are waiting. Applying restarts the core.'
                     : behind
                       ? 'The installed file has changes that need a core restart.'
                       : host?.state === 'current'

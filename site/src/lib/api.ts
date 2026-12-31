@@ -130,33 +130,34 @@ export class OwnerRequestError extends Error {
   }
 }
 
-export async function get<T = unknown>(path: string): Promise<T> {
+/** Ask for a token after a 401. A request that must be `once` is not sent a second time. */
+async function signedIn(go: () => Promise<Response>, once: boolean, refused: string): Promise<Response> {
+  const result = await go()
+  if (result.status !== 401) return result
+  localStorage.removeItem(TOKEN_KEY)
+  const asked = requestToken()
+  if (once) throw new OwnerRequestError(401, refused)
+  await asked
+  return go()
+}
+
+export async function get<T = unknown>(path: string, { once = false } = {}): Promise<T> {
   const go = () => fetch(ownerPath(path), { headers: authHeaders({ Accept: 'application/json' }) })
-  let r = await go()
-  if (r.status === 401) {
-    localStorage.removeItem(TOKEN_KEY)
-    await requestToken()
-    r = await go()
-  }
+  const r = await signedIn(go, once, 'The status check was not sent. Sign in and try again.')
   if (!r.ok) throw new OwnerRequestError(r.status, `Owner request failed (${r.status})`)
   const value: unknown = await r.json()
   checkOwnerResponse(path, value, 'GET')
   return value as T
 }
 
-export async function post<T = unknown>(path: string, body: unknown): Promise<T> {
+export async function post<T = unknown>(path: string, body: unknown, { once = false } = {}): Promise<T> {
   const go = () =>
     fetch(ownerPath(path), {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body)
     })
-  let r = await go()
-  if (r.status === 401) {
-    localStorage.removeItem(TOKEN_KEY)
-    await requestToken()
-    r = await go()
-  }
+  const r = await signedIn(go, once, 'The change was not sent. Sign in and try again.')
   if (!r.ok) {
     let message = `HTTP ${r.status}`
     try {

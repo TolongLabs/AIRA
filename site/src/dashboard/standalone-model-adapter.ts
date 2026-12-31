@@ -306,11 +306,14 @@ export function differences(draft: ModelDraft, state: StandaloneConfigState, typ
     const other = formRole(theirs, name)
     const fields: string[] = []
     if (mine.enabled !== other.enabled) fields.push('On or off')
-    // A role that is switched off keeps its fields, so what changed beneath it is still told.
-    if (other.enabled && (mine.enabled || mine.model.trim())) {
-      for (const field of textFields) if (mine[field].trim() !== other[field]) fields.push(fieldNames[field])
-      for (const [field, , , title] of priceFields) if (mine[field] !== other[field]) fields.push(title)
-      if (mine.imageInput !== other.imageInput) fields.push('Image input')
+    // A role that is switched off keeps its fields, so what changed beneath it is still told. With its model ID
+    // cleared too, the fields that the other session changed are those that differ from what this draft read.
+    const emptied = !mine.enabled && !mine.model.trim()
+    if (other.enabled && (!emptied || draft.saved?.[name])) {
+      const own = emptied ? readRole(draft, name) : mine
+      for (const field of textFields) if (own[field].trim() !== other[field]) fields.push(fieldNames[field])
+      for (const [field, , , title] of priceFields) if (own[field] !== other[field]) fields.push(title)
+      if (own.imageInput !== other.imageInput) fields.push('Image input')
       fields.push(...keyFields(name, mine.clearKey))
     }
     if (fields.length) result.push({ role: roleTitles[name], fields })
@@ -319,8 +322,9 @@ export function differences(draft: ModelDraft, state: StandaloneConfigState, typ
   const other = formMedia(theirs)
   const fields: string[] = []
   if (mine.enabled !== other.enabled) fields.push('On or off')
-  if (other.enabled && (mine.enabled || mine.model.trim())) {
-    if (mine.model.trim() !== other.model) fields.push('Model ID')
+  const emptied = !mine.enabled && !mine.model.trim()
+  if (other.enabled && (!emptied || draft.saved?.media)) {
+    if ((emptied ? readMedia(draft) : mine).model.trim() !== other.model) fields.push('Model ID')
     fields.push(...keyFields('media', mine.clearKey))
   }
   if (fields.length) result.push({ role: roleTitles.media, fields })
@@ -362,9 +366,10 @@ export function saveState(
   {
     applying,
     timedOut,
+    lateSave,
     unconfirmed,
     runs
-  }: { applying: boolean; timedOut: boolean; unconfirmed?: boolean; runs?: boolean }
+  }: { applying: boolean; timedOut: boolean; lateSave?: boolean; unconfirmed?: boolean; runs?: boolean }
 ): SaveStateView | null {
   // The caller says `applying` only of an accepted activation. A readback that shows one has accepted it too.
   const busy = applying || state.activation !== 'idle'
@@ -378,7 +383,11 @@ export function saveState(
   })
   if (unconfirmed) return view('Unknown', 'No readback confirms the current state. Refresh to read it again.')
   // An expired deadline outranks what was read before it.
-  if (timedOut) return view('Unknown', 'Activation status unknown after 60 seconds. Refresh before trying again.')
+  if (timedOut)
+    return view(
+      'Unknown',
+      `${lateSave ? 'Save' : 'Activation'} status unknown after 60 seconds. Refresh before trying again.`
+    )
   if (busy) return view('Applying', 'Activating… rechecking the readback for up to 60 seconds.')
   if (state.configuration === 'invalid') return view('Failed', 'The stored model settings are invalid.')
   if (applied && !state.lastFailure)
