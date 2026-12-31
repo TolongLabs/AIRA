@@ -113,6 +113,7 @@ COPY --from=build /repo/src/render/templates ./dist/src/render/templates
 COPY --from=build /repo/prompts ./prompts
 COPY --from=build /repo/characters/example ./characters/example
 COPY --from=build /repo/config.yml ./config.yml
+COPY --from=build /repo/live/social.yml ./live/social.yml
 COPY --from=build /repo/site/dist ./site/dist
 USER node
 VOLUME ["/data"]

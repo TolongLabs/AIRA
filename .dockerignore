@@ -10,6 +10,7 @@
 !prompts/
 !characters/example/
 !config.yml
+!live/social.yml
 !site/
 **/node_modules
 **/dist
