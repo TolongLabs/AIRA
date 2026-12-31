@@ -278,7 +278,7 @@ export function CardNotice({
         </>
       )
     case 'denied':
-      return <p>{refusalText(state.address)}</p>
+      return <p>{refusalText(state.address, state.signIn)}</p>
     case 'unsupported':
       return <p>{state.reason}</p>
     default:

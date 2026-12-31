@@ -509,7 +509,9 @@ can fit where a message does not. The words that a character sends at the cap or
 too. So after a repair the fault shows until AIRA next replies or restarts.
 
 System, Service Health shows the same names: its chatbot reads **Not Replying** with the name while one of these, or
-breakers that leave no model to answer, stop replies. That holds also while the Reply Model unit shows **Changes
+breakers that leave no model to answer, stop replies. A storage fault shows there also while no route is attached. A
+route receipt that is invalid or names an unsupported adapter gives the WhatsApp Route unit that name, unless the
+managed runtime is ready and online. That holds also while the Reply Model unit shows **Changes
 Pending** or **Invalid Configuration**, which describe what is stored and not what runs. Settings that decline senders,
 mute or pause chats are choices and not faults, so no unit reports them. Chatbot readiness follows from
 [one rule](system.md#standalone-service-readiness) and is not a fourth unit. An unsupported integration is never counted
@@ -562,6 +564,8 @@ starts as `complete` with `completedBy: existing`; every other installation star
 re-evaluate it, so a restart cannot finish an open setup. Completion is permanent. A later outage shows on the Service
 Health card and in System, not as a new setup.
 
+When the milestones cannot be read at the first start, a later read or confirm makes the decision, without a restart.
+
 A record that cannot be read or parsed is reported as 503 `setup_unavailable`; it is not replaced, and the strip
 offers Retry without blocking the cards. A first write that fails does not stop start-up. The core keeps that decision
 in memory, answers 503 `setup_unavailable`, and tries the write again on each later read or confirm. Only a missing
@@ -581,6 +585,10 @@ The strip and the progress list follow these rules:
 - With no chat known, the `chat` step tells the owner to message the bot first, then enable the chat with a
   character. This covers an empty, unavailable or malformed chat list. On Overview the strip and the Chats card use
   one checked read of that list.
+- The next action also uses what the health and chat reads report. A model saved but not applied reads Apply, and a
+  stored, complete model setup that does not run reads Restart. With `next: "reply"` and an empty sender list on every
+  enabled chat, it reads Allow a Sender.
+- When the progress and the chat list disagree on an enabled chat, Overview reads again once.
 - `completedBy: existing` is not shown as a reply that the owner received. It reads as setup skipped because AIRA was
   already in use.
 - The dashboard checks the shape of each setup answer, including that `next` is the first unfinished item. A
@@ -590,6 +598,10 @@ The strip and the progress list follow these rules:
   dropped, and a confirmation is followed by a fresh read. A confirmation hides no read that started after it.
 - When a confirmation settles, stored or refused, the chats, health, model and activity readings on screen are read
   again too, so that no card contradicts the progress.
+- A refused confirmation (409) retires the progress answers asked for before it, and withdraws the chat list on screen
+  until it is read again. A completion that such an answer reports still counts.
+- A confirmation succeeds only when its answer reports a complete setup. The owner is then told that setup is complete,
+  and the focus moves to the page, because the strip and its button leave. The cards keep their width.
 - Completion alone is permanent: the strip stays hidden afterwards. It counts as soon as any answer of the core reports
   it, also an overtaken or failed one or one sent under an earlier credential, and then no view offers the confirmation
   again. A later failed or malformed read still shows on Service Health with Retry, without the milestones of the
@@ -601,6 +613,8 @@ The strip and the progress list follow these rules:
 - A 401 withdraws the standalone readbacks that came with the refused credential before the sign-in prompt waits.
   They are read again after sign-in. A confirmation that settles after a refusal restores nothing and holds back no
   newer read.
+- While no owner token has been given, a card says Sign In Required. Its reads wait for the sign-in and are sent once
+  with the new token, so each is read once. A limit on the wait for an answer starts again when a request is sent again.
 - Each request belongs to the credential it was sent with. A late 401 for a replaced credential withdraws nothing
   and asks nothing: the request is sent again with the current one. A request asks for a sign-in once; when the new
   credential is refused too, its readbacks are withdrawn and the request fails. No request is sent again without one:
@@ -612,20 +626,23 @@ The strip and the progress list follow these rules:
   on every card, on Service Health and after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
   not have been recorded. That stays true whatever is read later and under whichever credential, so the words go only
-  with completion or a new confirmation. They also show while the progress itself is loading or unavailable, and only
+  with completion or a new confirmation. They survive a page load in the same tab. They also show while the progress itself is loading or unavailable, and only
   the last confirmation can set them.
 - A sign-in in another tab answers the prompt that is open here, and the waiting requests go on with it. Every
   credential change there also retires the milestones of the reads and confirmations that are out here and reads again.
-  A confirmation that hangs holds its button only under the credential it was sent with.
+  A confirmation that hangs holds its button only under the credential it was sent with. One that is sent again after a
+  sign-in keeps its button busy.
 - The host commands on Service Health name `--protocol v2` for a typed route, because the host command refuses to guess.
   It shows no command while health cannot be read.
 - A settled confirmation makes every mounted view of setup progress read again, also when its own view was left.
   Another browser tab reads it when its window gains focus.
 - The health and activity answers are checked like setup answers, and on a host-managed Overview the host's
   services and library counts are too. A malformed or truncated success shows the unavailable state, never zero. That
-  includes a connected route without its receipt, a date that does not exist, a day counted twice and a range longer
-  than the 91 days of the calendar.
-- Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice.
+  includes a connected route without its receipt, a date that does not exist, a day counted twice and any range other
+  than the 13 weeks that the core calculates, from the Sunday twelve weeks before the week of `today`. It also includes
+  a blank service state and a library count that is not a whole number of zero or more.
+- Standalone has no send form: `/chats/<id>/send` and its `settings#send` form show the capability notice under the
+  page heading Send Message. Skip to Content moves the focus and leaves the address, so the view stays.
 - `/chats/requests` is the [Requests page](access-requests.md#requests-page) of the managed runtime.
 
 ### WhatsApp Connection

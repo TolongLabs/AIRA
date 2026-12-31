@@ -6,7 +6,8 @@ export type CardState<T> =
   | { status: 'ready' | 'empty'; data: T }
   | { status: 'offline'; retry?: () => void }
   /** `address`: the core refused where the page was opened, not the credential. */
-  | { status: 'denied'; address?: true }
+  /** `signIn`: no owner token had been given yet. */
+  | { status: 'denied'; address?: true; signIn?: true }
   | { status: 'unsupported'; reason: string }
 
 export function isDenied(error: unknown): boolean {
@@ -34,8 +35,10 @@ export function failureText(error: unknown): string {
   return reasonText(isAddressRefused(error) && !named ? new CoreError(403, 'http_403') : error)
 }
 
-export const refusalText = (address: boolean | undefined) =>
-  address ? 'The Core Refused This Address' : 'The Core Refused the Owner Token'
+export const isSignInNeeded = (error: unknown) => error instanceof CoreError && error.code === 'sign_in_required'
+
+export const refusalText = (address: boolean | undefined, signIn?: boolean) =>
+  address ? 'The Core Refused This Address' : signIn ? 'Sign In Required' : 'The Core Refused the Owner Token'
 
 export function cardState<T>(
   read: { data?: T | null; error?: unknown },
@@ -46,7 +49,8 @@ export function cardState<T>(
     return { status: isEmpty(read.data) ? 'empty' : 'ready', data: read.data }
   if (!read.error) return { status: 'loading' }
   if (isAddressRefused(read.error)) return { status: 'denied', address: true }
-  if (isDenied(read.error)) return { status: 'denied' }
+  if (isDenied(read.error))
+    return isSignInNeeded(read.error) ? { status: 'denied', signIn: true } : { status: 'denied' }
   return retry ? { status: 'offline', retry } : { status: 'offline' }
 }
 
@@ -56,10 +60,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** The host summary Overview draws from. Without its service states it is a failed read; the library may be absent. */
 export function hostSummary<T extends { services?: unknown; brain?: unknown }>(value: T): T | undefined {
   const services = isRecord(value) ? value.services : undefined
+  const counts = (library: unknown) =>
+    isRecord(library) && Object.values(library).every((n) => Number.isSafeInteger(n) && (n as number) >= 0)
   const valid =
     isRecord(services) &&
-    Object.values(services).every((state) => typeof state === 'string') &&
-    (value.brain === undefined || isRecord(value.brain))
+    Object.values(services).every((state) => typeof state === 'string' && state.trim() !== '') &&
+    (value.brain === undefined || counts(value.brain))
   return valid ? value : undefined
 }
 
@@ -105,19 +111,25 @@ export function healthRead(
   return { data, error: health.error }
 }
 
+/** A route receipt that opens nothing is named, unless the managed runtime answers instead. */
+function route(
+  { hermes }: CoreHealth,
+  runtime: { data?: Pick<WhatsAppView, 'state' | 'online'>; error?: unknown }
+): string {
+  if (hermes?.state === 'connected' || (runtime.data?.state === 'ready' && runtime.data.online)) return 'active'
+  if (hermes?.state === 'invalid') return 'invalid_route_receipt'
+  if (hermes?.state === 'unsupported') return 'unsupported_adapter'
+  return runtime.error ? 'unavailable' : 'inactive'
+}
+
 /** Standalone Service Health: three units, online only when the authenticated answer proves it. */
 export function standaloneUnits(
   health: CoreHealth,
   runtime: { data?: Pick<WhatsAppView, 'state' | 'online'>; error?: unknown } = {}
 ): Record<string, string> {
-  const unit = (online: boolean) => (online ? 'active' : 'inactive')
-  const hermes = health.hermes?.state === 'connected'
   return {
     'AIRA Core': core(health),
     'Reply Model': replyModel(health),
-    'WhatsApp Route':
-      !hermes && runtime.error
-        ? 'unavailable'
-        : unit(hermes || (runtime.data?.state === 'ready' && runtime.data.online))
+    'WhatsApp Route': route(health, runtime)
   }
 }

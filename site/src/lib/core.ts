@@ -210,6 +210,13 @@ function setupAnswer(value: unknown): SetupProgress {
   return answer as SetupProgress
 }
 
+/** A stored confirmation is a complete setup. Any other success leaves the confirmation unproven. */
+function confirmation(value: unknown): SetupProgress {
+  const answer = setupAnswer(value)
+  if (answer.state !== 'complete') throw new CoreError(502, 'setup_unavailable')
+  return answer
+}
+
 /** The chat fields the Overview draws. Anything else is a failed read, never a partly drawn card. */
 function chatList(value: unknown): { chats: CoreChat[] } {
   const answer = value as { chats?: unknown } | null
@@ -446,7 +453,7 @@ function standaloneHealth(value: unknown): CoreHealth {
   return value as unknown as CoreHealth
 }
 
-/** The days the activity calendar draws. */
+/** The most days the activity calendar draws. */
 export const ACTIVITY_DAYS = 91
 
 function inboundActivity(value: unknown): InboundActivity {
@@ -454,8 +461,8 @@ function inboundActivity(value: unknown): InboundActivity {
     isRecord(value) &&
     isDay(value.start) &&
     isDay(value.today) &&
-    value.start <= value.today &&
-    Date.parse(value.today) - Date.parse(value.start) < ACTIVITY_DAYS * 86400000 &&
+    // As dashboard-media.ts calculates it: from the Sunday twelve weeks before the week of `today`.
+    Date.parse(value.today) - Date.parse(value.start) === (84 + new Date(value.today).getUTCDay()) * 86400000 &&
     Array.isArray(value.counts) &&
     value.counts.every(
       (row) =>
@@ -636,10 +643,15 @@ export class CoreError extends Error {
   }
 }
 
-/** `once` marks a request that a 401 must not send again (dashboard/credential.ts). */
-type CoreInit = RequestInit & { once?: boolean }
+/** `once` marks a request that a 401 must not send again (dashboard/credential.ts). `answerWithin` is in milliseconds. */
+type CoreInit = RequestInit & { once?: boolean; answerWithin?: number }
 type CoreTransport = (path: string, init: CoreInit) => Promise<Response>
-let transport: CoreTransport = (path, init) => fetch(path, init)
+let transport: CoreTransport = (path, init) => fetch(path, timed(init))
+
+/** Called for each sending: a request that waited for a sign-in has its whole time again. */
+export function timed({ answerWithin, ...init }: CoreInit): CoreInit {
+  return answerWithin === undefined ? init : { ...init, signal: AbortSignal.timeout(answerWithin) }
+}
 
 export function useCoreTransport(next: CoreTransport) {
   transport = next
@@ -709,11 +721,11 @@ async function dated<T>(
 ): Promise<T> {
   const sent: Sent = { at: performance.now(), date: null }
   const seen = (headers: Headers) => (sent.date = headers.get('date'))
-  const signal = AbortSignal.timeout(ANSWER_MS)
+  const limit = { answerWithin: ANSWER_MS }
   const answer =
     body === undefined
-      ? call<unknown>(path, { signal }, seen)
-      : post<unknown>(path, body, { signal, ...(once ? { once } : {}) }, seen)
+      ? call<unknown>(path, limit, seen)
+      : post<unknown>(path, body, { ...limit, ...(once ? { once } : {}) }, seen)
   return check(await answer, sent)
 }
 
@@ -856,7 +868,7 @@ export const core = {
   config: () => call<CoreConfigStatus>('/api/config'),
   /** Standalone first-run progress. Confirm records that the owner saw the reply on WhatsApp. */
   setup: () => call<unknown>('/api/setup').then(setupAnswer),
-  confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(setupAnswer),
+  confirmSetup: () => post<unknown>('/api/setup/confirm', {}).then(confirmation),
   /** Managed WhatsApp runtime. Each action names the generation or attempt the owner saw. */
   whatsapp: () => dated(whatsAppView, '/api/whatsapp'),
   pairWhatsApp: (expectedGeneration: number) =>

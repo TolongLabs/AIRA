@@ -332,13 +332,17 @@ it('keeps the setup views truthful and the cards still while the installation ch
     // A selected day that leaves the returned range hands the tab stop to the latest day.
     let month = '01'
     let last = '10'
-    await page.route('**/owner-api/core/activity', (r) =>
-      r.fulfill({ json: { start: `2026-${month}-01`, today: `2026-${month}-${last}`, counts: [] } })
-    )
+    // The 13 weeks the core calculates: from the Sunday twelve weeks before the week of `today`.
+    await page.route('**/owner-api/core/activity', (r) => {
+      const today = `2026-${month}-${last}`
+      const at = new Date(today)
+      const start = new Date(at.getTime() - (84 + at.getUTCDay()) * 86400000).toISOString().slice(0, 10)
+      return r.fulfill({ json: { start, today, counts: [] } })
+    })
     await refocus()
     const day = (label: RegExp) => board.getByRole('button', { name: label })
     // The arrow key makes the focus visible, so the day also has its tooltip.
-    await day(/^Jan 1 \(UTC\)/).focus()
+    await day(/^Oct 12 \(UTC\)/).focus()
     await page.keyboard.press('ArrowDown')
     const described = board.locator('.traffic-grid button[aria-describedby]')
     expect(await described.count()).toBe(1)
@@ -350,12 +354,12 @@ it('keeps the setup views truthful and the cards still while the installation ch
     await day(/^Jan 2 /).focus()
     await page.keyboard.press('ArrowUp')
     expect(await described.count()).toBe(1)
-    month = '02'
+    month = '04'
     last = '10'
     await refocus()
-    await day(/^Feb 10 /).waitFor()
+    await day(/^Apr 10 /).waitFor()
     expect(await board.locator('.traffic-grid button[tabindex="0"]').count()).toBe(1)
-    expect(await day(/^Feb 10 /).getAttribute('tabindex')).toBe('0')
+    expect(await day(/^Apr 10 /).getAttribute('tabindex')).toBe('0')
     // Its tooltip goes with it, not to the day that took its place.
     expect(await described.count()).toBe(0)
     await page.unroute('**/owner-api/core/activity')
@@ -662,7 +666,9 @@ step('keeps the failure of a confirmation after another tab replaced the credent
   })
   await page.getByRole('button', { name: 'I received the reply' }).click()
   // Shared storage: what the sign-in of another tab leaves behind.
-  await page.evaluate((value) => localStorage.setItem('tolongai-token', value), token + ' ')
+  const other = await page.context().newPage()
+  await other.goto(new URL('/app/preview/system/appearance', page.url()).href)
+  await other.evaluate((value) => localStorage.setItem('tolongai-token', value), token + ' ')
   const settled = page.waitForResponse(setupRoute + '/confirm')
   const fresh = page.waitForResponse(setupRoute)
   release()
@@ -1310,4 +1316,149 @@ step('keeps one prompt and current data through refusals that overlap navigation
   await drawnComplete(page)
   await core.board.getByText('3 of 3 Online', { exact: true }).waitFor()
   expect(await core.strip.count()).toBe(0)
+})
+
+step('asks for the sign-in it needs, and reads each resource once after it', async (core) => {
+  const { page, token } = core
+  const context = await page
+    .context()
+    .browser()!
+    .newContext({ viewport: { width: 1440, height: 900 } })
+  const fresh = await context.newPage()
+  // The owner takes longer to sign in than a request waits for its answer.
+  await fresh.addInitScript(`{
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    AbortSignal.timeout = (ms) => timeout(ms / 10)
+  }`)
+  const answered: string[] = []
+  fresh.on('response', (response) => {
+    const { pathname } = new URL(response.url())
+    if (pathname.startsWith('/owner-api/core/')) answered.push(pathname + ' ' + response.status())
+  })
+  await fresh.goto(new URL('/app/preview/overview', page.url()).href)
+  await fresh.getByPlaceholder('owner token').waitFor()
+  await fresh.getByText('Sign In Required', { exact: true }).first().waitFor({ timeout: 5_000 })
+  expect(await fresh.getByText('The Core Refused the Owner Token').count()).toBe(0)
+  await capture(fresh, 'sign-in-required')
+  await fresh.waitForTimeout(1_700)
+  await fresh.getByPlaceholder('owner token').fill(token)
+  await fresh.getByRole('button', { name: 'Sign in' }).click()
+  await fresh
+    .locator('.operations-board')
+    .getByText(/of 3 Online/)
+    .waitFor()
+  await fresh.waitForTimeout(800)
+  for (const name of ['setup', 'health', 'chats', 'activity', 'whatsapp'])
+    expect(
+      answered.filter((entry) => entry === `/owner-api/core/${name} 200`),
+      name
+    ).toHaveLength(1)
+})
+
+step('opens Automations without a sign-in and asks for no host data', async (core) => {
+  const { page, token } = core
+  const context = await page.context().browser()!.newContext()
+  const fresh = await context.newPage()
+  const hostRequests: string[] = []
+  fresh.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (pathname.startsWith('/owner-api/') && !pathname.startsWith('/owner-api/core/')) hostRequests.push(pathname)
+  })
+  await fresh.goto(new URL('/app/preview/automations/routines', page.url()).href)
+  await fresh.getByText(/Automations is not available on this standalone installation/).waitFor()
+  await fresh.getByPlaceholder('owner token').fill(token)
+  await fresh.getByRole('button', { name: 'Sign in' }).click()
+  await fresh.getByPlaceholder('owner token').waitFor({ state: 'hidden' })
+  expect(hostRequests).toEqual([])
+})
+
+step(
+  'keeps the card widths, says so and keeps the focus when the strip leaves',
+  async (core) => {
+    const { page, strip, board } = core
+    await core.reply()
+    const widths = async () =>
+      Promise.all((await board.locator('> *').all()).map(async (card) => (await card.boundingBox())!.width))
+    await board.getByText('3 of 3 Online', { exact: true }).waitFor()
+    const before = await widths()
+    await strip.getByRole('button', { name: 'I received the reply' }).click()
+    await strip.waitFor({ state: 'hidden' })
+    await page.getByRole('status').filter({ hasText: 'Setup Is Complete.' }).waitFor({ timeout: 5_000 })
+    expect(await page.evaluate('document.activeElement?.id')).toBe('workspace')
+    expect(await widths()).toEqual(before)
+  },
+  { scrollbars: true }
+)
+
+step('keeps the failure of a confirmation across a page load', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  await page.route(setupRoute + '/confirm', (r) => r.fulfill({ status: 409, json: { error: 'setup_incomplete' } }))
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  const said = strip.getByText('did not accept that confirmation')
+  await said.waitFor({ timeout: 5_000 })
+  await page.reload()
+  await said.waitFor({ timeout: 5_000 })
+})
+
+step('reads once more when the progress and the chat list disagree', async (core) => {
+  const { page, strip } = core
+  await core.reply()
+  let reads = 0
+  await page.route('**/owner-api/core/chats', async (r) => {
+    reads++
+    const response = await r.fetch()
+    const body = await response.json()
+    for (const chat of body.chats) chat.status = 'pending'
+    await r.fulfill({ response, json: body })
+  })
+  await page.reload()
+  await strip.getByRole('button', { name: 'I received the reply' }).waitFor()
+  await expect.poll(() => reads).toBe(2)
+  await page.waitForTimeout(800)
+  expect(reads).toBe(2)
+})
+
+step('withdraws a chat list that a refused confirmation proved old', async (core) => {
+  const { page, strip, board } = core
+  await core.reply()
+  await board.getByText('1 Active', { exact: true }).waitFor()
+  await page.route(setupRoute + '/confirm', (r) => r.fulfill({ status: 409, json: { error: 'setup_incomplete' } }))
+  await page.route('**/owner-api/core/chats', () => undefined)
+  await strip.getByRole('button', { name: 'I received the reply' }).click()
+  await board.getByText('1 Active', { exact: true }).waitFor({ state: 'hidden', timeout: 5_000 })
+})
+
+step('names a storage fault without a route, and why an address was refused', async (core) => {
+  const { page } = core
+  await core.reply()
+  const health = '**/owner-api/core/health'
+  await page.route(health, async (r) => {
+    const response = await r.fetch()
+    const patch = { chatbot: 'inactive', chatbotReason: 'hermes_disconnected', repliesBlocked: 'storage_failing' }
+    await r.fulfill({ response, json: { ...(await response.json()), ...patch } })
+  })
+  await core.nav('System')
+  await page.getByText('Not Replying · Storage Failing · hermes_disconnected', { exact: true }).waitFor()
+  await page.unroute(health)
+  await page.route(health, (r) => r.fulfill({ status: 403, json: { error: 'host_refused' } }))
+  await core.refocus()
+  await page.getByText('Open the site by its IP address, not a name.', { exact: true }).waitFor({ timeout: 5_000 })
+})
+
+step('heads the send notice and keeps the view on Skip to Content', async (core) => {
+  const { page } = core
+  await core.reply()
+  const chat = listChats(core.app.storage)[0]!.chatId
+  await page.goto(new URL(`/app/preview/chats/${chat}/settings#send`, page.url()).href)
+  const notice = page.getByText(/Send Message is not available on this standalone installation/)
+  await notice.waitFor()
+  await page.getByRole('heading', { level: 1, name: 'Send Message' }).waitFor({ timeout: 5_000 })
+  await page.getByRole('link', { name: 'Skip to content' }).focus()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(300)
+  expect(await notice.count()).toBe(1)
+  expect(await page.evaluate('location.hash')).toBe('#send')
+  await capture(page, 'send-notice')
+  expect(await page.evaluate('document.activeElement?.id')).toBe('workspace')
 })

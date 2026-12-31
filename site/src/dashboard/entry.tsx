@@ -1,5 +1,5 @@
 import { authHeaders, forgetToken, onTokenFromOtherTab, requestToken } from '@/lib/api'
-import { core, onAgentRequests, useCoreTransport } from '@/lib/core'
+import { core, onAgentRequests, timed, useCoreTransport } from '@/lib/core'
 import { lazy, startTransition, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -42,9 +42,9 @@ if (standalone) onTokenFromOtherTab(credentialFeed.replaced)
 useCoreTransport(async (path, { once, ...init }) => {
   const url = path.replace(/^\/api\//, '/owner-api/core/')
   const load = () =>
-    fetch(url, { ...init, headers: authHeaders(Object.fromEntries(new Headers(init.headers).entries())) })
+    fetch(url, { ...timed(init), headers: authHeaders(Object.fromEntries(new Headers(init.headers).entries())) })
   // Only the standalone views hold readbacks that a refused credential must withdraw.
-  if (standalone) return signed(load, once)
+  if (standalone) return signed(load, once, () => credentialFeed.resent(path))
   const result = await load()
   if (result.status !== 401) return result
   await requestToken()
@@ -342,7 +342,15 @@ function Dashboard() {
     <DashboardContext.Provider value={true}>
       <InstallationContext.Provider value={standalone ? 'standalone' : 'legacy'}>
         <div className="dashboard-shell" data-compact={compact} onClick={follow}>
-          <a className="dashboard-skip" href="#workspace">
+          {/* The focus moves and the address stays: a chat's settings keep their section in the hash. */}
+          <a
+            className="dashboard-skip"
+            href="#workspace"
+            onClick={(event) => {
+              event.preventDefault()
+              document.getElementById('workspace')?.focus()
+            }}
+          >
             Skip to content
           </a>
           <Backdrop />
@@ -360,9 +368,9 @@ function Dashboard() {
             {nav(true)}
           </dialog>
           <main id="workspace" data-page={path} tabIndex={-1}>
-            {!chatRoute && !edit && path !== 'characters/new' && path !== 'characters/import' && (
+            {(!chatRoute || hostOnly) && !edit && path !== 'characters/new' && path !== 'characters/import' && (
               <div className="workspace-heading">
-                <h1>{title}</h1>
+                <h1>{chatRoute ? 'Send Message' : title}</h1>
                 <div ref={setToolsHost} className="workspace-tools">
                   {section === 'automations' && agentsTab && (
                     <WorkspaceTabs

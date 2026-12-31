@@ -234,12 +234,14 @@ describe('the setup store', () => {
       const served: Record<string, SetupProgress> = {}
       const asked = new Map<Call, number>()
       let newest: { at: number; answer: unknown } | undefined
+      // A refused confirmation retires the reads asked for before it. Their completion still counts.
+      let retired = -1
       const deliver = async (call: Call, progress: SetupProgress) => {
         // Each answer is its own object, so that the one shown can be told apart.
         const answer = broken && progress === complete ? new CoreError(503, 'x', undefined, true) : { ...progress }
         const at = asked.get(call)!
         // A failed confirmation is no reading of the setup.
-        const reading = call !== confirms[0] || !(answer instanceof CoreError)
+        const reading = at > retired && (call !== confirms[0] || !(answer instanceof CoreError))
         if (reading && (!newest || at > newest.at)) newest = { at, answer }
         if (answer instanceof CoreError) call.reject(answer)
         else call.resolve(answer)
@@ -277,7 +279,10 @@ describe('the setup store', () => {
         } else {
           evidence ||= !refused
           failure = refused
-          if (refused) confirms[0]!.reject(incomplete)
+          if (refused) {
+            confirms[0]!.reject(incomplete)
+            retired = asked.get(confirms[0]!)!
+          }
           const before = reads.length
           if (refused) await settle()
           else await deliver(confirms[0]!, complete)
@@ -301,4 +306,72 @@ describe('the setup store', () => {
     await walk([])
     expect(orders).toBeGreaterThan(20_000)
   }, 60_000)
+})
+
+describe('the small points of the setup store', () => {
+  const unavailable = new CoreError(503, 'setup_unavailable')
+
+  it('lets a refused confirmation retire the answers asked for before it', async () => {
+    const { store, reads, confirms } = fixture()
+    void store.read()
+    void store.confirm()
+    confirms[0]!.reject(incomplete)
+    await settle()
+    reads[0]!.resolve(open)
+    await settle()
+    expect(store.get().progress).toBeUndefined()
+  })
+
+  it('stays busy while its confirmation is sent again after a sign-in', async () => {
+    const { store, confirms } = fixture()
+    void store.confirm()
+    credentialFeed.refused()
+    credentialFeed.renewed()
+    // Nothing says that it goes again, as for one that hangs: its button is free under the new credential.
+    expect(store.get().confirming).not.toBe(credentialFeed.epoch())
+    credentialFeed.resent('/api/setup/confirm')
+    expect(store.get().confirming).toBe(credentialFeed.epoch())
+    confirms[0]!.resolve(complete)
+    await settle()
+    expect(store.get().confirming).toBeUndefined()
+  })
+
+  it('keeps the failure of a confirmation across a page load, until completion', async () => {
+    const kept = new Map<string, string>()
+    const memory = {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => void kept.set(key, value),
+      removeItem: (key: string) => void kept.delete(key)
+    }
+    const reads: Call[] = []
+    const load = () =>
+      createSetupStore({
+        read: () => new Promise<SetupProgress>((resolve, reject) => reads.push({ resolve, reject })),
+        confirm: () => Promise.reject(unavailable),
+        evidence,
+        memory
+      })
+    await load().confirm()
+    const next = load()
+    expect(next.get().failed).toMatchObject({ status: 503, code: 'setup_unavailable' })
+    void next.read()
+    reads.at(-1)!.resolve(complete)
+    await settle()
+    expect(next.get().failed).toBeUndefined()
+    expect(load().get().failed).toBeUndefined()
+  })
+
+  it('keeps the read that a first sign-in sends again, and asks no second one', async () => {
+    const { store, reads } = fixture()
+    store.subscribe(() => undefined)
+    void store.read()
+    credentialFeed.refused(true)
+    expect(store.get().error).toMatchObject({ code: 'sign_in_required' })
+    credentialFeed.renewed()
+    expect(reads).toHaveLength(1)
+    reads[0]!.resolve(open)
+    await settle()
+    expect(store.get()).toMatchObject({ progress: open, error: undefined })
+    store.close()
+  })
 })

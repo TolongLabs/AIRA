@@ -42,7 +42,7 @@ export function StandaloneOverview() {
   const activity = useCoreRead(core.checkedActivity, tick)
   return (
     <>
-      <SetupStrip chats={chats.data?.chats} />
+      <SetupStrip chats={chats.data?.chats} configuration={health.data?.configuration} />
       <OverviewBoard
         health={cardState(healthRead(health, runtime), none, reload)}
         chats={cardState({ data: chats.data?.chats, error: chats.error }, noRows, reload)}
