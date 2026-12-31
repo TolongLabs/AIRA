@@ -603,6 +603,28 @@ describe('native video ownership', () => {
     }
   })
 
+  it('binds a Bilibili av link to the video whose old archive id names its number and part', () => {
+    const videoUrl = 'https://video.example/clip.mp4'
+    const attached = (address: string, id: string, archived: string[]) => {
+      const envelope = {
+        _type: 'video',
+        extractor_key: 'BiliBili',
+        id,
+        _old_archive_ids: archived,
+        webpage_url: address,
+        formats: [{ url: videoUrl, ext: 'mp4', protocol: 'https', vcodec: 'avc1', acodec: 'mp4a' }]
+      }
+      return parseYtDlpMetadata(envelope, parseSocialPostUrl(address)!, 300).attachments?.length ?? 0
+    }
+    const bare = 'https://www.bilibili.com/video/av100'
+    expect(attached(bare, 'BV1xx411c7mD', ['bilibili 100_part1'])).toBe(1)
+    expect(attached(`${bare}?p=2`, 'BV1xx411c7mD_p2', ['bilibili 100_part2'])).toBe(1)
+    expect(attached(bare, 'BV1xx411c7mD', ['bilibili 101_part1'])).toBe(0)
+    expect(attached(bare, 'BV1xx411c7mD', [])).toBe(0)
+    expect(attached(bare, 'BV1xx411c7mD_p1', ['bilibili 100_part1'])).toBe(0)
+    expect(attached(`${bare}?p=2`, 'BV1xx411c7mD_p1', ['bilibili 100_part1'])).toBe(0)
+  })
+
   it('requires the Bluesky record and view to name the same blob', () => {
     const fixture = structuredClone(blueskyVideoFixture)
     const view = fixture.thread.post
