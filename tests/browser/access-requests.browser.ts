@@ -541,6 +541,115 @@ it('declines one request with a double click, also when the next one moves under
   await expect.poll(() => states()[jid(SECOND)]).toBe('declined')
 }, 120_000)
 
+it('revokes no second chat when the page scrolls back under the pointer', async () => {
+  const core = await site()
+  for (const number of [PHONE, SECOND]) core.report({ address: jid(number), name: 'Sample' })
+  const { page } = await open(core)
+  await page.setViewportSize({ width: 1440, height: 420 })
+  await signIn(page, core)
+  for (const number of [PHONE, SECOND]) {
+    await press(page, button(row(page, number), 'Approve DM'))
+    const review = row(page, number).getByRole('group')
+    await choose(page, review)
+    await press(page, button(review, 'Approve DM'))
+    await expect.poll(() => core.access.list().requests.filter((r) => r.state === 'active').length).toBeGreaterThan(0)
+    await button(row(page, number), 'Revoke').waitFor()
+  }
+  const confirm = (number: string) => button(row(page, number).getByRole('group'), 'Revoke')
+  for (const number of [PHONE, SECOND]) await press(page, button(row(page, number), 'Revoke'))
+  await confirm(PHONE).waitFor()
+  // The lower chat is revoked while the page stands at its end, so the shorter page moves the upper one down.
+  const [upper, lower] =
+    (await confirm(PHONE).boundingBox())!.y < (await confirm(SECOND).boundingBox())!.y
+      ? [PHONE, SECOND]
+      : [SECOND, PHONE]
+  await confirm(lower!).scrollIntoViewIfNeeded()
+  const toEnd = () =>
+    page.evaluate(`
+      for (const e of [document.scrollingElement, ...document.querySelectorAll('main, main *')])
+        if (e.scrollHeight > e.clientHeight) e.scrollTop = 1e6
+    `)
+  await toEnd()
+  await page.waitForTimeout(700)
+  let release = () => {}
+  const held = new Promise<void>((resolve) => (release = resolve))
+  await page.route('**/owner-api/core/access/*/revoke', async (route) => {
+    await held
+    await route.continue()
+  })
+  await confirm(lower!).click()
+  // The focus has scrolled to the heading by now. The owner goes back to the end before the answer arrives.
+  await page.waitForTimeout(300)
+  await toEnd()
+  await page.waitForTimeout(700)
+  const { y } = (await confirm(lower!).boundingBox())!
+  await page.evaluate(`
+    window.second = false
+    const watch = () => {
+      const button = [...document.querySelectorAll('main article [role="group"] button')].find(
+        (each) => each.textContent === 'Revoke' && each.closest('article').textContent.includes('+${upper}')
+      )
+      if (Math.abs(button.getBoundingClientRect().y - ${y}) > 2) return requestAnimationFrame(watch)
+      window.second = true
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    }
+    requestAnimationFrame(watch)
+  `)
+  release()
+  await expect.poll(() => page.evaluate('window.second')).toBe(true)
+  await page.waitForTimeout(700)
+  const states = () => Object.fromEntries(core.access.list().requests.map((r) => [r.identity.address, r.state]))
+  expect(states()).toEqual({ [jid(upper!)]: 'active', [jid(lower!)]: 'revoked' })
+  await confirm(upper!).click()
+  await expect.poll(() => states()[jid(upper!)]).toBe('revoked')
+}, 120_000)
+
+for (const action of ['Decline', 'Block'] as const) {
+  it(`sends no ${action} for a later membership with a key that was held over the change`, async () => {
+    const core = await site()
+    const GROUP = '123456789012345@g.us'
+    core.join({ address: GROUP, name: NAME })
+    const { page, requests } = await open(core)
+    await signIn(page, core)
+    const article = page.getByRole('article', { name: 'Group …012345', exact: true })
+    await article.waitFor()
+    if (action === 'Block') await press(page, button(article, 'Block'))
+    const target = action === 'Block' ? button(article.getByRole('group'), 'Block') : button(article, 'Decline')
+    await target.focus()
+    await page.keyboard.down('Space')
+    core.join({ address: GROUP, name: NAME })
+    const read = page.waitForResponse((response) => response.url().endsWith('/owner-api/core/access'))
+    await refocus(page)
+    await (await read).finished()
+    await page.waitForTimeout(200)
+    await page.keyboard.up('Space')
+    await page.waitForTimeout(300)
+    const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
+    expect(decisions()).toEqual([])
+    await press(page, target)
+    await expect.poll(() => core.access.list().requests[0]!.state).toBe(action === 'Block' ? 'blocked' : 'declined')
+  }, 120_000)
+}
+
+it('blames the address and not the sign-in when the core refuses the address', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await page.route('**/owner-api/core/access', (route) =>
+    route.fulfill({ status: 403, json: { error: 'host_not_allowed' } })
+  )
+  await refocus(page)
+  const alert = page.getByRole('alert')
+  await alert.getByText(/refused the address/).waitFor()
+  expect(await alert.textContent()).not.toMatch(/credential|sign in/i)
+  expect(await row(page, PHONE).count()).toBe(0)
+  await page.unroute('**/owner-api/core/access')
+  await button(alert as never, 'Retry').click()
+  await row(page, PHONE).waitFor()
+}, 120_000)
+
 it('approves no later membership with the second click after a refused approval', async () => {
   const core = await site()
   const GROUP = '123456789012345@g.us'

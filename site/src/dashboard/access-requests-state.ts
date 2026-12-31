@@ -6,6 +6,8 @@ import { CoreError, type CoreCharacter, type CoreHealth, reasonText } from '../l
 
 export interface Card {
   action: AccessAction
+  /** Of the request that a decision went out for: the row can be gone before its answer. */
+  kind?: AccessRow['kind']
   /** The review or the confirmation is open. */
   open?: boolean
   /** The number, and the version of the request, the review was opened for. */
@@ -32,6 +34,8 @@ export interface RequestsState {
   /** The latest read that settled failed, so the rows are old. */
   failed: boolean
   denied: boolean
+  /** The core refused the address of this page, and not the owner credential. */
+  address?: boolean
   /** The newest read that has started. */
   started: number
   /** No read up to this number counts any more. */
@@ -45,8 +49,8 @@ export interface RequestsState {
 export type RequestsEvent =
   | { type: 'readStarted'; seq: number }
   | { type: 'readDone'; seq: number; list: AccessList }
-  | { type: 'readFailed'; seq: number; denied: boolean }
-  | { type: 'refused' }
+  | { type: 'readFailed'; seq: number; denied: boolean; address?: boolean }
+  | { type: 'refused'; address?: boolean }
   | { type: 'open'; id: string; action: 'approve' | 'block' | 'revoke' }
   /** The owner reviews the row again as it is now. The choice stays. */
   | { type: 'review'; id: string }
@@ -113,6 +117,9 @@ const reviewed = (state: RequestsState, row: AccessRow) => {
   return Boolean(card?.choice?.revision) && !card!.rechoose && !overtaken(state, row)
 }
 
+/** A read is on its way that an answer to a decision would overtake. */
+export const readIsOut = (state: RequestsState): boolean => state.started > state.floor
+
 /** Whether the button of the open review or confirmation may send. */
 export function confirmable(
   state: RequestsState,
@@ -160,17 +167,19 @@ function settled(cards: Record<string, Card>, list: AccessList): Record<string, 
 }
 
 /** A refused credential: every number and name goes, and only the locks of decisions that are out stay. */
-function withdrawn(state: RequestsState): RequestsState {
+function withdrawn(state: RequestsState, address = false): RequestsState {
   const cards: Record<string, Card> = {}
   for (const [id, card] of Object.entries(state.cards))
     if (card.sending !== undefined) cards[id] = { action: card.action, sending: card.sending, void: true }
   return {
     failed: false,
     denied: true,
+    address,
     started: state.started,
     floor: state.started,
     cards,
-    said: [],
+    // A further refusal while the page is withdrawn takes no news away.
+    said: state.denied ? state.said : [],
     spoken: state.spoken
   }
 }
@@ -183,10 +192,8 @@ const done: Record<AccessAction, string> = {
   revoke: 'Approval revoked.'
 }
 
-const doneText = (action: AccessAction, row: AccessRow | undefined) =>
-  action === 'approve' && row?.kind === 'group'
-    ? 'Approved. Ask a member to mention AIRA in a new message.'
-    : done[action]
+const doneText = ({ action, kind }: Card) =>
+  action === 'approve' && kind === 'group' ? 'Approved. Ask a member to mention AIRA in a new message.' : done[action]
 
 const characterRefusals = [
   'missing_character',
@@ -223,8 +230,11 @@ export function refusalText(code: string): string {
   return (words[code] ?? reasonText(new CoreError(409, code))) + ' Check the row, then decide again.'
 }
 
+/** More than the decisions that can be out at once, so that none is lost before the page draws it. */
+const SAID_KEPT = 200
+
 const say = (state: RequestsState, text: string) => ({
-  said: [...state.said, { n: state.spoken + 1, text }].slice(-4),
+  said: [...state.said, { n: state.spoken + 1, text }].slice(-SAID_KEPT),
   spoken: state.spoken + 1
 })
 
@@ -244,14 +254,22 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       {
         const cards = settled(state.cards, event.list)
         const late = Object.entries(cards).some(([id, card]) => card.open && card.stale && !state.cards[id]!.stale)
-        const next = { ...state, list: event.list, failed: false, denied: false, floor: event.seq, cards }
+        const next = {
+          ...state,
+          list: event.list,
+          failed: false,
+          denied: false,
+          address: false,
+          floor: event.seq,
+          cards
+        }
         return late ? { ...next, ...say(state, 'The request changed. Review it again before you approve it.') } : next
       }
     case 'readFailed':
       if (event.seq <= state.floor) return state
-      return event.denied ? withdrawn(state) : { ...state, failed: true, floor: event.seq }
+      return event.denied ? withdrawn(state, event.address) : { ...state, failed: true, floor: event.seq }
     case 'refused':
-      return withdrawn(state)
+      return withdrawn(state, event.address)
     case 'answered': {
       const card = state.cards[event.id]
       if (card?.sending !== event.seq) return state
@@ -262,10 +280,8 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
         const next = put(answered, event.id, { action, waiting: 'unknown' })
         return typeof event.result === 'object' ? { ...next, ...say(state, refusalText(event.result.refused)) } : next
       }
-      if (event.result === 'ok') {
-        const row = state.list?.requests.find((candidate) => candidate.requestId === event.id)
-        return { ...put(answered, event.id, { action, waiting: 'done' }), ...say(state, doneText(action, row)) }
-      }
+      if (event.result === 'ok')
+        return { ...put(answered, event.id, { action, waiting: 'done' }), ...say(state, doneText(card)) }
       if (event.result === 'unknown')
         return {
           ...put(answered, event.id, { action, waiting: 'unknown' }),
@@ -316,6 +332,7 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       }
       return put(state, event.id, {
         action: event.action,
+        kind: row.kind,
         sending: event.seq,
         ...(direct ? {} : { open: true, choice: card!.choice })
       })
