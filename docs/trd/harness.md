@@ -178,8 +178,8 @@ on demand and, when [turned on](reliability.md#social-link-check), each week. It
 platform outage would block every merge. Platforms treat addresses differently, so a result holds for one host.
 
 - `live/social.yml` is a list of 1 to 100 cases. A case has `platform`, `type`, `url`, `expect` and optional
-  `paid: true`. `expect` is `unavailable`, `not-found`, or a list from `text`, `author`, `photos`, `video`, `duration` and
-  `attachment`. The loader rejects other keys, a repeated URL, and a URL that is not a link of its platform.
+  `paid: true`. `expect` is `unavailable`, `not-found`, or a list from `text`, `author`, `photos`, `video`, `duration`
+  and `attachment`. The loader rejects other keys, a repeated URL, and a URL that is not a link of its platform.
 - Every case is a public post of an official or institutional account. It never holds a private person's post or a
   link from a chat. An `unavailable` or `not-found` case names a post that does not exist.
 - `runSocialCheck` reads each case with `SocialPostViewer` with its cache off. It uses no database, so it writes no

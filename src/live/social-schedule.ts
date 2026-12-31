@@ -27,7 +27,10 @@ export interface SocialScheduleOptions {
   sleep?: (ms: number) => Promise<unknown>
 }
 
-/** One type's result: 0 when a case failed, 1 when one passed, else the last result (a missing post says nothing). */
+/**
+ * One type's result: 0 when a case failed, 1 when one passed, else the last result (one missing post says nothing).
+ * When every real post of a platform is missing at once, the reader is the likely cause and each type is 0.
+ */
 function typeResults(results: SocialCheckResult[], last: Record<string, number>): Record<string, number> {
   const out: Record<string, number> = {}
   for (const { platform, type, result } of results) {
@@ -37,7 +40,11 @@ function typeResults(results: SocialCheckResult[], last: Record<string, number>)
   }
   for (const { platform, type, result } of results) {
     const key = `${platform}:${type}`
-    if (result === 'gone' && out[key] === undefined && last[key] !== undefined) out[key] = last[key]
+    if (result !== 'gone' || out[key] !== undefined) continue
+    const real = results.filter((row) => row.platform === platform && Array.isArray(row.case.expect))
+    const read = real.filter((row) => row.result !== 'skipped')
+    if (read.length > 1 && read.every((row) => row.result === 'gone')) out[key] = 0
+    else if (last[key] !== undefined) out[key] = last[key]
   }
   return out
 }
@@ -116,7 +123,9 @@ export function createSocialSchedule(options: SocialScheduleOptions) {
   const checkIfDue = (): Promise<void> => {
     if (running) return running
     const started = lastRun('started_at', "'ok','failed'")
-    if (abort.signal.aborted || (started && now().getTime() - Date.parse(started) < WEEK_MS)) return Promise.resolve()
+    // A run dated in the future was recorded by a clock that was ahead. It must not hold the check back.
+    const age = started ? now().getTime() - Date.parse(started) : WEEK_MS
+    if (abort.signal.aborted || (age >= 0 && age < WEEK_MS)) return Promise.resolve()
     running = run()
       .catch((error: unknown) => logger.error('social.check_failed', { error }))
       .finally(() => {
