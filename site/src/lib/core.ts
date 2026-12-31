@@ -711,6 +711,8 @@ function post<T>(path: string, body: unknown, init?: CoreInit, seen?: (headers: 
 
 /** A request that is never answered is a lost one: it must not hold back the reads for ever. */
 const ANSWER_MS = 15_000
+/** Longer than an activation may take (docs/trd/access-requests.md#activation). */
+const DECIDE_MS = 45_000
 
 /** A pairing answer checked together with when it was asked for and served. A body makes the request a POST. */
 async function dated<T>(
@@ -801,10 +803,18 @@ export const core = {
     ),
   /** Silent chat requests of the managed runtime (docs/trd/access-requests.md#owner-decisions). */
   access: () => call<unknown>('/api/access').then((value) => checked(accessList(value))),
-  decideAccess: (id: string, action: AccessAction, body: Record<string, string>) =>
-    post<unknown>(`/api/access/${encodeURIComponent(id)}/${action}`, body, { once: true }).then((value) =>
-      checked(accessAnswer(action, value))
-    ),
+  decideAccess: async (id: string, action: AccessAction, body: Record<string, string>) => {
+    // A timer of its own: an answer that never comes is an unknown result.
+    const limit = new AbortController()
+    const timer = setTimeout(() => limit.abort(), DECIDE_MS)
+    const path = `/api/access/${encodeURIComponent(id)}/${action}`
+    try {
+      const value = await post<unknown>(path, body, { once: true, signal: limit.signal })
+      return checked(accessAnswer(action, value))
+    } finally {
+      clearTimeout(timer)
+    }
+  },
   setStatus: (chatId: string, status: CoreChat['status']) =>
     put<{ changed: boolean }>(`/api/chats/${encodeURIComponent(chatId)}/status`, { status }),
   /** As `setStatus`, for a standalone page, under the rule of `confirmSetting`. */

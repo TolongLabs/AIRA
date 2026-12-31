@@ -342,7 +342,8 @@ request.
   section says so in one line, and a failed read is never shown as empty.
 - **Row:** the verified number first, then the name in quotation marks with the words "Name on WhatsApp", the first and
   last message time, the expiry and the state. A chat without a verified or stored number also shows a reference, the
-  last six characters of its random request id, so that two such chats differ. The page never shows message content,
+  last six characters of its random request id, so that two such chats differ. When two listed rows would show the same
+  reference or shortened group id, each shows more characters, until they differ. The page never shows message content,
   because none exists. It keeps numbers and names out of the URL, the document title, storage, notifications and
   errors.
 - **Approve DM** opens the decision dialog as a review and writes nothing. The review names the number, offers the
@@ -350,6 +351,8 @@ request.
   approved. Nothing is sent, and earlier messages stay unanswered." Its **Approve DM** button sends the one decision.
 - **After approval** the row says **Active** only when the core reports `active`, and asks the owner to have the contact
   send a new message. While the core reports `activating`, the row says so and offers nothing.
+- **Before the Next Read:** once the core has confirmed a decision, the row shows its result as the state and says so
+  in words, also when the following read fails. It offers nothing until a read succeeds.
 - **Group Row:** **Group** with the shortened group id (its last six digits) as the heading, the group's name in
   quotation marks with the words "Name on WhatsApp", the first and last time, the expiry and the state.
   While groups are unsupported the state reads **Unavailable**. The row then offers no approval, and an approval review
@@ -377,8 +380,10 @@ request.
   page was hidden. So the second click of a double click never decides.
 - **Decisions:** every action uses the `nonce` and `policyRevision` of its dialog. A refusal is said in the row, and the
   page reads the list again. The character of a refused approval is still chosen when the owner opens the review again;
-  after a character refusal it has to be chosen anew. The page never repeats a decision by itself, also not after a
-  sign-in. A 5xx answer or a lost response is an unknown result: the row allows no action until a read that started
+  after a character refusal it has to be chosen anew. When the row no longer offers that decision,
+  it does not ask to decide again, and it names the character that was chosen. The page never repeats a decision by itself, also not after a
+  sign-in. A decision waits 45 seconds for its answer, longer than an activation may take. A 5xx answer, a lost
+  response or no answer in that time is an unknown result: the row allows no action until a read that started
   afterwards succeeds. An older read never replaces a newer one, and a read whose address was refused withdraws no
   newer one. A refusal of the current owner credential always withdraws the page, whichever request met it: the
   sign-in then reads the list again.

@@ -222,7 +222,8 @@ it('decides every request by keyboard and keeps numbers and names on the screen 
   await unblock.getByText('Nothing is approved. A new message makes a new request.').waitFor()
   await press(page, button(unblock, 'Unblock'))
   await blocked.getByText('Unblocked', { exact: true }).waitFor()
-  expect(await blocked.getByRole('button').count()).toBe(0)
+  // The confirmed result shows at once. The button goes with the next read, and is off until then.
+  await expect.poll(() => blocked.getByRole('button').count()).toBe(0)
 
   expect(await said(page)).toEqual([
     'Approved. Ask the contact to send a new message.',
@@ -875,4 +876,90 @@ it('fits a narrow phone with a group review and the group block confirmation', a
   await choose(page, dialog(page))
   expect(await widest(page)).toBeLessThanOrEqual(320)
   await capture(page, 'requests-group-320')
+}, 120_000)
+
+it('shows on the row that a revoke was stored although the next read failed', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await press(page, button(row(page, PHONE), 'Approve DM'))
+  await choose(page, dialog(page))
+  await press(page, button(dialog(page), 'Approve DM'))
+  await row(page, PHONE).getByText('Active', { exact: true }).waitFor()
+  await press(page, button(row(page, PHONE), 'Revoke'))
+  await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 500, json: {} }))
+  await press(page, button(dialog(page), 'Revoke'))
+  await page.getByRole('alert').getByText('The requests could not be read.', { exact: false }).waitFor()
+  await row(page, PHONE).getByText('Revoked', { exact: true }).waitFor({ timeout: 5000 })
+  const note = row(page, PHONE).getByText('Approval revoked. The list has not been read again.', { exact: true })
+  expect(await note.isVisible()).toBe(true)
+  expect(await row(page, PHONE).getByText('Active', { exact: true }).count()).toBe(0)
+  expect(await button(row(page, PHONE), 'Revoke').isDisabled()).toBe(true)
+  await capture(page, 'requests-revoke-unread')
+}, 120_000)
+
+it('frees a row whose decision is never answered, after a new read and without sending again', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page, requests } = await open(core, 'chats/requests', true)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await page.route('**/owner-api/core/access/*/decline', () => undefined)
+  await decide(page, row(page, PHONE), 'Decline')
+  await row(page, PHONE).getByText('Sending your decision…').waitFor()
+  await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 500, json: {} }))
+  await page.clock.fastForward(46_000)
+  await row(page, PHONE)
+    .getByText(/The result is not confirmed/)
+    .waitFor({ timeout: 5000 })
+  expect(await button(row(page, PHONE), 'Decline').isDisabled()).toBe(true)
+  await page.unroute('**/owner-api/core/access')
+  await press(page, button(page, 'Retry'))
+  await expect.poll(() => button(row(page, PHONE), 'Decline').isEnabled()).toBe(true)
+  expect(decisions(requests)).toHaveLength(1)
+}, 120_000)
+
+it('names the chosen character on a refused approval of a chat that was declined meanwhile', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await press(page, button(row(page, PHONE), 'Approve DM'))
+  await choose(page, dialog(page))
+  const name = (await dialog(page).locator('dl dd').first().textContent())!
+  await expect.poll(() => button(dialog(page), 'Approve DM').isEnabled()).toBe(true)
+  const { requests: rows, policyRevision } = core.access.list()
+  core.access.decline(rows[0]!.requestId, { nonce: rows[0]!.nonce, policyRevision })
+  await press(page, button(dialog(page), 'Approve DM'))
+  await row(page, PHONE).getByText('Declined', { exact: true }).waitFor()
+  await row(page, PHONE).getByText(`Character you chose: ${name}`, { exact: true }).waitFor({ timeout: 5000 })
+  expect(await row(page, PHONE).textContent()).not.toMatch(/decide again/)
+}, 120_000)
+
+it('opens a renewed request at once from its row, and shows that the decision button waits', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await press(page, button(row(page, PHONE), 'Decline'))
+  await expect.poll(() => button(dialog(page), 'Decline').isEnabled()).toBe(true)
+  // A routine renewal: the same request under another nonce.
+  await page.route('**/owner-api/core/access', async (route) => {
+    const response = await route.fetch()
+    const list = (await response.json()) as { requests: { nonce: string }[] }
+    for (const each of list.requests) each.nonce = 'renewed'
+    await route.fulfill({ response, json: list })
+  })
+  await refocus(page)
+  await button(dialog(page), 'Review Again').click()
+  const waiting = button(dialog(page), 'Decline')
+  expect(await waiting.isDisabled()).toBe(true)
+  const shade = await page.evaluate(
+    `getComputedStyle(document.querySelector('[role="dialog"] button:disabled')).opacity`
+  )
+  expect(Number(shade)).toBeLessThan(1)
+  await button(dialog(page), 'Cancel').click()
+  await button(row(page, PHONE), 'Block').click()
+  await dialog(page, 'Block This Number?').waitFor({ timeout: 1000 })
 }, 120_000)
