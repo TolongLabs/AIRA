@@ -184,7 +184,7 @@ export function createAccessRelay(options: AccessRelayOptions) {
     for (const { address, epoch } of closes) {
       const listed = grants.find((grant) => grant.address === address)
       // About an epoch that the core has replaced since: told all the same, and it closes nothing newer.
-      const stale = `${address} ${report.address} ${report.twin}`
+      const stale = `${address} ${report.address} ${report.twin} ${report.conflict}`
       if (listed && listed.epoch > epoch) closures.close(stale, { ...report, scope: stale })
       else close(address, report)
     }

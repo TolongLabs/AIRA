@@ -251,6 +251,30 @@ describe('a pair that the session contradicts', () => {
     await expect(h.approve()).rejects.toMatchObject({ code: 'ambiguous_identity' })
   })
 
+  it('counts within ten seconds of a request by LID alone', async () => {
+    const h = harness()
+    h.report({ address: LID })
+    expect(h.report({ address: LID, twin: PHONE, conflict: true })).toBe('stored')
+    h.advance(11_000)
+    h.report({ address: LID, twin: PHONE })
+    await expect(h.approve()).rejects.toMatchObject({ code: 'ambiguous_identity' })
+    // Told once: a flood of the same conflict is limited like any other report.
+    expect(h.report({ address: LID, twin: PHONE, conflict: true })).toBe('dropped')
+  })
+
+  it('ends a grant that holds both forms once', async () => {
+    const h = harness()
+    h.report({ twin: LID })
+    const { chatId } = await h.approve()
+    h.advance(11_000)
+    const [before] = h.access.grants()
+    h.report({ twin: LID, conflict: true })
+    expect(h.access.grants()).toEqual([])
+    expect(h.cancelled).toEqual([chatId])
+    expect(h.rows('SELECT epoch FROM access_scope')).toEqual([{ epoch: before!.epoch + 1 }])
+    expect(h.rows("SELECT * FROM access_change WHERE action = 'revoked'")).toHaveLength(1)
+  })
+
   it('ends an open grant', async () => {
     const h = await opened()
     expect(h.report({ twin: LID, conflict: true })).toBe('stored')

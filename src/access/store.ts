@@ -214,7 +214,9 @@ export function createRequestStore(context: AccessContext) {
     // Contradicting evidence is kept even when a limit drops the rest of the report.
     const revoked = new Set<string>()
     if (contradiction) {
-      for (const scope of [...paired, ...(byPhone ? [byPhone] : [])])
+      // The scope of the pair itself is among both.
+      const apart = paired.filter((scope) => scope.id !== byPhone?.id)
+      for (const scope of [...apart, ...(byPhone ? [byPhone] : [])])
         if (contradict(db, scope, chats)) revoked.add(scope.id)
     }
     const midHash = keyedHash(key, 'mid', input.mid)
@@ -240,7 +242,9 @@ export function createRequestStore(context: AccessContext) {
     // hashes, so one form alone can bring back the other. It is stored below, so it teaches once.
     const learns = !contradiction && Boolean((lid && scope && !scope.lid) || (phone && scope?.ambiguity === 'lid_only'))
     const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
-    if (!block && !teaches && !joins && !learns && recent && isOpen(scope!.state)) return 'dropped'
+    // And the first one that contradicts it: a later pair could otherwise make it approvable.
+    const spoils = contradiction && scope?.ambiguity !== 'contradiction'
+    if (!block && !teaches && !joins && !learns && !spoils && recent && isOpen(scope!.state)) return 'dropped'
 
     if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
       if (byPhone) {
