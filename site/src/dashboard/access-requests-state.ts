@@ -8,8 +8,10 @@ export interface Card {
   action: AccessAction
   /** The review or the confirmation is open. */
   open?: boolean
-  /** The number the review was opened for. */
+  /** The number, and the version of the request, the review was opened for. */
   address?: string | null
+  nonce?: string
+  policyRevision?: string
   choice?: CoreCharacter
   /** The number of the decision that is out. */
   sending?: number
@@ -42,6 +44,8 @@ export type RequestsEvent =
   | { type: 'readFailed'; seq: number; denied: boolean }
   | { type: 'refused' }
   | { type: 'open'; id: string; action: 'approve' | 'block' | 'revoke' }
+  /** The owner reviews the row again as it is now. The choice stays. */
+  | { type: 'review'; id: string }
   | { type: 'close'; id: string }
   | { type: 'choose'; id: string; choice: CoreCharacter }
   | {
@@ -88,8 +92,28 @@ export function loaded(choice: CoreCharacter, characters: readonly CoreCharacter
   return characters.some((pack) => pack.id === choice.id && pack.revision === choice.revision)
 }
 
-const reviewed = (card: Card | undefined, row: AccessRow) =>
-  Boolean(card?.choice?.revision) && !card!.rechoose && card!.address === row.identity.address
+/** What a review belongs to: the row and the policy as the list shows them. */
+const versionOf = (row: AccessRow, policyRevision: string) => ({
+  address: row.identity.address,
+  nonce: row.nonce,
+  policyRevision
+})
+
+/** The open approval review belongs to an earlier version of the request, such as an earlier group membership. */
+export function overtaken(state: RequestsState, row: AccessRow): boolean {
+  const card = state.cards[row.requestId]
+  if (!card?.open || card.action !== 'approve' || card.sending !== undefined || card.waiting) return false
+  return (
+    card.address !== row.identity.address ||
+    card.nonce !== row.nonce ||
+    card.policyRevision !== state.list?.policyRevision
+  )
+}
+
+const reviewed = (state: RequestsState, row: AccessRow) => {
+  const card = state.cards[row.requestId]
+  return Boolean(card?.choice?.revision) && !card!.rechoose && !overtaken(state, row)
+}
 
 /** Whether the button of the open review or confirmation may send. */
 export function confirmable(
@@ -101,22 +125,25 @@ export function confirmable(
   const card = state.cards[row.requestId]
   if (!card?.open || !allowed(state, row, now).has(card.action)) return false
   if (card.action !== 'approve') return true
-  return reviewed(card, row) && loaded(card.choice!, characters ?? [])
+  return reviewed(state, row) && loaded(card.choice!, characters ?? [])
 }
 
 const fits = (action: AccessAction, row: AccessRow) =>
   !(action === 'approve' && row.unavailable) && row.state === (action === 'revoke' ? 'active' : 'requested')
 
 /** What a card becomes once a read that started after everything it waited for has arrived. */
-function settle(card: Card, row: AccessRow | undefined): Card | undefined {
-  if (card.sending !== undefined) return card
+function settle(card: Card, row: AccessRow | undefined, policyRevision: string): Card | undefined {
+  if (card.sending !== undefined) return card.action === 'approve' && row?.unavailable ? { ...card, open: false } : card
   if (!row) return undefined
   // An approval that was sent from here and reads as landed, whether or not its answer arrived.
   if (card.approved || (card.action === 'approve' && (card.waiting === 'done' || card.waiting === 'unknown')))
     return row.state === 'active' || row.state === 'activating' ? { action: 'approve', approved: true } : undefined
   if (card.waiting === 'done' || card.waiting === 'unknown') return undefined
   const open = card.open === true && fits(card.action, row)
-  return open || card.refusal ? { ...card, waiting: undefined, open } : undefined
+  if (!open && !card.refusal) return undefined
+  // The owner was told of the refusal and decides again on the row that this read brought.
+  const version = card.waiting === 'refused' ? versionOf(row, policyRevision) : {}
+  return { ...card, ...version, waiting: undefined, open }
 }
 
 function settled(cards: Record<string, Card>, list: AccessList): Record<string, Card> {
@@ -124,7 +151,8 @@ function settled(cards: Record<string, Card>, list: AccessList): Record<string, 
   for (const [id, card] of Object.entries(cards)) {
     const kept = settle(
       card,
-      list.requests.find((row) => row.requestId === id)
+      list.requests.find((row) => row.requestId === id),
+      list.policyRevision
     )
     if (kept) next[id] = kept
   }
@@ -227,8 +255,13 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       if (card?.sending !== event.seq) return state
       // Every read already on its way may show the row as it was before the answer.
       const answered = { ...state, floor: Math.max(state.floor, state.started) }
-      const { action, open, address, choice } = card
-      if (card.void) return put(answered, event.id, { action, waiting: 'unknown' })
+      const { action, open, choice } = card
+      if (card.void) {
+        const next = put(answered, event.id, { action, waiting: 'unknown' })
+        return typeof event.result === 'object'
+          ? { ...next, said: say(state, refusalText(event.result.refused)) }
+          : next
+      }
       if (event.result === 'ok') {
         const row = state.list?.requests.find((candidate) => candidate.requestId === event.id)
         return { ...put(answered, event.id, { action, waiting: 'done' }), said: say(state, doneText(action, row)) }
@@ -243,7 +276,6 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
         ...put(answered, event.id, {
           action,
           open,
-          address,
           choice,
           waiting: 'refused',
           refusal: code,
@@ -260,7 +292,14 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
   switch (event.type) {
     case 'open':
       if (!row || card?.open || !allowed(state, row, Number.NEGATIVE_INFINITY).has(event.action)) return state
-      return put(state, event.id, { action: event.action, open: true, address: row.identity.address })
+      return put(state, event.id, {
+        action: event.action,
+        open: true,
+        ...versionOf(row, state.list!.policyRevision)
+      })
+    case 'review':
+      if (!row || !overtaken(state, row)) return state
+      return put(state, event.id, { ...card!, ...versionOf(row, state.list!.policyRevision) })
     case 'close':
       if (!card?.open) return state
       return put(state, event.id, card.sending !== undefined || card.waiting ? { ...card, open: false } : undefined)
@@ -271,12 +310,15 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       if (!row || !allowed(state, row, event.now).has(event.action)) return state
       const direct = event.action === 'decline' || event.action === 'unblock'
       if (direct ? card?.open : !card?.open || card.action !== event.action) return state
-      if (event.action === 'approve' && !reviewed(card, row)) return state
+      if (event.action === 'approve') {
+        const { nonce, policyRevision } = event.shown
+        if (!reviewed(state, row) || nonce !== card!.nonce || policyRevision !== card!.policyRevision) return state
+      }
       return {
         ...put(state, event.id, {
           action: event.action,
           sending: event.seq,
-          ...(direct ? {} : { open: true, address: card!.address, choice: card!.choice })
+          ...(direct ? {} : { open: true, choice: card!.choice })
         }),
         said: { n: state.said.n, text: '' }
       }

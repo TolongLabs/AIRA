@@ -14,6 +14,7 @@ import {
   initial,
   loaded,
   managedRuntime,
+  overtaken,
   reduce,
   refusalText,
   type RequestsEvent,
@@ -33,6 +34,8 @@ import { WorkspaceTools } from './workspace-tools'
    names stay in this page's memory and on screen: no URL, title, storage, toast or log holds one. */
 
 const REFRESH_MS = 30_000
+// The usual double-click interval.
+const SETTLE_MS = 500
 const TOP = 'access-requests'
 const titleId = (id: string) => `access-${id}-title`
 const buttonId = (id: string, action: AccessAction) => `access-${id}-${action}`
@@ -113,6 +116,20 @@ function useRequests() {
     }
   }, [dispatch, read])
 
+  // A second click of a double click, or one that a refresh overtook, would land on the request that moved under it.
+  const order = state.list
+    ? JSON.stringify(sections(state.list.requests).map((s) => s.rows.map((r) => r.requestId)))
+    : ''
+  const placed = useRef('')
+  const moved = useRef(Number.NEGATIVE_INFINITY)
+  useLayoutEffect(() => {
+    // The first list moves nothing that was on the screen.
+    if (placed.current) moved.current = performance.now()
+    placed.current = order
+  }, [order])
+  /** Whether this click may act. The keyboard, which has no click count, follows the focus and not a place. */
+  const aimed = (click: { detail: number }) => click.detail === 0 || performance.now() - moved.current >= SETTLE_MS
+
   /** One owner decision, on the row as this render shows it. It is never sent again by this page. */
   async function decide(row: AccessRow, action: AccessAction) {
     const id = row.requestId
@@ -139,12 +156,17 @@ function useRequests() {
     if (dispatch({ type: 'open', id, action }).cards[id]?.open) focusNext.current = panelFocusId(id)
   }
 
+  function review(id: string) {
+    focusNext.current = panelFocusId(id)
+    dispatch({ type: 'review', id })
+  }
+
   function close(id: string, action: AccessAction) {
     focusNext.current = buttonId(id, action)
     dispatch({ type: 'close', id })
   }
 
-  return { state, dispatch, read, decide, open, close }
+  return { state, dispatch, read, decide, open, review, close, aimed }
 }
 
 type Requests = ReturnType<typeof useRequests>
@@ -164,6 +186,7 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
   const chosen = card.choice
   const previewId = useId()
   const busy = card.sending !== undefined
+  const stale = overtaken(requests.state, row)
   return (
     <>
       {read.error !== undefined && (
@@ -219,19 +242,30 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
       {chosen && !chosen.revision && (
         <p className="m-0 text-down">This character’s files could not be read in full, so it cannot be used.</p>
       )}
-      {card.address !== row.identity.address && (
-        <p className="m-0 text-down">This chat changed since the review. Cancel and open it again.</p>
+      {stale && (
+        <p className="m-0 text-down">
+          This request changed since you opened this review, or the review took too long. Check the row, then review it
+          again.
+        </p>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          variant="primary"
-          aria-describedby={titleId(row.requestId)}
-          disabled={!confirmable(requests.state, row, Date.now(), characters)}
-          onClick={() => void requests.decide(row, 'approve')}
-        >
-          {labelOf(row, 'approve')}
-        </Button>
+        {/* Two buttons, so that a key held on the one never presses the other. */}
+        {stale ? (
+          <Button key="review" size="sm" variant="primary" onClick={() => requests.review(row.requestId)}>
+            Review Again
+          </Button>
+        ) : (
+          <Button
+            key="approve"
+            size="sm"
+            variant="primary"
+            aria-describedby={titleId(row.requestId)}
+            disabled={!confirmable(requests.state, row, Date.now(), characters)}
+            onClick={(click) => requests.aimed(click) && void requests.decide(row, 'approve')}
+          >
+            {labelOf(row, 'approve')}
+          </Button>
+        )}
         <Button size="sm" variant="outline" disabled={busy} onClick={() => requests.close(row.requestId, 'approve')}>
           Cancel
         </Button>
@@ -283,7 +317,7 @@ function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; ca
           variant="danger"
           aria-describedby={titleId(id)}
           disabled={!confirmable(requests.state, row, Date.now())}
-          onClick={() => void requests.decide(row, card.action)}
+          onClick={(click) => requests.aimed(click) && void requests.decide(row, card.action)}
         >
           {labels[card.action]}
         </Button>
@@ -388,11 +422,11 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
                     variant={action === 'approve' ? 'primary' : action === 'revoke' ? 'danger' : 'outline'}
                     aria-describedby={titleId(id)}
                     disabled={!can.has(action)}
-                    onClick={() =>
-                      action === 'decline' || action === 'unblock'
-                        ? void requests.decide(row, action)
-                        : requests.open(id, action)
-                    }
+                    onClick={(click) => {
+                      if (!requests.aimed(click)) return
+                      if (action === 'decline' || action === 'unblock') void requests.decide(row, action)
+                      else requests.open(id, action)
+                    }}
                   >
                     {labelOf(row, action)}
                   </Button>
@@ -407,7 +441,7 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
               )}
               {actions.includes('unblock') && (
                 <p className="m-0 text-[0.85rem] text-muted">
-                  Unblock approves nothing. A new message makes a new request.
+                  Unblock approves nothing. {group ? 'A new mention of AIRA' : 'A new message'} makes a new request.
                 </p>
               )}
             </>
@@ -429,7 +463,8 @@ function Managed() {
         </a>
       </WorkspaceTools>
       <p role="status" className="sr-only">
-        {state.said.text}
+        {/* A new node for each result, so that two equal ones are both announced. */}
+        <span key={state.said.n}>{state.said.text}</span>
       </p>
       {(state.failed || state.denied) && (
         <div role="alert" className="flex flex-wrap items-center gap-3">

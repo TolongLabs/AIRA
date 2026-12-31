@@ -8,6 +8,7 @@ import {
   initial,
   managedRuntime,
   numberText,
+  overtaken,
   type RequestsEvent,
   type RequestsState,
   reduce,
@@ -126,6 +127,72 @@ describe('Requests page state', () => {
     state = run(state, ...reading(2, changed))
     expect(confirmable(state, changed, NOW, [pack])).toBe(false)
     expect(reduce(state, send('approve', 3))).toBe(state)
+  })
+
+  it('sends no approval for a version of the request that the review was not opened for', () => {
+    const open = run(
+      loaded(row('a')),
+      { type: 'open', id: 'a', action: 'approve' },
+      { type: 'choose', id: 'a', choice: pack }
+    )
+    for (const [fresh, policyRevision, nonce] of [
+      [row('a', { nonce: 'n2' }), 'p1', 'n2'],
+      [row('a'), 'p2', 'n1-a']
+    ] as const) {
+      let state = run(
+        open,
+        { type: 'readStarted', seq: 2 },
+        { type: 'readDone', seq: 2, list: { policyRevision, requests: [fresh] } }
+      )
+      const click = { ...send('approve', 3), shown: { nonce, policyRevision } } as RequestsEvent
+      expect(overtaken(state, fresh)).toBe(true)
+      expect(confirmable(state, fresh, NOW, [pack])).toBe(false)
+      expect(reduce(state, click)).toBe(state)
+      // The choice stays, and only a new review makes it sendable.
+      expect(state.cards.a).toMatchObject({ open: true, choice: pack })
+      state = reduce(state, { type: 'review', id: 'a' })
+      expect(overtaken(state, fresh)).toBe(false)
+      expect(confirmable(state, fresh, NOW, [pack])).toBe(true)
+      expect(reduce(state, click).cards.a?.sending).toBe(3)
+    }
+  })
+
+  it('never holds back what ends access when the request changed', () => {
+    for (const [action, change] of [
+      ['block', {}],
+      ['revoke', { state: 'active' as const }]
+    ] as const) {
+      const state = run(
+        loaded(row('a', change)),
+        { type: 'open', id: 'a', action },
+        ...reading(2, row('a', { ...change, nonce: 'n2' }))
+      )
+      expect(confirmable(state, state.list!.requests[0]!, NOW)).toBe(true)
+      expect(reduce(state, send(action, 3, 'a', 'n2')).cards.a?.sending).toBe(3)
+    }
+  })
+
+  it('closes the review of a group that became unavailable while its approval is out', () => {
+    const group = { kind: 'group' as const, identity: { name: null, address: '123456789012@g.us', verified: true } }
+    const state = run(
+      loaded(row('a', group)),
+      { type: 'open', id: 'a', action: 'approve' },
+      { type: 'choose', id: 'a', choice: pack },
+      send('approve', 2),
+      ...reading(3, row('a', { ...group, unavailable: true }))
+    )
+    expect(state.cards.a).toMatchObject({ sending: 2, open: false })
+  })
+
+  it('says that a decision was not sent when its sign-in was refused', () => {
+    const state = run(
+      loaded(row('a')),
+      send('decline', 2),
+      { type: 'refused' },
+      { type: 'answered', id: 'a', seq: 2, result: { refused: 'owner_token_required' } }
+    )
+    expect(state.said.text).toContain('the decision was not sent')
+    expect(state.cards.a).toEqual({ action: 'decline', waiting: 'unknown' })
   })
 
   it('keeps a refusal and the choice until a fresh row, then asks for a new decision', () => {
