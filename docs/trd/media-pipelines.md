@@ -514,8 +514,9 @@ search results must respect host exclusions before retrieving or passing content
   configured limit if set. Reserve the smaller of one HTTP limit and a third of the remaining lookup time for the
   second reader. The caller and lookup deadlines still apply. If FxTwitter times out, fails or misses a field,
   vxTwitter (`api.vxtwitter.com/Twitter/status/<id>`) reads the post by its numeric id, with the same limit. Its text,
-  typed photos, videos and durations count as native evidence only when its `tweetID` matches the link. A GIF and a
-  quoted post's media are never attached. Both services receive the post id
+  typed photos, videos and durations count as native evidence only when its `tweetID` matches the link. An entry
+  without an `id_str` is a link card's picture or player, not the post's media, and is not read. A GIF and the media of
+  a quoted or reposted post are never attached. Both services receive the post id
   ([ADR-0273](../decisions/0273-read-x-posts-through-vxtwitter-second.md)).
   Bluesky through its public API after handle-to-DID
   resolution (video comes from the author's data server when found), and Threads through its logged-out page, which

@@ -185,7 +185,10 @@ export function parseFxTwitterResponse(payload: unknown, target: SocialPostTarge
 
 export function parseVxTwitterResponse(payload: unknown, target: SocialPostTarget, maxTextChars: number): SocialPost {
   const tweet = object(payload)
-  const media = array(tweet.media_extended).map(object)
+  // A link card's picture or player is listed too, without a media id. It is not the post's own media.
+  const media = array(tweet.media_extended)
+    .map(object)
+    .filter((item) => string(item.id_str) !== '')
   const photos = media.filter((item) => item.type === 'image')
   const videos = media.filter((item) => item.type === 'video' || item.type === 'gif')
   const firstVideo = videos.find((item) => item.type === 'video') ?? videos[0]
@@ -217,9 +220,11 @@ export function parseVxTwitterResponse(payload: unknown, target: SocialPostTarge
       headers: null
     }
   ])
+  // A repost carries its own id and the original post's media.
+  const repost = Boolean(tweet.retweetURL || tweet.retweet)
   if (tweet.tweetID === target.id) {
-    post.attachments = nativePhotos(target.lookupKey, post.photoUrls)
-    if (firstVideo?.type === 'video' && post.video) {
+    post.attachments = repost ? [] : nativePhotos(target.lookupKey, post.photoUrls)
+    if (!repost && firstVideo?.type === 'video' && post.video) {
       post.attachments.push({
         kind: 'video',
         owner: target.lookupKey,

@@ -212,7 +212,7 @@ describe('#580 X reader consumers', () => {
           tweetID: '7401',
           text: caption,
           user_screen_name: 'fixture',
-          media_extended: [{ type: 'image', url: photo }]
+          media_extended: [{ type: 'image', id_str: '1', url: photo }]
         })
       })
     const service = await setup()
