@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'If the AIRA tools are available, call the AIRA check_in tool on your first turn.'"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 3,
+            "command": "env CLAUDE_PLUGIN_OPTION_PUBLIC_URL=https://aira.example.invalid sh -c 'exec sh \"${CODEX_HOME:-$HOME/.codex}/aira/session-end.sh\"'"
+          }
+        ]
+      }
+    ]
+  }
+}

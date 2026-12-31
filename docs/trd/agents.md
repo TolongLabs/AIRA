@@ -126,6 +126,51 @@ The end hook needs `sh`, `sed`, `tr` and `curl`, which macOS and most Linux syst
 supported: do not install the plugin there. A session that ends without its hook moves under “Not Active” after
 30 quiet minutes.
 
+### Codex Hooks
+
+`plugins/aira/codex/hooks.json` holds the same two hooks for Codex, and its end hook runs the same script
+([ADR-0270](../decisions/0270-ship-codex-and-opencode-hooks-as-files-to-copy.md)). The end hook may take three seconds,
+the most Codex allows, because a login shell starts first. On macOS or Linux, after
+[Finish](#connection), replace the sample address with that installation's `agents.publicUrl`:
+
+```sh
+raw=https://raw.githubusercontent.com/TolongLabs/AIRA/main/plugins/aira
+mkdir -p ~/.codex/aira
+curl -fsS -o ~/.codex/aira/session-end.sh "$raw/scripts/session-end.sh" &&
+  curl -fsS -o ~/.codex/aira/sample.json "$raw/codex/hooks.json" &&
+  sed 's|https://aira.example.invalid|https://your.aira.address|' ~/.codex/aira/sample.json > ~/.codex/aira/hooks.json &&
+  mv -n ~/.codex/aira/hooks.json ~/.codex/hooks.json
+```
+
+If `~/.codex/hooks.json` was there before, the last command leaves it alone. Add the two events to it by hand, and
+change a new address there by hand too. With
+another `CODEX_HOME`, use that folder in place of `~/.codex`.
+
+**A new hook does not run until you trust it.** Open Codex, send `/hooks` and trust both. Do this again after a change
+to a hook, such as a new address. Codex reports a session that you quit, but **not a closed terminal window** or a
+terminated process. Those sessions move under “Not Active” after 30 quiet minutes. Windows is not supported.
+
+### OpenCode Plugin
+
+`plugins/aira/opencode/aira.js` is one plugin file. On macOS or Linux, replace the sample address, then start OpenCode
+again:
+
+```sh
+mkdir -p ~/.config/opencode/plugins
+sample=$(curl -fsS https://raw.githubusercontent.com/TolongLabs/AIRA/main/plugins/aira/opencode/aira.js) &&
+  printf '%s\n' "$sample" | sed 's|https://aira.example.invalid|https://your.aira.address|' \
+    > ~/.config/opencode/plugins/aira.js
+```
+
+- `session.created` notes the id of each new session. The session of a subagent is left out.
+- `shell.env` gives the agent's shell that id as `OPENCODE_SESSION_ID`, and notes it too, so a resumed session counts
+  once it has run a command.
+- `dispose`, when OpenCode exits, sends all noted ids to [the leave route](#leaving) at once and gives up after one
+  second. It sends nothing unless the address is a bare HTTPS origin, follows no redirect, prints nothing and never
+  fails.
+
+A killed OpenCode reports nothing. The [rate limit](#connection) lets 10 leaves a minute from one address take effect.
+
 ## Authority
 
 The authenticated door supplies the actor. Only a current allowed person can use their own connection. Each
