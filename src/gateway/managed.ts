@@ -32,6 +32,9 @@ interface Answer {
   body: unknown
 }
 
+/** Far more than the deliveries that can wait for their claim. */
+const ISSUED = 5000
+
 const ok = (body: Record<string, unknown>): Answer => ({ status: 200, body })
 const refused = (status: number, code: string): Answer => ({ status, body: { error: { code } } })
 const silent = () => ok({ schemaVersion: 3, disposition: 'no_reply', deliveries: [] })
@@ -46,6 +49,11 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
     return binding?.ready ? managedRouteId(binding) : null
   }
   const ledger = createStandaloneDeliveryLedger(storage, { currentRoute: routeId, now: options.now })
+  /**
+   * The epoch under which each delivery was made, oldest first. The runtime claims right after its turn, so this is
+   * not stored: after a restart of the core no earlier delivery is claimed.
+   */
+  const issued = new Map<string, number>()
 
   /** The open grant of this chat at this epoch, on the current route. */
   const granted = (chatId: string, epoch: number) => {
@@ -85,7 +93,10 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
       reply.turnId && granted(admitted.chatId, admitted.epoch)
         ? { routeId: route, chatId: admitted.chatId, mid: data.mid, turnId: reply.turnId }
         : null
-    return ok({ schemaVersion: 3, ...typedAnswer(ledger, binding, reply.replayed) })
+    const answer = typedAnswer(ledger, binding, reply.replayed)
+    for (const { id } of answer.deliveries) issued.set(id, admitted.epoch)
+    while (issued.size > ISSUED) issued.delete(issued.keys().next().value!)
+    return ok({ schemaVersion: 3, ...answer })
   }
 
   /** The delivery of this message on the current route, while its grant is the one the runtime names. */
@@ -132,7 +143,7 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
     if (action === 'claim') {
       const data = parsed.data as z.output<(typeof bodySchemas)['claim']>
       const found = delivery(data)
-      const claimed = found && ledger.claim(found.key)
+      const claimed = found && issued.get(data.deliveryId) === data.epoch ? ledger.claim(found.key) : undefined
       if (!found || claimed?.kind !== 'text') return refused(409, 'delivery_unavailable')
       const { epoch, address } = found.grant
       return ok({ schemaVersion: 3, delivery: { epoch, chat: address, text: claimed.text } })

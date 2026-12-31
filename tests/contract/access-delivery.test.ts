@@ -35,4 +35,29 @@ describe('managed access delivery', () => {
     },
     60_000
   )
+
+  it('refuses a claim at another epoch than the one the delivery was made under', async () => {
+    const f = await accessFlow(queueModel([{ text: 'reply one' }]))
+    await f.link()
+    await f.emit([f.message('first')])
+    await f.approve()
+    let claim: { answer?: unknown } | undefined
+    f.faults.before = async (action) => {
+      if (action !== 'claim') return
+      const entry = f.asked.at(-1)!
+      claim = entry
+      const body = entry.body as { epoch: number }
+      // A new form of the open grant raises its epoch, and the claim names the new one.
+      await f.emit([f.message('second form', { alt: '12345678@lid' })])
+      await until(() =>
+        expect(f.rows<{ epoch: number }>('SELECT epoch FROM access_scope')[0]!.epoch).toBeGreaterThan(body.epoch)
+      )
+      body.epoch = f.rows<{ epoch: number }>('SELECT epoch FROM access_scope')[0]!.epoch
+    }
+    await f.emit([f.message('question')])
+    await until(() => expect(claim).toBeDefined())
+    await sleep(1000)
+    expect(claim!.answer).toBeUndefined()
+    expect(f.rows('SELECT state FROM standalone_delivery')).toEqual([{ state: 'pending' }])
+  }, 60_000)
 })
