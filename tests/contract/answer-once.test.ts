@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ModelError } from '../../src/models/types.js'
 import { ensureSubject, getChat } from '../../src/settings/chats.js'
 import { interruptRunningTurns } from '../../src/storage/recovery.js'
 import { closeTurnAsFailed, openTurn, receiveInbound } from '../../src/storage/turns.js'
@@ -11,6 +12,17 @@ import { runResult, startTestCore, type TestCore } from '../support/core.js'
 // A turn that claimed an earlier unanswered message answers for it (docs/trd/reliability.md#repeat-requests).
 
 const CHAT = 'test-chat-g1'
+const FINDINGS = JSON.stringify({
+  title: 'Test findings',
+  question: 'What is known?',
+  summary: 'A short summary.',
+  keyFindings: [1, 2, 3].map((n) => ({ text: `Finding ${n}`, sources: [1] })),
+  sections: [1, 2].map((n) => ({ heading: `Section ${n}`, body: 'Source text.', sources: [1] })),
+  limitations: [],
+  sources: [
+    { n: 1, title: 'Source', url: 'https://example.com/', domain: 'example.com', accessedAt: '2026-11-17T00:00:00Z' }
+  ]
+})
 const message = (mid: string): GatewayMessage => ({
   chat: { waId: CHAT, kind: 'group' },
   sender: 'test-member-alice',
@@ -164,6 +176,35 @@ describe('a message another turn claimed', () => {
     expect(asked[0]).toContain('invented text mid-2')
     expect(await send('mid-2')).toBe('NO_REPLY')
     expect(asked).toHaveLength(1)
+  })
+
+  it('a reply written by code after a failed model call does not answer it: the repeat runs', async () => {
+    const model = queueModel([new ModelError('transient', 'invented outage'), new ModelError('transient', 'again')])
+    const { app, gateway } = await startApp(model, {
+      reportRenderer: async () => ({ pdf: Buffer.from('%PDF-test'), pages: 1 }),
+      config: (config) => {
+        config.llm.maxRetries = 0
+      }
+    })
+    const chat = app.storage.read((db) => db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT))
+    const member = ensureSubject(app.storage, 'test-member-alice')
+    const at = new Date().toISOString()
+    app.storage.tx((db) =>
+      db
+        .prepare(
+          `INSERT INTO research_job (job_id, chat_id, requester_id, topic, wants_pdf, state, payload, run_after,
+             findings, offer, offer_expires_at, delivered_at, created_at, updated_at, ended_at)
+           VALUES ('res_t', ?, ?, 'A topic', 0, 'done', '{}', ?, ?, 'open', ?, ?, ?, ?, ?)`
+        )
+        .run(chat, member, at, FINDINGS, new Date(Date.now() + 600_000).toISOString(), at, at, at, at)
+    )
+    crashed(app, chat as string, 'mid-1')
+    const handover = (await gateway.send(msg('mid-2', 'yes'))).content
+    expect(model.requests.length).toBeGreaterThan(0)
+    expect(handover).toContain('MEDIA:')
+    expect(
+      app.storage.read((db) => db.prepare("SELECT state FROM inbound_message WHERE mid='mid-1'").pluck().get())
+    ).toBe('received')
   })
 
   it('a reply written by code does not answer it: the repeat runs', async () => {

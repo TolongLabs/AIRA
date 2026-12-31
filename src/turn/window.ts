@@ -44,7 +44,8 @@ export function storeUserMessage(
  */
 /**
  * Claims the chat's unanswered user messages for a turn, up to and including the latest stored message of
- * `upToMid`, one id or the ids of a batch. A message after it waits for its own turn, so a command is never answered inside another turn.
+ * `upToMid`, one id or the ids of a batch. A message after it waits for its own turn, so a command is never answered
+ * inside another turn.
  */
 export function claimPending(
   db: Db,

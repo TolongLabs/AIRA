@@ -2048,6 +2048,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
       const gone = revoked()
+      // Code writes the reply when the last model call failed, so only a successful one answers earlier messages.
+      const lastCall = currentOutcome.calls.filter((call) => call.role === 'main' || call.role === 'fallback').at(-1)
       const closed = sealedClosed
         ? true
         : storage.tx((db) => {
@@ -2073,9 +2075,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
                     state: currentOutcome.state,
                     reply: content,
                     replyMid: newest.mid,
-                    answersEarlier:
-                      !newest.scheduled &&
-                      currentOutcome.calls.some((call) => call.role === 'main' || call.role === 'fallback'),
+                    answersEarlier: !newest.scheduled && lastCall !== undefined && !lastCall.failureKind,
                     also: writeTurnClose
                   },
                   now

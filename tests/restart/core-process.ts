@@ -11,6 +11,7 @@ import { parseConfig } from '../../src/config/loader.js'
 import { createGatewayServer } from '../../src/gateway/server.js'
 import { createLogger } from '../../src/records/logger.js'
 import { createRedactor } from '../../src/records/redact.js'
+import { createResearchOffers } from '../../src/research/offer.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { resolveSetting, setSetting } from '../../src/settings/settings.js'
 import { putFile, writeFileAtomic } from '../../src/storage/files.js'
@@ -33,6 +34,7 @@ function crash(point: string): void {
 
 const config = parseConfig(readFileSync('config.yml', 'utf8'))
 config.turn.batchMs = 15
+config.gateway.jobs = [{ id: 'restart-job', chat: 'test-chat-a' }]
 const logger = createLogger({ level: 'error', module: 'core-process', sink: () => {} })
 const { storage, paths } = await startStorage({
   config: { storage: { ...config.storage, path: dataDir, minFreeMb: 2, criticalFreeMb: 1 } },
@@ -55,6 +57,13 @@ const turns = createTurnService({
   config,
   logger,
   redactor,
+  research: createResearchOffers({
+    storage,
+    filesDir: paths.files,
+    hostDataDir: '/host',
+    renderer: async () => ({ pdf: Buffer.from('%PDF-test'), pages: 1 }),
+    offerMinutes: 30
+  }),
   packs: () => loadPacks({ repositoryDir: 'characters', dataDir: join(dataDir, 'characters') }),
   runner: {
     async run({ messages, context }) {

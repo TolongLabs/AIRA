@@ -3,6 +3,13 @@ import { type Db, isoNow, type Storage, StorageError } from './database.js'
 // Inbound messages and turn states (docs/trd/storage.md#everything-in-flight-is-a-row).
 // A repeated message id never runs a second turn while the first is running or has answered.
 
+/**
+ * A window row that holds a member's words. Code's own rows (jobs, research findings, notices, reminders) keep their
+ * own turn's rules: a member's turn that claimed one never settles it. The same marks as memory's `quotable`.
+ */
+export const MEMBER_ROW = `session_message.sender_id <> 'routine'
+  AND session_message.content NOT LIKE '[AIRA-SCHEDULED v1 %'`
+
 type Clock = () => Date
 const wallClock: Clock = () => new Date()
 
@@ -70,7 +77,8 @@ export function receiveInbound(
     const running = db
       .prepare(
         `SELECT turn_id FROM turn WHERE state = 'running' AND turn_id IN (
-           SELECT ? UNION SELECT turn_id FROM session_message WHERE chat_id = ? AND mid = ? AND role = 'user')`
+           SELECT ? UNION SELECT turn_id FROM session_message
+             WHERE chat_id = ? AND mid = ? AND role = 'user' AND ${MEMBER_ROW})`
       )
       .pluck()
       .get(row.turn_id, input.chatId, input.mid) as string | undefined
@@ -188,7 +196,7 @@ function settleTurnMessages(
  * as dropped, so its repeat gets nothing. Otherwise released, so its repeat runs and can claim it.
  */
 function settleEarlierMessages(db: Db, turnId: string, answered: boolean, at: string): void {
-  const open = `role = 'user' AND turn_id = ? AND EXISTS (SELECT 1 FROM inbound_message i
+  const open = `role = 'user' AND ${MEMBER_ROW} AND turn_id = ? AND EXISTS (SELECT 1 FROM inbound_message i
     WHERE i.chat_id = session_message.chat_id AND i.mid = session_message.mid AND i.state = 'received')`
   if (answered) {
     db.prepare(
