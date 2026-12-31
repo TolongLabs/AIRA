@@ -156,6 +156,8 @@ question such as “what does /dev status-only 3 mean?” stays in ordinary chat
 Keep the usual group addressing, quote and approval checks. List 20 sessions per page, with stable numbers and
 group letters for 30 minutes. In DMs support help, page, share, unshare, status-only, data, forget and disconnect.
 Groups get the speaker's shared names and states or the same empty answer for everyone. Build group lists at delivery.
+There, page 1 saves the order for that speaker and group, and later pages use it for 30 minutes. A session keeps its
+number. A later page leaves out one that is no longer shared there, and one that joined waits for the next `/dev`.
 AIRA hears from a session only when the agent calls a tool, so the list never claims that one is open. In a DM, show
 each signed-in app that has no session, and move sessions without a call for 30 minutes under “Not Active”. They keep
 their numbers. When a list would pass 3,900 characters, leave out the signed-in apps first, then the “Not Active” part.

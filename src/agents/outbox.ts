@@ -16,6 +16,7 @@ import {
   NOTICES,
   type Outbox,
   type OutboxItem,
+  type SessionRow,
   type Spool,
   type Store,
   TEXT_TTL_MS
@@ -181,6 +182,30 @@ function sharedCardName(runtime: AgentRuntime, db: Db, row: Row, now: Date) {
   if (shared && allowedDm(runtime, db, shared.for_subject_id)) return shared.shown_name
 }
 
+/**
+ * The order of a group list, as page 1 took it. Each page's row keeps it in `reason`, so later pages use the same
+ * numbers for 30 minutes. A session that is not shared there now holds its place as null.
+ */
+function groupList(db: Db, row: Row, shared: SessionRow[], now: Date): (SessionRow | null)[] {
+  const saved =
+    row.reason ??
+    (row.page === 1
+      ? undefined
+      : db
+          .prepare<[string, string], string>(
+            `SELECT reason FROM agent_outbox WHERE chat_id=? AND for_subject_id=? AND moment='slash'
+            AND page IS NOT NULL AND reason IS NOT NULL ORDER BY rowid DESC LIMIT 1`
+          )
+          .pluck()
+          .get(row.chat_id, row.for_subject_id))
+  let list = saved ? (JSON.parse(saved) as { at: string; ids: string[] }) : undefined
+  if (!list || list.at <= new Date(+now - 30 * 60000).toISOString() || list.at > now.toISOString())
+    list = { at: now.toISOString(), ids: shared.map((session) => session.id) }
+  db.prepare('UPDATE agent_outbox SET reason=? WHERE delivery_id=?').run(JSON.stringify(list), row.delivery_id)
+  const current = new Map(shared.map((session) => [session.id, session]))
+  return list.ids.map((id) => current.get(id) ?? null)
+}
+
 function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: Date) {
   const { store, spool } = options
   const { moment, chat_id: chatId, for_subject_id: subjectId, delivery_id: id } = row
@@ -195,7 +220,9 @@ function render(runtime: AgentRuntime, options: Options, db: Db, row: Row, now: 
       )
       .get(chatId, subjectId, new Date(now.getTime() - 10000).toISOString(), now.toISOString())
     const sessions =
-      member && allowedDm(runtime, db, subjectId) ? store.sessions(db, { subjectId, sharedIn: chatId }) : []
+      member && allowedDm(runtime, db, subjectId)
+        ? groupList(db, row, store.sessions(db, { subjectId, sharedIn: chatId }), now)
+        : []
     delivery.text = renderList({ sessions, groupId: chatId, now, page: row.page })
     return { delivery, variant: null }
   }
