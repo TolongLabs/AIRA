@@ -35,8 +35,8 @@ export type TurnState = AnthropicTurnState | OpenAiTurnState
 export interface AnthropicTurnState {
   provider: 'anthropic'
   blocks: unknown[]
-  /** The tool list of the request that made the blocks. Claude binds its thinking to it. */
-  tools?: string
+  /** A hash of all that the request held before the blocks. Claude binds its thinking to it. */
+  prefix?: string
 }
 export interface OpenAiTurnState {
   provider: 'openai-compatible'

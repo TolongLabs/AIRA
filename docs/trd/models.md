@@ -154,10 +154,11 @@ API refuses tool results without `reasoning_content`.
 
 - The client returns that state with the response. The API runner keeps it for the turn, keyed by the tool calls it
   came with, and the client sends it back with that assistant step.
-- Claude binds its thinking to the tool list of the request that made it, and refuses the thinking after that list
-  changed, for example when [search results](tools.md#turn-sources) withdraw tools. The client keeps the list with the
-  state. When the next request offers another list, it sends the step back without its thinking, which Claude accepts.
-  The withdrawn tools stay withdrawn.
+- Claude binds its thinking to all that came before it: the system prompt, the tools and every earlier message. It
+  refuses the thinking after any of that changed, for example when [search results](tools.md#turn-sources) withdraw
+  tools, or when text replaces an image that no model could read. The client keeps a hash of that prefix with the state,
+  and sends a step back without its thinking when the hash differs. Claude accepts that
+  ([ADR-0267](../decisions/0267-leave-out-claude-thinking-after-its-prefix-changed.md)). Withdrawn tools stay withdrawn.
 - It never outlives the turn and is never stored. The window holds text only, so a later turn starts without it.
 - The fallback can take over mid-loop, so the state carries its provider. A client sends back only state of its
   own provider and drops the rest.
