@@ -224,8 +224,10 @@ export function createRequestStore(context: AccessContext) {
     )
     // The one event that names both forms of two records is judged at once: a later one might not name both.
     const joins = Boolean(phoneKey && lidKey && byPhone && lidOnly && !contradiction)
+    // Likewise the first event that shows a single record its other form. It teaches it once.
+    const learns = Boolean(phoneKey && lidKey && !contradiction && (byPhone ? !byPhone.lid_key : lidOnly))
     const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
-    if (!block && !teaches && !joins && recent && isOpen(scope!.state)) return 'dropped'
+    if (!block && !teaches && !joins && !learns && recent && isOpen(scope!.state)) return 'dropped'
 
     if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
       if (byPhone) {
@@ -272,7 +274,8 @@ export function createRequestStore(context: AccessContext) {
       if (scope && isOpen(scope.state) && scope.state !== 'requested') {
         chats.push(...context.revokeScope(db, scope, 'core'))
         scope.state = 'revoked'
-        mark(db, scope.id, midHash, input.sentAt)
+        // The mark of a join does the same, and takes no room.
+        if (!joins) mark(db, scope.id, midHash, input.sentAt)
       }
       // One entry for each block, whichever form of the address this event named.
       const listed = db

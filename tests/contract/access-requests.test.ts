@@ -504,6 +504,57 @@ describe('identity', () => {
     expect(marks()).toEqual(expect.arrayContaining(before))
   })
 
+  for (const [first, last] of [
+    [PHONE, LID],
+    [LID, PHONE]
+  ] as const) {
+    it(`learns the other form within ten seconds of a report, so that no second request appears, ${first === LID ? 'ID' : 'phone'} first`, () => {
+      for (const action of ['decline', 'block'] as const) {
+        const h = harness()
+        h.report({ address: first })
+        const seen = h.decision()
+        const { expiresAt } = h.scope()
+        h.advance(1000)
+        expect(h.report({ twin: LID })).toBe('stored')
+        h.advance(1000)
+        h.report({ address: last })
+        expect(h.access.list().requests).toHaveLength(1)
+        expect(h.scope()).toMatchObject({ expiresAt, identity: { address: PHONE, verified: true } })
+        expect(h.rows("SELECT * FROM access_change WHERE action = 'requested'")).toHaveLength(1)
+        if (first === LID) expect(() => h.access.block(h.scope().requestId, seen)).toThrow(code('stale_decision'))
+        h.access[action](h.scope().requestId, h.decision())
+        for (const address of [PHONE, LID]) expect(h.report({ address })).toBe('ignored')
+      }
+    })
+  }
+
+  it('still drops a report within ten seconds that teaches nothing', () => {
+    const h = harness()
+    h.report({ twin: LID })
+    h.advance(9999)
+    expect(h.report({ twin: LID })).toBe('dropped')
+    expect(h.report()).toBe('dropped')
+    h.advance(1)
+    expect(h.report({ twin: LID })).toBe('stored')
+  })
+
+  it('takes no room of the marks when a block joins an approved phone', async () => {
+    const h = harness({ limits: { marks: 2 } })
+    h.report()
+    await h.approve()
+    h.advance(3_600_000)
+    h.report({ address: LID })
+    const { requestId, decision } = lidRow(h)
+    h.access.block(requestId, decision)
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'join' })).toBe('ignored')
+    expect(h.scope().state).toBe('blocked')
+    h.access.unblock(h.scope().requestId, h.decision())
+    h.advance(14 * DAY - 3_600_000)
+    expect(h.report({ twin: LID, mid: 'join' })).toBe('ignored')
+    expect(h.report()).toBe('stored')
+  })
+
   it('takes no room of the marks for the join, so a new message is stored once the oldest mark ends', () => {
     const h = harness({ limits: { marks: 2 } })
     h.report()
