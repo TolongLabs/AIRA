@@ -560,7 +560,7 @@ The owner site: its front end, write protection, hosting and footer editing. 14 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 31 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 32 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
@@ -591,10 +591,11 @@ Images, deploys, repository process, records of failures and retention checks. 3
 | ADR-0242 | 2026-12-30 | [Batch Graph Refreshes and Prove the QA Exception][ADR-0242]           | Accepted                 |
 | ADR-0249 | 2026-12-30 | [Run Agents on an Attached Hermes Profile][ADR-0249]                   | Accepted                 |
 | ADR-0252 | 2026-12-30 | [Rehearse on a Copy, Then Switch the Host][ADR-0252]                   | Accepted                 |
-| ADR-0251 | 2026-12-30 | [Install the Published Tag][ADR-0251]                                  | Accepted                 |
+| ADR-0251 | 2026-12-30 | [Install the Published Tag][ADR-0251]                                  | Amended by [ADR-0284]    |
 | ADR-0259 | 2026-12-30 | [Guide the First Setup With One Command][ADR-0259]                     | Accepted                 |
 | ADR-0263 | 2026-12-30 | [Hold Messages While the Core Restarts][ADR-0263]                      | Accepted                 |
 | ADR-0265 | 2026-12-30 | [Offer Update Notices That Only the CLI Shows][ADR-0265]               | Accepted                 |
+| ADR-0284 | 2027-01-01 | [Check the Install Documents With a CommonMark Parser][ADR-0284]       | Accepted                 |
 
 [ADR-0163]: 0163-build-one-container-image-per-tagged-release.md
 [ADR-0164]: 0164-deploy-every-merge-to-main-through-a-self-hosted-runner.md
@@ -627,6 +628,7 @@ Images, deploys, repository process, records of failures and retention checks. 3
 [ADR-0259]: 0259-guide-the-first-setup-with-one-command.md
 [ADR-0263]: 0263-hold-messages-while-the-core-restarts.md
 [ADR-0265]: 0265-offer-update-notices-that-only-the-cli-shows.md
+[ADR-0284]: 0284-check-the-install-documents-with-a-commonmark-parser.md
 
 ## Search Depth
 

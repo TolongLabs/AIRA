@@ -389,13 +389,20 @@ passed, 1 a failure and 2 a blocked or interrupted run.
   its stage.
 - **Isolation:** `--work` inside an AIRA checkout is refused. The installed runtime must match the runtime built from
   the tag. Both release images are pulled by digest, and each image's `AIRA_BUILD_SHA` must equal its tag's commit.
-- **Documents:** the check follows the published path with steps fixed in the runner. It does not read the README or
-  `docs/INSTALL.md`, so only review finds a wrong command in them.
+- **Documents:** the check follows the published path with steps fixed in the runner and does not read the README or
+  `docs/INSTALL.md`. The document test below does.
 - **Output:** the report and the log hold fixed codes and allowlisted values only: no subprocess output, exception text,
   URL or path. Raw command output is never stored. `--report` must name a new file, which is created with mode 600.
 
 The `public-install` workflow runs the check on a clean Ubuntu 24.04 runner when the check changes, and by hand after
 every move of `stable`. It has read permissions only.
+
+**The document test** is `tests/contract/install-documents.test.ts`, part of `check`. It reads both documents with a
+CommonMark parser and takes every code block and code span. The parser of the release named in the quick start, fetched
+from GitHub, judges each `aira` command in them. The first block of each install section must be exactly the clone of
+that tag, `cd AIRA` and `./aira setup`. Only the guide may name a command that the release lacks, and only when a
+`**Not in vX.Y.Z:**` line for that release lists it. Code in raw HTML fails. So a change that names a new release
+passes only after its tag exists.
 
 ## Standalone CLI
 
