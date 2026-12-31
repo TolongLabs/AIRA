@@ -77,8 +77,9 @@ async function listen(page: Page) {
   await page.evaluate(`
     window.said = []
     const region = document.querySelector('main [role="status"].sr-only')
-    new MutationObserver(() => region.textContent && window.said.push(region.textContent))
-      .observe(region, { childList: true, characterData: true, subtree: true })
+    new MutationObserver((records) => {
+      for (const { addedNodes } of records) for (const node of addedNodes) window.said.push(node.textContent)
+    }).observe(region, { childList: true, subtree: true })
   `)
 }
 const said = (page: Page) => page.evaluate('window.said') as Promise<string[]>
@@ -86,6 +87,28 @@ const said = (page: Page) => page.evaluate('window.said') as Promise<string[]>
 async function choose(page: Page, scope: Locator) {
   await press(page, scope.getByRole('button', { name: /^Character, / }))
   await press(page, scope.getByRole('option', { name: /sample · uploaded/ }))
+}
+
+/** A click, and a second one in the very frame in which `ready` holds for the button that is then under the pointer. */
+async function twice(page: Page, target: Locator, ready: string, part = 0.5) {
+  const box = (await target.boundingBox())!
+  const [x, y] = [box.x + box.width / 2, box.y + box.height * part]
+  await page.evaluate(`
+    window.second = false
+    const under = () => document.elementFromPoint(${x}, ${y})?.closest('button')
+    const start = under()
+    const watch = () => {
+      const now = under()
+      if (now && window.first && !now.disabled && ${ready}) {
+        window.second = true
+        now.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+      } else requestAnimationFrame(watch)
+    }
+    start.addEventListener('click', () => (window.first = true), { once: true })
+    requestAnimationFrame(watch)
+  `)
+  await page.mouse.click(x, y)
+  await expect.poll(() => page.evaluate('window.second')).toBe(true)
 }
 
 async function capture(page: Page, name: string) {
@@ -509,30 +532,63 @@ it('declines one request with a double click, also when the next one moves under
   await row(page, SECOND).waitFor()
   const first = button(row(page, PHONE), 'Decline')
   await first.scrollIntoViewIfNeeded()
-  const box = (await first.boundingBox())!
-  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
-  // The second click of a double click, in the very frame in which another request is under the pointer.
-  await page.evaluate(`
-    window.second = undefined
-    const under = () => document.elementFromPoint(${x}, ${y})?.closest('button')
-    const start = under()
-    const watch = () => {
-      const now = under()
-      if (now && now !== start && now.textContent === 'Decline') {
-        window.second = now.closest('article').textContent.includes('${SECOND}')
-        now.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }))
-      } else requestAnimationFrame(watch)
-    }
-    requestAnimationFrame(watch)
-  `)
-  await page.mouse.click(x, y)
-  await expect.poll(() => page.evaluate('window.second')).toBe(true)
+  await twice(page, first, `now !== start && now.closest('article').textContent.includes('${SECOND}')`)
   await page.waitForTimeout(700)
   const states = () => Object.fromEntries(core.access.list().requests.map((r) => [r.identity.address, r.state]))
   expect(states()).toEqual({ [jid(PHONE)]: 'declined', [jid(SECOND)]: 'requested' })
   // A click of its own still counts.
   await button(row(page, SECOND), 'Decline').click()
   await expect.poll(() => states()[jid(SECOND)]).toBe('declined')
+}, 120_000)
+
+it('approves no later membership with the second click after a refused approval', async () => {
+  const core = await site()
+  const GROUP = '123456789012345@g.us'
+  core.join({ address: GROUP, name: NAME })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  const article = page.getByRole('article', { name: 'Group …012345', exact: true })
+  await press(page, button(article, 'Approve Mentions'))
+  const review = article.getByRole('group', { name: 'Approve Mentions in This Group' })
+  await choose(page, review)
+  const confirm = button(review, 'Approve Mentions')
+  await expect.poll(() => confirm.isEnabled()).toBe(true)
+  await confirm.scrollIntoViewIfNeeded()
+  await page.waitForTimeout(600)
+  // The page does not know yet that the group was joined again, so the first click is refused.
+  core.join({ address: GROUP, name: NAME })
+  // The refusal above moves the new button down by most of its height, so the pointer stands near the lower edge.
+  await twice(page, confirm, `now !== start && now.textContent === 'Approve Mentions'`, 0.9)
+  await page.waitForTimeout(700)
+  const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
+  expect(decisions()).toHaveLength(1)
+  expect(core.access.list().requests[0]!.state).toBe('requested')
+  // The owner has read the refusal, and a click of its own decides.
+  await confirm.click()
+  await expect.poll(() => core.access.list().requests[0]!.state).toBe('active')
+}, 120_000)
+
+it('says that a decision was refused with its sign-in, and sends it to nobody afterwards', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await listen(page)
+  await page.route('**/owner-api/core/access/**', (route) =>
+    route.fulfill({ status: 401, json: { error: 'owner_token_required' } })
+  )
+  await press(page, button(row(page, PHONE), 'Decline'))
+  await page.getByPlaceholder('owner token').waitFor()
+  await expect.poll(() => said(page).then((texts) => texts.at(-1))).toContain('the decision was not sent')
+  const region = page.locator('main [role="status"].sr-only')
+  await page.waitForTimeout(300)
+  expect(await region.textContent()).toContain('the decision was not sent')
+  await page.unroute('**/owner-api/core/access/**')
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  expect(requests.filter((path) => path.startsWith('/owner-api/core/access/'))).toHaveLength(1)
+  expect(core.access.list().requests[0]!.state).toBe('requested')
 }, 120_000)
 
 it('fits a narrow phone with a group review and the group block confirmation', async () => {

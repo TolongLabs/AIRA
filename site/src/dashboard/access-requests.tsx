@@ -1,4 +1,13 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import { Button, Empty, Picker, Section } from '@/components/ui'
 import type { AccessAction, AccessRow } from '@/lib/access-answers'
 import { personaChoices, personaLabel } from '@/lib/chat-view-model'
@@ -22,8 +31,9 @@ import {
   sections,
   stateText
 } from './access-requests-state'
-import { isDenied } from './card-state'
+import { isAddressRefused, isDenied } from './card-state'
 import { InstallationContext } from './context'
+import { createClickGuard } from './click-guard'
 import { useCoreRead, useRecheck } from './core-read'
 import { credentialFeed } from './credential'
 import { Loading } from './loading'
@@ -34,8 +44,6 @@ import { WorkspaceTools } from './workspace-tools'
    names stay in this page's memory and on screen: no URL, title, storage, toast or log holds one. */
 
 const REFRESH_MS = 30_000
-// The usual double-click interval.
-const SETTLE_MS = 500
 const TOP = 'access-requests'
 const titleId = (id: string) => `access-${id}-title`
 const buttonId = (id: string, action: AccessAction) => `access-${id}-${action}`
@@ -53,6 +61,7 @@ function useRequests() {
   const current = useRef(initial)
   const [state, setState] = useState<RequestsState>(initial)
   const sequence = useRef(0)
+  const [guard] = useState(() => createClickGuard())
   /** The element the next render focuses. */
   const focusNext = useRef<string>(undefined)
   /** The row that held focus, in case the next render takes its control away. */
@@ -73,12 +82,18 @@ function useRequests() {
     const row = focusedRow.current
     focusNext.current = undefined
     focusedRow.current = undefined
-    if (wanted) return document.getElementById(wanted)?.focus()
+    if (wanted) {
+      const page = document.getElementById(TOP)
+      const top = page?.getBoundingClientRect().top
+      document.getElementById(wanted)?.focus()
+      if (page?.getBoundingClientRect().top !== top) guard.shifted()
+      return
+    }
     const active = document.activeElement
     if (!row || (active && active !== document.body && !active.matches(':disabled'))) return
     const target = document.getElementById(titleId(row)) ?? document.getElementById(TOP)
     target?.focus({ preventScroll: true })
-  }, [state])
+  }, [guard, state])
 
   const read = useCallback(async () => {
     const seq = ++sequence.current
@@ -116,19 +131,24 @@ function useRequests() {
     }
   }, [dispatch, read])
 
-  // A second click of a double click, or one that a refresh overtook, would land on the request that moved under it.
-  const order = state.list
-    ? JSON.stringify(sections(state.list.requests).map((s) => s.rows.map((r) => r.requestId)))
-    : ''
-  const placed = useRef('')
-  const moved = useRef(Number.NEGATIVE_INFINITY)
-  useLayoutEffect(() => {
-    // The first list moves nothing that was on the screen.
-    if (placed.current) moved.current = performance.now()
-    placed.current = order
-  }, [order])
-  /** Whether this click may act. The keyboard, which has no click count, follows the focus and not a place. */
-  const aimed = (click: { detail: number }) => click.detail === 0 || performance.now() - moved.current >= SETTLE_MS
+  // After every render, and when only a part of the page changed its size.
+  const measure = useCallback(() => {
+    const page = document.getElementById(TOP)
+    if (!page) return
+    const { left, top } = page.getBoundingClientRect()
+    guard.measure(
+      [...page.querySelectorAll('[data-row-button]')].map((button) => {
+        const place = button.getBoundingClientRect()
+        return { button, x: place.left - left, y: place.top - top }
+      })
+    )
+  }, [guard])
+  useLayoutEffect(measure)
+  useEffect(() => {
+    const observer = new ResizeObserver(measure)
+    observer.observe(document.getElementById(TOP)!)
+    return () => observer.disconnect()
+  }, [measure])
 
   /** One owner decision, on the row as this render shows it. It is never sent again by this page. */
   async function decide(row: AccessRow, action: AccessAction) {
@@ -144,12 +164,14 @@ function useRequests() {
     try {
       await core.decideAccess(id, action, body)
     } catch (error) {
-      if (isDenied(error)) dispatch({ type: 'refused' })
+      // A 401 withdraws the page through the credential feed, unless another sign-in has replaced that credential.
+      if (isAddressRefused(error)) dispatch({ type: 'refused' })
       // Only a 4xx says that nothing was decided.
       result = error instanceof CoreError && error.status < 500 ? { refused: error.code } : 'unknown'
     }
     dispatch({ type: 'answered', id, seq, result })
-    void read()
+    // Without a credential the next read is the one after the sign-in.
+    if (!current.current.denied) void read()
   }
 
   function open(id: string, action: 'approve' | 'block' | 'revoke') {
@@ -166,7 +188,7 @@ function useRequests() {
     dispatch({ type: 'close', id })
   }
 
-  return { state, dispatch, read, decide, open, review, close, aimed }
+  return { state, dispatch, read, decide, open, review, close, guard }
 }
 
 type Requests = ReturnType<typeof useRequests>
@@ -178,6 +200,21 @@ function time(iso: string) {
 const labelOf = (row: AccessRow, action: AccessAction) =>
   action === 'approve' && row.kind === 'group' ? 'Approve Mentions' : labels[action]
 
+/** A button of a row: a pointer has to find it where it has been for a moment. */
+function RowButton({
+  requests,
+  onPress,
+  ...props
+}: Omit<ComponentProps<typeof Button>, 'onClick'> & { requests: Requests; onPress: () => void }) {
+  return (
+    <Button
+      {...props}
+      data-row-button=""
+      onClick={(click) => requests.guard.allows(click.currentTarget, click.detail) && onPress()}
+    />
+  )
+}
+
 /** The characters and preview of one review, with its one approval button. */
 function CharacterChoice({ requests, row, card }: { requests: Requests; row: AccessRow; card: Card }) {
   const [tick, reload] = useRecheck()
@@ -185,6 +222,7 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
   const characters = read.data?.characters
   const chosen = card.choice
   const previewId = useId()
+  const staleId = useId()
   const busy = card.sending !== undefined
   const stale = overtaken(requests.state, row)
   return (
@@ -243,32 +281,46 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
         <p className="m-0 text-down">This character’s files could not be read in full, so it cannot be used.</p>
       )}
       {stale && (
-        <p className="m-0 text-down">
+        <p id={staleId} className="m-0 text-down">
           This request changed since you opened this review, or the review took too long. Check the row, then review it
           again.
         </p>
       )}
       <div className="flex flex-wrap gap-2">
-        {/* Two buttons, so that a key held on the one never presses the other. */}
+        {/* Another button for each version, so that a key held on the one never presses the next. */}
         {stale ? (
-          <Button key="review" size="sm" variant="primary" onClick={() => requests.review(row.requestId)}>
+          <RowButton
+            key="review"
+            requests={requests}
+            size="sm"
+            variant="primary"
+            aria-describedby={`${titleId(row.requestId)} ${staleId}`}
+            onPress={() => requests.review(row.requestId)}
+          >
             Review Again
-          </Button>
+          </RowButton>
         ) : (
-          <Button
-            key="approve"
+          <RowButton
+            key={`${card.nonce} ${card.policyRevision}`}
+            requests={requests}
             size="sm"
             variant="primary"
             aria-describedby={titleId(row.requestId)}
             disabled={!confirmable(requests.state, row, Date.now(), characters)}
-            onClick={(click) => requests.aimed(click) && void requests.decide(row, 'approve')}
+            onPress={() => void requests.decide(row, 'approve')}
           >
             {labelOf(row, 'approve')}
-          </Button>
+          </RowButton>
         )}
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => requests.close(row.requestId, 'approve')}>
+        <RowButton
+          requests={requests}
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onPress={() => requests.close(row.requestId, 'approve')}
+        >
           Cancel
-        </Button>
+        </RowButton>
       </div>
     </>
   )
@@ -312,24 +364,26 @@ function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; ca
           : 'New replies stop. One reply that was already on its way can still arrive.'}
       </p>
       <div className="flex flex-wrap gap-2">
-        <Button
+        <RowButton
+          requests={requests}
           size="sm"
           variant="danger"
           aria-describedby={titleId(id)}
           disabled={!confirmable(requests.state, row, Date.now())}
-          onClick={(click) => requests.aimed(click) && void requests.decide(row, card.action)}
+          onPress={() => void requests.decide(row, card.action)}
         >
           {labels[card.action]}
-        </Button>
-        <Button
+        </RowButton>
+        <RowButton
+          requests={requests}
           id={panelFocusId(id)}
           size="sm"
           variant="outline"
           disabled={card.sending !== undefined}
-          onClick={() => requests.close(id, card.action)}
+          onPress={() => requests.close(id, card.action)}
         >
           Cancel
-        </Button>
+        </RowButton>
       </div>
     </div>
   )
@@ -415,21 +469,22 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
             <>
               <div className="flex flex-wrap gap-2">
                 {actions.map((action) => (
-                  <Button
+                  <RowButton
                     key={action}
+                    requests={requests}
                     id={buttonId(id, action)}
                     size="sm"
                     variant={action === 'approve' ? 'primary' : action === 'revoke' ? 'danger' : 'outline'}
                     aria-describedby={titleId(id)}
                     disabled={!can.has(action)}
-                    onClick={(click) => {
-                      if (!requests.aimed(click)) return
-                      if (action === 'decline' || action === 'unblock') void requests.decide(row, action)
-                      else requests.open(id, action)
-                    }}
+                    onPress={() =>
+                      action === 'decline' || action === 'unblock'
+                        ? void requests.decide(row, action)
+                        : requests.open(id, action)
+                    }
                   >
                     {labelOf(row, action)}
-                  </Button>
+                  </RowButton>
                 ))}
               </div>
               {actions.includes('decline') && (
@@ -462,9 +517,11 @@ function Managed() {
           Chat Directory
         </a>
       </WorkspaceTools>
-      <p role="status" className="sr-only">
-        {/* A new node for each result, so that two equal ones are both announced. */}
-        <span key={state.said.n}>{state.said.text}</span>
+      {/* One node for each result, so that equal ones and ones that arrive together are all announced. */}
+      <p role="status" aria-atomic="false" className="sr-only">
+        {state.said.map(({ n, text }) => (
+          <span key={n}>{text}</span>
+        ))}
       </p>
       {(state.failed || state.denied) && (
         <div role="alert" className="flex flex-wrap items-center gap-3">
