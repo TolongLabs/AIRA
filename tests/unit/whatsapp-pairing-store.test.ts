@@ -105,10 +105,27 @@ describe('pairing store', () => {
     await world.posts('confirm')[0]!.answer(view('ready'))
     const state = world.pairingStore.get()
     expect(state.view).toMatchObject({ state: 'prepared', generation: 0 })
-    expect(world.reducer.isLocked(state)).toBe(false)
+    // Held until the next read has said what happened.
+    expect(world.reducer.isLocked(state)).toBe(true)
     await world.reads().at(-1)!.answer(view('prepared', 0))
     expect(world.pairingStore.get().view).toMatchObject({ state: 'prepared', generation: 0 })
     expect(world.reducer.noticeLines(world.pairingStore.get())).toEqual([world.reducer.changedElsewhere])
+  })
+
+  it.each(['confirm', 'unlink'] as const)('holds every action until an overtaken %s is reported', async (kind) => {
+    const world = await load()
+    const before = view(kind === 'confirm' ? 'linked_unapproved' : 'ready')
+    await world.reads()[0]!.answer(before)
+    act(world, kind)
+    const later = view('failed', 4)
+    await world.read().answer(later)
+    const answer = kind === 'confirm' ? view('ready') : view('unlinked', 4, { reason: 'owner_cancelled' })
+    await world.posts(kind)[0]!.answer(answer)
+    // The report is still to be read: a new action would replace it.
+    act(world, 'pair')
+    expect(world.posts('pair')).toHaveLength(0)
+    await world.reads().at(-1)!.answer(later)
+    expect(world.notices()).toEqual([world.reducer.changedElsewhere])
   })
 
   it('keeps what a later read showed when the delayed action answers', async () => {

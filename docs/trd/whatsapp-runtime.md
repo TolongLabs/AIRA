@@ -277,6 +277,9 @@ time relies on a runtime that runs its own timers: a process whose timers stand 
 its last answered request can overlap with its successor until its next check. A removal has no exclusive form: a pause
 that long between a freshness check and the removal behind it can still delete one file of a successor.
 
+One limit of the dashboard pane is accepted too. While the private state is damaged, the pane does not look by itself.
+The repair is made on the host and ends with a restart, and the next focus or reload then reads the new state.
+
 An attempt and a code end at their stored time or after the same span on the monotonic clock, whichever comes first. A
 changed wall clock never extends them.
 

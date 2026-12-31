@@ -93,10 +93,10 @@ export const isDamage = (error: unknown): boolean => failureKind(error) === 'dam
 const keyOf = (view: WhatsAppView) => `${view.state}:${view.attemptId}`
 const signature = (view: WhatsAppView) => `${keyOf(view)}:${view.generation}`
 
-/** An action is out, or its result is not known and still waits for a read. An overtaken one did answer. */
+/** An action is out, or its result still waits for a read. A new action would replace what is left to report. */
 export const isLocked = (state: PairingState): boolean => {
   const { action, outcome } = state
-  return Boolean(action || (outcome && !outcome.read && (outcome.kind !== 'overtaken' || !outcome.answer)))
+  return Boolean(action || (outcome && !outcome.read))
 }
 
 export function wantsCode(state: PairingState): boolean {
