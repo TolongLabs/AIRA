@@ -782,3 +782,28 @@ describe('a lookup that has to be repeated', () => {
     expect(h.of('message').map((each) => each['mid'])).toEqual(['one', 'two'])
   })
 })
+
+describe('contradicting evidence about a waiting request', () => {
+  it('passes the ten second limit of the same pair', async () => {
+    const store = records()
+    const h = harness()
+    h.list()
+    const emit = (id: string) =>
+      (h.gate.inbound as (...args: unknown[]) => void)(
+        'notify',
+        {
+          key: { remoteJid: LID, remoteJidAlt: PHONE, fromMe: false, id },
+          messageTimestamp: NOW,
+          message: { conversation: 'hi' }
+        },
+        ACCOUNT,
+        store
+      )
+    emit('one')
+    await settle()
+    Object.assign(store.entries, { [number(PHONE)]: number(OTHER_LID) })
+    emit('two')
+    await settle()
+    expect(h.of('report').map((each) => each['conflict'])).toEqual([undefined, true])
+  })
+})
