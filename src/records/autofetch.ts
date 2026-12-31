@@ -6,6 +6,7 @@ import type { Db, Storage } from '../storage/database.js'
 const ATTEMPT_IDS = new Set([
   'x.fxtwitter',
   'x.syndication',
+  'x.vxtwitter',
   'bluesky.api',
   'threads.page',
   'instagram.page',

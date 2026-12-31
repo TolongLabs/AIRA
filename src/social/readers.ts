@@ -10,7 +10,7 @@ import {
   object,
   parseBlueskyThread,
   parseFxTwitterResponse,
-  parseXSyndication,
+  parseVxTwitterResponse,
   parseYouTubeOEmbed,
   parseYtDlpMetadata
 } from './parsers.js'
@@ -161,7 +161,7 @@ const adapters: Record<SocialPlatform, PlatformAdapter> = {
   x: {
     read: ['text', 'preview', 'photos', 'video'],
     group: ['photos', 'video'],
-    readers: (_, env) => [fxTwitterReader(env), xSyndicationReader(env)]
+    readers: (_, env) => [fxTwitterReader(env), vxTwitterReader(env)]
   },
   bluesky: {
     read: ['text', 'preview', 'photos', 'video'],
@@ -380,7 +380,7 @@ function fxTwitterReader(env: ReaderEnv): SocialReader {
     id: 'x.fxtwitter',
     kind: 'mirror_api',
     provides: ALL_FIELDS,
-    // Cold reads took up to 3.89 s (#580). Keep a slot for syndication on shorter lookups.
+    // Cold reads took up to 3.89 s (#580). Keep a slot for vxTwitter on shorter lookups.
     timeoutMs: Math.max(env.httpTimeoutMs, Math.min(5000, 2 * env.httpTimeoutMs)),
     reserveMs: env.httpTimeoutMs,
     isConfigured: () => true,
@@ -395,17 +395,16 @@ function fxTwitterReader(env: ReaderEnv): SocialReader {
   }
 }
 
-function xSyndicationReader(env: ReaderEnv): SocialReader {
+/** The second X reader (ADR-0273). It answers an unknown post with an HTML page, not a status. */
+function vxTwitterReader(env: ReaderEnv): SocialReader {
   return {
-    id: 'x.syndication',
-    kind: 'api_public',
+    id: 'x.vxtwitter',
+    kind: 'mirror_api',
     provides: ALL_FIELDS,
-    timeoutMs: env.httpTimeoutMs,
+    timeoutMs: Math.max(env.httpTimeoutMs, Math.min(5000, 2 * env.httpTimeoutMs)),
     isConfigured: () => true,
     async read(target, ctx): Promise<ReaderResult> {
-      const url = new URL('https://cdn.syndication.twimg.com/tweet-result')
-      url.searchParams.set('id', target.id)
-      url.searchParams.set('token', 'a')
+      const url = `https://api.vxtwitter.com/Twitter/status/${target.id}`
       const response = await ctx.fetcher(url, { signal: ctx.signal })
       if (!response.ok) {
         await response.body?.cancel()
@@ -417,12 +416,8 @@ function xSyndicationReader(env: ReaderEnv): SocialReader {
       } catch {
         return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'invalid_json' }
       }
-      const root = object(payload)
-      if (root.__typename !== 'Tweet') return { ok: false, reason: 'missing_post' }
-      if (typeof root.id_str !== 'string' || root.id_str !== target.id) {
-        return { ok: false, reason: 'identity_mismatch' }
-      }
-      return { ok: true, post: parseXSyndication(payload, target, ctx.maxTextChars) }
+      if (object(payload).tweetID !== target.id) return { ok: false, reason: 'identity_mismatch' }
+      return { ok: true, post: parseVxTwitterResponse(payload, target, ctx.maxTextChars) }
     }
   }
 }

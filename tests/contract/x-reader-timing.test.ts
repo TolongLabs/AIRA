@@ -6,7 +6,7 @@ const seed = 'x-580-v1'
 const id = '580'
 const target = parseSocialPostUrl(`https://x.com/fixture_580/status/${id}`)!
 const primary = `https://api.fxtwitter.com/status/${id}`
-const fallback = `https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=a`
+const fallback = `https://api.vxtwitter.com/Twitter/status/${id}`
 const author = { screen_name: 'fixture_580' }
 const cold = { ms: 3900, body: { tweet: { id, author, text: seed } } }
 const found = { status: 'found', post: { platform: 'x', id, text: seed } }
@@ -78,9 +78,9 @@ describe('X reader timing (#580)', () => {
   it.each([
     { total: 12_000, limit: 5000 },
     { total: 4500, limit: 3000 }
-  ])('aborts a stall at $limit ms and leaves syndication time within $total ms', async ({ total, limit }) => {
+  ])('aborts a stall at $limit ms and leaves vxTwitter time within $total ms', async ({ total, limit }) => {
     const { viewer, urls, aborted } = fixture(
-      ['stall', { ms: 1400, body: { __typename: 'Tweet', id_str: id, user: author, text: seed } }],
+      ['stall', { ms: 1400, body: { tweetID: id, user_screen_name: 'fixture_580', text: seed } }],
       total
     )
     const observe = vi.fn()
@@ -97,12 +97,12 @@ describe('X reader timing (#580)', () => {
       linkType: 'post',
       attempts: [
         { readerId: 'x.fxtwitter', ok: false, reason: 'timeout', ms: limit },
-        { readerId: 'x.syndication', ok: true, ms: 1400 }
+        { readerId: 'x.vxtwitter', ok: true, ms: 1400 }
       ]
     })
   })
 
-  it('reports both a timeout and a syndication refusal, then retries fresh', async () => {
+  it('reports both a timeout and a vxTwitter refusal, then retries fresh', async () => {
     const { viewer, urls } = fixture(['stall', refused, cold])
     const observe = vi.fn()
     const lookup = viewer.lookup(target, undefined, observe)
@@ -112,7 +112,7 @@ describe('X reader timing (#580)', () => {
       linkType: 'post',
       attempts: [
         { readerId: 'x.fxtwitter', ok: false, reason: 'timeout', ms: 5000 },
-        { readerId: 'x.syndication', ok: false, reason: 'http_403', ms: 100 }
+        { readerId: 'x.vxtwitter', ok: false, reason: 'http_403', ms: 100 }
       ]
     })
     const retry = viewer.lookup(target, undefined, observe)
@@ -120,6 +120,22 @@ describe('X reader timing (#580)', () => {
     expect(await retry).toMatchObject(found)
     expect(observe).toHaveBeenLastCalledWith({ linkType: 'post', attempts: [success] })
     expect(urls).toEqual([primary, fallback, primary])
+  })
+
+  it('ends by the lookup deadline when both readers stall', async () => {
+    const { viewer, aborted } = fixture(['stall', 'stall'])
+    const observe = vi.fn()
+    const lookup = viewer.lookup(target, undefined, observe)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(await lookup).toMatchObject(timeout)
+    expect(aborted).toEqual([5000, 10_000])
+    expect(observe).toHaveBeenCalledWith({
+      linkType: 'post',
+      attempts: [
+        { readerId: 'x.fxtwitter', ok: false, reason: 'timeout', ms: 5000 },
+        { readerId: 'x.vxtwitter', ok: false, reason: 'timeout', ms: 5000 }
+      ]
+    })
   })
 
   it('reports explicit refusals without waiting for either timeout', async () => {
@@ -132,7 +148,7 @@ describe('X reader timing (#580)', () => {
       linkType: 'post',
       attempts: [
         { readerId: 'x.fxtwitter', ok: false, reason: 'http_403', ms: 100 },
-        { readerId: 'x.syndication', ok: false, reason: 'http_403', ms: 100 }
+        { readerId: 'x.vxtwitter', ok: false, reason: 'http_403', ms: 100 }
       ]
     })
     expect(urls).toEqual([primary, fallback])

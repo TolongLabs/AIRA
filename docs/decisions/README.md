@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 184 records, in ID order.
+social readers. 185 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -252,7 +252,7 @@ social readers. 184 records, in ID order.
 | ADR-0233 | 2026-12-30 | [Bind Natural Replies to Agent Drafts][ADR-0233]                                        | Accepted                                                      |
 | ADR-0234 | 2026-12-30 | [Separate Agent Questions From Commands][ADR-0234]                                      | Accepted                                                      |
 | ADR-0235 | 2026-12-30 | [Keep Timed Video Evidence][ADR-0235]                                                   | Accepted                                                      |
-| ADR-0236 | 2026-12-30 | [Bound Social Reads by Evidence][ADR-0236]                                              | Accepted                                                      |
+| ADR-0236 | 2026-12-30 | [Bound Social Reads by Evidence][ADR-0236]                                              | Accepted, partly superseded by [ADR-0273]                     |
 | ADR-0237 | 2026-12-30 | [Answer Image Questions With Pixels][ADR-0237]                                          | Accepted                                                      |
 | ADR-0238 | 2026-12-30 | [Verify Web Photos at the Recipient][ADR-0238]                                          | Accepted                                                      |
 | ADR-0250 | 2026-12-30 | [Let People Request Agent Access From Their DM][ADR-0250]                               | Accepted                                                      |
@@ -268,6 +268,7 @@ social readers. 184 records, in ID order.
 | ADR-0269 | 2027-01-01 | [Let the Claiming Turn Answer an Earlier Message][ADR-0269]                             | Accepted                                                      |
 | ADR-0270 | 2027-01-01 | [Ship Codex and OpenCode Hooks as Files to Copy][ADR-0270]                              | Accepted                                                      |
 | ADR-0272 | 2027-01-01 | [Tell an Unreadable Post Page From a Missing Post][ADR-0272]                            | Accepted                                                      |
+| ADR-0273 | 2027-01-01 | [Read X Posts Through vxTwitter Second][ADR-0273]                                       | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -453,6 +454,7 @@ social readers. 184 records, in ID order.
 [ADR-0269]: 0269-let-the-claiming-turn-answer-an-earlier-message.md
 [ADR-0270]: 0270-ship-codex-and-opencode-hooks-as-files-to-copy.md
 [ADR-0272]: 0272-tell-an-unreadable-post-page-from-a-missing-post.md
+[ADR-0273]: 0273-read-x-posts-through-vxtwitter-second.md
 
 ## Data
 

@@ -37,7 +37,7 @@ describe('social network boundaries', () => {
     // One request per X reader, and none to the redirect's address.
     expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual([
       'api.fxtwitter.com',
-      'cdn.syndication.twimg.com'
+      'api.vxtwitter.com'
     ])
     for (const [, init] of fetcher.mock.calls) expect(init).toMatchObject({ redirect: 'manual' })
   })

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   parseBlueskyThread,
   parseFxTwitterResponse,
-  parseXSyndication,
+  parseVxTwitterResponse,
   parseYouTubeOEmbed,
   parseYtDlpMetadata
 } from '../../src/social/parsers.js'
@@ -42,7 +42,58 @@ const blueskyTarget: SocialPostTarget = {
   profile: 'example.test'
 }
 
+const vxFixture = (kind: string) =>
+  JSON.parse(readFileSync(new URL(`../fixtures/social/vxtwitter-${kind}.json`, import.meta.url), 'utf8'))
+const vxTarget = parseSocialPostUrl('https://x.com/example_user/status/1000000000000000001')!
+const vxPhoto = (n: number) => `https://pbs.twimg.com/media/fixture-${n}.jpg`
+
 describe('social post parsers', () => {
+  it('reads text, author and date from vxTwitter', () => {
+    expect(parseVxTwitterResponse(vxFixture('text'), vxTarget, 300)).toMatchObject({
+      authorHandle: 'example_user',
+      authorName: 'Example Institution',
+      createdAt: '2026-12-29',
+      text: 'A fixture post with no media.',
+      photoCount: 0,
+      videoCount: 0,
+      video: null,
+      attachments: []
+    })
+  })
+
+  it('keeps every vxTwitter photo in order', () => {
+    const post = parseVxTwitterResponse(vxFixture('photos'), vxTarget, 300)
+    expect(post.photoUrls).toEqual([vxPhoto(1), vxPhoto(2)])
+    expect(post.imageUrl).toBe(vxPhoto(1))
+    expect(post.attachments).toMatchObject([
+      { kind: 'image', url: vxPhoto(1) },
+      { kind: 'image', url: vxPhoto(2) }
+    ])
+  })
+
+  it('reads a vxTwitter video with its duration and keeps a GIF unattached', () => {
+    const payload = vxFixture('video')
+    const post = parseVxTwitterResponse(payload, vxTarget, 300)
+    expect(post).toMatchObject({ videoCount: 1, durationSec: 91.724, imageUrl: vxPhoto(1) })
+    expect(post.video?.url).toBe(payload.media_extended[0].url)
+    expect(post.attachments).toMatchObject([{ kind: 'video', durationSec: 91.724 }])
+    payload.media_extended[0] = { ...payload.media_extended[0], type: 'gif', duration_millis: 0 }
+    const gif = parseVxTwitterResponse(payload, vxTarget, 300)
+    expect(gif).toMatchObject({ videoCount: 1, durationSec: null, attachments: [] })
+    expect(gif.video?.url).toBe(payload.media_extended[0].url)
+  })
+
+  it('reads vxTwitter quoted text without its media', () => {
+    const post = parseVxTwitterResponse(vxFixture('quote'), vxTarget, 300)
+    expect(post).toMatchObject({
+      quotedText: 'The quoted fixture post has a photo.',
+      quotedAuthorHandle: 'example_quoted',
+      photoUrls: [],
+      imageUrl: null,
+      attachments: []
+    })
+  })
+
   it('normalizes the recorded FxTwitter response without profile metadata', () => {
     expect(parseFxTwitterResponse(fxTwitterFixture, xTarget, 300)).toMatchObject({
       platform: 'x',
@@ -566,102 +617,3 @@ it.each(['p=0', 'p=abc', 'p=', 'p=1&p=2', 'p=2&p=2'])(
     expect(parseYtDlpMetadata(envelope, target!, 300).attachments ?? []).toEqual([])
   }
 )
-
-describe('parseXSyndication', () => {
-  it('decodes the escaped text the endpoint returns', () => {
-    const target = { ...xTarget, id: '126', lookupKey: 'x:126' }
-    const post = parseXSyndication(
-      {
-        __typename: 'Tweet',
-        id_str: '126',
-        text: 'Cats &amp; dogs &lt;3',
-        display_text_range: [0, 21],
-        user: { screen_name: 'u' },
-        quoted_tweet: { text: 'A &gt; B' }
-      },
-      target,
-      1500
-    )
-    expect(post.text).toBe('Cats & dogs <3')
-    expect(post.quotedText).toBe('A > B')
-  })
-
-  it('maps display_text_range, quoted tweet, photos, video and animated_gif', () => {
-    const target = { ...xTarget, id: '125', lookupKey: 'x:125' }
-    const videoPost = parseXSyndication(
-      {
-        __typename: 'Tweet',
-        id_str: '125',
-        created_at: '2026-12-17T01:00:00.000Z',
-        text: '@user Hello world https://t.co/abc',
-        display_text_range: [6, 17],
-        user: { name: 'Example User', screen_name: 'example_user' },
-        conversation_count: 4,
-        quoted_tweet: { text: 'Original post', user: { screen_name: 'quotee' } },
-        mediaDetails: [
-          { type: 'photo', media_url_https: 'https://pbs.twimg.com/p1.jpg' },
-          {
-            type: 'video',
-            media_url_https: 'https://pbs.twimg.com/v1.jpg',
-            video_info: {
-              duration_millis: 12500,
-              variants: [
-                { content_type: 'application/x-mpegURL', url: 'https://video.example/v.m3u8' },
-                { content_type: 'video/mp4', bitrate: 832000, url: 'https://video.example/v.mp4' }
-              ]
-            }
-          }
-        ]
-      },
-      target,
-      100
-    )
-    expect(videoPost).toMatchObject({
-      authorHandle: 'example_user',
-      authorName: 'Example User',
-      createdAt: '2026-12-17',
-      text: 'Hello world',
-      quotedText: 'Original post',
-      quotedAuthorHandle: 'quotee',
-      replyCount: 4,
-      photoCount: 1,
-      videoCount: 1,
-      durationSec: 12.5,
-      imageUrl: 'https://pbs.twimg.com/p1.jpg',
-      photoUrls: ['https://pbs.twimg.com/p1.jpg'],
-      video: { url: 'https://video.example/v.mp4' }
-    })
-    expect(videoPost.attachments).toEqual([
-      { kind: 'image', owner: 'x:125', url: 'https://pbs.twimg.com/p1.jpg' },
-      {
-        kind: 'video',
-        owner: 'x:125',
-        video: expect.objectContaining({ url: 'https://video.example/v.mp4' }),
-        durationSec: 12.5
-      }
-    ])
-
-    const gifPost = parseXSyndication(
-      {
-        __typename: 'Tweet',
-        id_str: '125',
-        text: 'Gif',
-        user: { name: 'Example User', screen_name: 'example_user' },
-        mediaDetails: [
-          {
-            type: 'animated_gif',
-            media_url_https: 'https://pbs.twimg.com/gif.jpg',
-            video_info: {
-              variants: [{ content_type: 'video/mp4', bitrate: 0, url: 'https://video.example/gif.mp4' }]
-            }
-          }
-        ]
-      },
-      target,
-      100
-    )
-    expect(gifPost.video).toMatchObject({ url: 'https://video.example/gif.mp4' })
-    expect(gifPost.imageUrl).toBe('https://pbs.twimg.com/gif.jpg')
-    expect(gifPost.attachments).toEqual([])
-  })
-})
