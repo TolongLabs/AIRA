@@ -75,6 +75,9 @@ is written in these fields.
 Each redacted social lookup row belongs to one parent and ordinal. In `social_turn_lookup`, automatic
 intake uses the turn ID and `read_post` uses the exact `tool_call.id`. Group autofetch uses the job ID
 in `social_lookup`.
+`link_type` names the kind of the resolved link: `post`, `photo`, `video`, `short`, or `share` for a link that never
+resolved. An autofetch job whose failure notice started a turn keeps that turn's ID in `job_run.turn_id`, sent or
+not. Retention clears the ID when it deletes the turn.
 The row carries bounded reader attempts, a missing-field bitset, elapsed time, outcome, and a reason code.
 Metrics write failures leave the surrounding read and its parent result available.
 

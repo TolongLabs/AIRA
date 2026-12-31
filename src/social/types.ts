@@ -1,4 +1,4 @@
-import type { SocialPlatform, SocialPostTarget } from './urls.js'
+import type { SocialLinkType, SocialPlatform, SocialPostTarget } from './urls.js'
 
 export interface PlayableVideo {
   url: string
@@ -80,6 +80,8 @@ export type SocialLookupObserver = (observation: SocialLookupObservation) => voi
 
 export interface SocialLookupTrace {
   reason?: string
+  /** The kind of the resolved link. */
+  linkType?: SocialLinkType
   redirectHops?: number
   resolveMs?: number
   attempts: readonly { readerId: string; ok: boolean; reason?: string; ms: number }[]

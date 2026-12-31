@@ -306,6 +306,17 @@ function facebookPost(url: URL, unknown: boolean): SocialPostTarget | null {
   return null
 }
 
+export type SocialLinkType = 'post' | 'photo' | 'video' | 'short' | 'share'
+
+/** The kind of link a lookup read. `share` is a share or short link that never resolved. */
+export function linkTypeOf(target: SocialPostTarget): SocialLinkType {
+  if (target.needsRedirect || target.lookupKey.startsWith('threads:share:')) return 'share'
+  const path = new URL(target.canonicalUrl).pathname
+  if (target.youtubeShort || path.startsWith('/reel/')) return 'short'
+  if (target.lookupKey.startsWith('facebook:photo:') || path.includes('/photo/')) return 'photo'
+  return /\/(?:videos?|watch)(?:\/|$)/.test(path) ? 'video' : 'post'
+}
+
 /** A Facebook post or photo link, shared or resolved, is read from its page; a video link goes to yt-dlp. */
 export function isFacebookPost(target: SocialPostTarget): boolean {
   return (

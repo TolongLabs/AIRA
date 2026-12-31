@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { SocialLookupTrace, SocialPostLookup } from '../social/types.js'
-import { platformOwnsHost, type SocialPlatform, type SocialPostTarget } from '../social/urls.js'
+import { linkTypeOf, platformOwnsHost, type SocialPlatform, type SocialPostTarget } from '../social/urls.js'
 import type { Db, Storage } from '../storage/database.js'
 
 const ATTEMPT_IDS = new Set([
@@ -165,25 +165,40 @@ export function recordSocialLookup(
     JSON.stringify(attempts),
     missingFields,
     trace?.redirectHops === undefined ? null : elapsed(0, trace.redirectHops, 2),
-    trace?.resolveMs === undefined ? null : elapsed(0, trace.resolveMs, 60_000)
+    trace?.resolveMs === undefined ? null : elapsed(0, trace.resolveMs, 60_000),
+    // Without a trace, the pasted link is all that is known.
+    trace?.linkType ?? (target ? linkTypeOf(target) : null)
   ]
   if (runId === null) {
     db.prepare(
       `INSERT INTO social_turn_lookup
       (turn_id, tool_call_id, ordinal, started_at, elapsed_ms, platform, input_form, outcome,
-       reason, attempts, missing_fields, redirect_hops, resolve_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       reason, attempts, missing_fields, redirect_hops, resolve_ms, link_type)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(turnId, toolCallId, ...fields)
   } else {
     db.prepare(
       `INSERT INTO social_lookup
       (job_run_id, ordinal, started_at, elapsed_ms, platform, input_form, outcome, reason,
-       attempts, missing_fields, redirect_hops, resolve_ms, video_duration_band, eligible_files, downloaded_files)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       attempts, missing_fields, redirect_hops, resolve_ms, link_type, video_duration_band, eligible_files,
+       downloaded_files)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(runId, ...fields, videoDurationBand ?? null, eligible, downloaded)
   }
   // The raw reason, before the record's normalising: a cause is chosen from it (src/media/failure-cause.ts).
   return reason
+}
+
+/** The message id of the failure notice for a message. */
+export function noticeMid(mid: string): string {
+  return `notice-${mid}`
+}
+
+/** Saves on the job the turn its failure notice started, sent or not. */
+export function linkNoticeTurn(db: Db, runId: number, chatId: string, mid: string): void {
+  db.prepare(
+    'UPDATE job_run SET turn_id = (SELECT turn_id FROM inbound_message WHERE chat_id = ? AND mid = ?) WHERE id = ?'
+  ).run(chatId, noticeMid(mid), runId)
 }
 
 function digest(key: string): string {
