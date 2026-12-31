@@ -227,8 +227,11 @@ export function createRequestStore(context: AccessContext) {
     if (contradiction) {
       // The scope of the pair itself is among both.
       const apart = paired.filter((scope) => scope.id !== byPhone?.id)
-      for (const scope of [...apart, ...(byPhone ? [byPhone] : [])])
-        if (contradict(db, scope, chats)) revoked.add(scope.id)
+      // A repeat of this very report ends a grant that was opened since. It marks no request that is newer than it.
+      const named = [...apart, ...(byPhone ? [byPhone] : [])].filter(
+        (scope) => !judgedBefore || scope.state === 'active' || scope.state === 'activating'
+      )
+      for (const scope of named) if (contradict(db, scope, chats)) revoked.add(scope.id)
     }
     const midHash = keyedHash(key, 'mid', input.mid)
     // Apart from the mark of the message, which would refuse it under a grant.
@@ -258,16 +261,20 @@ export function createRequestStore(context: AccessContext) {
     const marked = (hash: string) =>
       scope !== undefined &&
       db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, hash) !== undefined
-    // A mark says that the message was judged, not which forms its report named. So it does not stop a join.
-    const repeat = judgedBefore || marked(joinHash) || (!joins && marked(midHash))
+    // A mark says that the message was judged, not which forms its report named. So it does not stop a first join or a
+    // first learn, unless a block is on either side.
+    const fresh = joins || (learns && !teaches)
+    const repeat = judgedBefore || marked(joinHash) || ((!fresh || Boolean(block)) && marked(midHash))
     // A repeat ends what it must end, here, above or below, and changes nothing else.
     if (repeat && !teaches && !(block && scope && isOpen(scope.state))) {
       if (block && !contradiction) blockForms(db, owner, [phone?.value, lid?.value], at, block)
       return 'ignored'
     }
+    // A repeat that goes on, for its block or its new form, joins nothing that the owner has listed apart.
+    const still = repeat && (!teaches || Boolean(block))
     if (!block && !teaches && !joins && !learns && !spoils && recent && isOpen(scope!.state)) return 'dropped'
 
-    if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
+    if (!still && phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
       if (byPhone) {
         merge(db, byPhone, lidOnly)
         if (!block) carry(db, byPhone, lidOnly, phone!, at)
@@ -286,7 +293,7 @@ export function createRequestStore(context: AccessContext) {
       db.prepare('UPDATE access_scope SET nonce = NULL, nonce_expires_at = NULL WHERE id = ?').run(scope.id)
     }
     // Also a LID whose hash was kept when the address itself was deleted.
-    if (scope && lid && !contradiction && (!scope.lid_key || (!scope.lid && scope.lid_key === lidKey))) {
+    if (!still && scope && lid && !contradiction && (!scope.lid_key || (!scope.lid && scope.lid_key === lidKey))) {
       db.prepare('UPDATE access_scope SET lid_key = ?, lid = ? WHERE id = ?').run(lidKey, lid.value, scope.id)
     }
 
@@ -370,8 +377,11 @@ export function createRequestStore(context: AccessContext) {
           scope.id
         )
       }
-      db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(iso, scope.id)
+      // A repeat is no new contact, also where it taught the grant a form.
+      if (!repeat) db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(iso, scope.id)
     } else {
+      // A message that was seen reopens nothing, also where it taught the pair.
+      if (marked(midHash)) return 'ignored'
       if (!mayRequest(db, link, at, scope, midHash)) return 'dropped'
       if (scope) {
         db.prepare(
@@ -471,8 +481,9 @@ export function createRequestStore(context: AccessContext) {
       if (!scope) return 'ignored'
       // A waiting request ends too; a group without a chat has nothing else to close.
       if (open) end(scope)
-      // What ended a grant is always marked, so that its repeat finds the mark.
-      if (open) mark(db, scope.id, midHash, input.sentAt)
+      // What ended a grant is always marked, so that its repeat finds the mark. The mark of an approval takes no room.
+      if (open && scope.state !== 'requested') markApart(db, scope.id, midHash)
+      else if (open) mark(db, scope.id, midHash, input.sentAt)
       else markWithin(db, scope.id, midHash, input.sentAt)
       return 'stored'
     }
@@ -588,7 +599,15 @@ export function createRequestStore(context: AccessContext) {
     const phone = address.type === 'phone' ? address : twin
     const lid = address.type === 'lid' ? address : twin
 
-    const event = keyedHash(key, 'report', current.link, direct.mid, phone?.value ?? '', lid?.value ?? '')
+    const event = keyedHash(
+      key,
+      'report',
+      current.link,
+      direct.mid,
+      phone?.value ?? '',
+      lid?.value ?? '',
+      String(direct.conflict ?? '')
+    )
     const outcome = apply((db) => store(db, current, direct, chats, judged.has(event), phone, lid))
     judged.add(event)
     if (judged.size > JUDGED) judged.delete(judged.values().next().value!)

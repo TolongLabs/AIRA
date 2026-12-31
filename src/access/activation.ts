@@ -1,6 +1,7 @@
 import { ensureChat, getChat, setChatStatus } from '../settings/chats.js'
 import { setSetting } from '../settings/settings.js'
 import type { Db } from '../storage/database.js'
+import { findBlock } from './blocks.js'
 import type { AccessContext, Current, LoadAnswer, PreparedGrant, ScopeRow } from './context.js'
 import { type Decision, decidable } from './decisions.js'
 import { intact } from './intact.js'
@@ -44,13 +45,19 @@ export function createActivation(context: AccessContext) {
     if (refusal) throw new AccessError(refusal.status, refusal.code)
   }
 
+  /** A request can keep waiting beside the block of one of its forms. It opens nothing. */
+  function blocked(db: Db, { key, binding }: Current, scope: ScopeRow): boolean {
+    const forms = [scope.address, scope.lid].map((value) => (value ? { value } : undefined))
+    return findBlock(db, { key, installationId: binding.installationId, kind: scope.kind }, forms) !== undefined
+  }
+
   function prepare(current: Current, id: string, approval: Approval): PreparedGrant {
     return context.storage.tx((db) => {
       const scope = decidable(context, db, current, id, approval, true)
       if (scope.state !== 'requested' || scope.expires_at <= now().toISOString())
         throw new AccessError(409, 'invalid_state')
       if (scope.ambiguity) throw new AccessError(409, 'ambiguous_identity')
-      if (!intact(db, current, scope)) throw new AccessError(409, 'stale_decision')
+      if (!intact(db, current, scope) || blocked(db, current, scope)) throw new AccessError(409, 'stale_decision')
       const grants = db
         .prepare("SELECT count(*) FROM access_scope WHERE state IN ('activating', 'active')")
         .pluck()
@@ -79,6 +86,7 @@ export function createActivation(context: AccessContext) {
       scope.link_key !== current.link ||
       scope.ambiguity ||
       !intact(db, current, scope) ||
+      blocked(db, current, scope) ||
       scope.address !== grant.address ||
       scope.lid !== grant.lid ||
       approval.policyRevision !== context.policyRevision(current.link)
