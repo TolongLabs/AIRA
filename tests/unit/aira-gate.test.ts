@@ -752,3 +752,33 @@ describe('the pair of an activation that did not finish', () => {
     expect(h.of('message')).toEqual([])
   })
 })
+
+describe('a lookup that has to be repeated', () => {
+  it('keeps its place before a later message of the same person', async () => {
+    const answers: (() => void)[] = []
+    const entries: Record<string, unknown> = pair(PHONE, LID)
+    const keys = {
+      get: (_type: string, ids: string[]) =>
+        new Promise((done) => answers.push(() => done(Object.fromEntries(ids.map((id) => [id, entries[id] ?? null])))))
+    }
+    const h = harness()
+    const emit = (id: string) =>
+      (h.gate.inbound as (...args: unknown[]) => void)(
+        'notify',
+        { key: { remoteJid: PHONE, fromMe: false, id }, messageTimestamp: NOW, message: { conversation: id } },
+        ACCOUNT,
+        { keys }
+      )
+    const answer = async () => {
+      for (const each of answers.splice(0)) each()
+      await settle()
+    }
+    h.list([{ ...grant, lid: null }])
+    emit('one')
+    // The grant learns its LID while the first lookup runs.
+    h.list([grant])
+    emit('two')
+    for (let i = 0; i < 4; i++) await answer()
+    expect(h.of('message').map((each) => each['mid'])).toEqual(['one', 'two'])
+  })
+})

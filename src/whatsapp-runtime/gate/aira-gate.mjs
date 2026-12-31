@@ -419,17 +419,25 @@ export function createGate({ send, monotonic, wall }) {
 
   /** The records are asked about the pair of the event or of the grant that it names, and else about its one form. */
   function ask(msg, event, own, session) {
-    const twin = heldTwin(event)
-    const whole = twin ? withTwin(event, twin) : event
-    withOther(session, whole, (other) => {
+    const pose = () => {
+      const twin = heldTwin(event)
+      return { twin, whole: twin ? withTwin(event, twin) : event }
+    }
+    let asked = pose()
+    const answer = (other) => {
       if (!fresh()) return
-      // The records were asked about another pair than the grant holds by now.
-      if (heldTwin(event) !== twin) return ask(msg, event, own, session)
-      if (other?.conflict) return judge(msg, { ...whole, conflict: true })
+      // The records were asked about another pair than the grant holds by now. They are asked again inside this
+      // event's own place, so that no later message gets ahead of it.
+      if (heldTwin(event) !== asked.twin) {
+        asked = pose()
+        return lookUp(session.keys, asked.whole).then(answer)
+      }
+      if (other?.conflict) return judge(msg, { ...asked.whole, conflict: true })
       if (own.includes(other?.twin)) return
       // A grant's pair that both records still name stays on the event: an activation may have ended without it.
-      judge(msg, other?.twin ? withTwin(event, other.twin) : other?.same ? whole : event)
-    })
+      judge(msg, other?.twin ? withTwin(event, other.twin) : other?.same ? asked.whole : event)
+    }
+    withOther(session, asked.whole, answer)
   }
 
   /** Against the list and the grants of now: a lookup may have come between. */
