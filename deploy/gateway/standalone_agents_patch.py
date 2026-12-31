@@ -16,7 +16,8 @@ VERSION = standalone_photo_patch.VERSION
 SOURCE_REVISION = standalone_photo_patch.SOURCE_REVISION
 ADAPTER = standalone_photo_patch.ADAPTER
 VERIFIED_HELPER_DIGESTS = (
-    "5b1a9ae69948993180e591abfb4115a8e2adfc59581343d492efdfb5b80ffc06",
+    "5b1a9ae69948993180e591abfb4115a8e2adfc59581343d492efdfb5b80ffc06",  # v1.9.0
+    "5e85c55c2e12f7045ccb9480568ebb35fdb7375ca72f9be6aa8a1467bbca6626",
 )
 
 FETCH = b'''                        for msg_data in await resp.json():
