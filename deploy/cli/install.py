@@ -555,7 +555,8 @@ def observe(home, manifest, quick=True, strict=False):
                                 elif state["hermes"] == "detected":
                                     state["hermes"] = "disconnected"
                                 reason = health.get("chatbotReason")
-                                if reason in ("hermes_disconnected", "model_setup_required", "model_config_invalid", "pending_activation"):
+                                if reason in ("hermes_disconnected", "model_setup_required", "model_config_invalid", "pending_activation",
+                                              "service_unavailable"):
                                     chatbot_reason = reason
                         else:
                             warnings.append("The authenticated owner health check failed.")

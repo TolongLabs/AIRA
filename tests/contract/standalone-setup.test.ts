@@ -10,6 +10,7 @@ import type { PackSet } from '../../src/character/loader.js'
 import { createStandaloneModelStore } from '../../src/config/standalone-models.js'
 import { createStandaloneSetup } from '../../src/config/standalone-setup.js'
 import { createStandaloneDeliveryLedger } from '../../src/gateway/standalone-delivery.js'
+import type { ModelClient } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
 import { pruneRecords } from '../../src/records/retention.js'
 import { updateTurnRecord } from '../../src/records/turn-record.js'
@@ -63,7 +64,8 @@ function applyModel(root: string) {
 async function boot(
   root: string,
   env: NodeJS.ProcessEnv = { AIRA_INSTALL_MODE: 'standalone' },
-  answer = 'fixture reply alpha'
+  answer = 'fixture reply alpha',
+  model: ModelClient = queueModel([{ text: answer }])
 ) {
   // Jumped once the link exists, so the runtime is heard without the ten seconds after a start.
   let jump = 0
@@ -71,7 +73,7 @@ async function boot(
     config: setupConfig(root),
     env,
     monotonic: () => performance.now() + jump,
-    clients: { main: queueModel([{ text: answer }]) },
+    clients: { main: model },
     logger: createLogger({ level: 'error', module: 'test', sink: () => undefined })
   })
   apps.push(app)
@@ -434,6 +436,32 @@ describe('standalone setup progress', () => {
     expect((await core.call('setup/confirm')).status).toBe(405)
   })
 
+  it('reports no Hermes disconnection while the core shuts down', async () => {
+    const root = tmpDir('aira-setup-')
+    applyModel(root)
+    const held = Promise.withResolvers<void>()
+    const asked = Promise.withResolvers<void>()
+    const slow = queueModel([{ text: 'late reply' }])
+    const core = await boot(root, undefined, undefined, {
+      async call(request) {
+        asked.resolve()
+        await held.promise
+        return slow.call(request)
+      }
+    })
+    await core.send('/v1/aira/attach-check', attach())
+    await core.send('/v1/aira/turn', turn('first'))
+    await enableChat(core)
+    const turned = core.send('/v1/aira/turn', turn('slow'))
+    await asked.promise
+    const closing = core.close()
+    const health = (await core.call('health')).body
+    held.resolve()
+    await turned
+    await closing
+    expect(health).toMatchObject({ status: 'starting', chatbotReason: 'service_unavailable' })
+  })
+
   it('answers capability_unavailable on a legacy installation', async () => {
     const owner = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ markets: {} }))
@@ -452,7 +480,7 @@ describe('standalone setup progress', () => {
 })
 
 /** The record owner alone over real storage, for states the running app cannot be steered into. */
-function bareSetup(root = tmpDir('aira-setup-bare-')) {
+function bareSetup(root = tmpDir('aira-setup-bare-'), loading: () => void = () => {}) {
   const storage = tmpStorage()
   const chat = ensureChat(storage, { waId: 'fixture-a@lid', type: 'dm' })
   setChatStatus(storage, { chatId: chat.chatId, status: 'active', actor: 'test' })
@@ -460,7 +488,10 @@ function bareSetup(root = tmpDir('aira-setup-bare-')) {
   const setup = createStandaloneSetup({
     dataRoot: root,
     storage,
-    packs: () => ({ packs: new Map([['example', {}]]) }) as unknown as PackSet,
+    packs: () => {
+      loading()
+      return { packs: new Map([['example', {}]]) } as unknown as PackSet
+    },
     modelRuns: () => true,
     routeConnected: () => true,
     runtimeReady: () => false,
@@ -555,5 +586,43 @@ describe('standalone setup evidence', () => {
     writeFileSync(record(root), '{ not json', { mode: 0o600 })
     expect(() => setup.read()).toThrow('setup_unavailable')
     expect(readFileSync(record(root), 'utf8')).toBe('{ not json')
+  })
+})
+
+describe('standalone setup record faults', () => {
+  it('decides at a later read when the milestones could not be read at the first start', () => {
+    let broken = true
+    const { root, setup } = bareSetup(undefined, () => {
+      if (broken) throw new Error('fixture')
+    })
+    setup.seed()
+    expect(() => setup.read()).toThrow('setup_unavailable')
+    broken = false
+    expect(setup.read()).toMatchObject({ state: 'open', completedBy: null })
+    expect(stored(root)).toMatchObject({ state: 'open', completedBy: null })
+  })
+
+  it('keeps an open record when its replacement cannot be written', () => {
+    const { root, storage, chatId, setup } = bareSetup()
+    setup.seed()
+    finishTurn(storage, chatId, 'sent', 'delivered', 'a reply')
+    const directory = join(root, 'standalone')
+    chmodSync(directory, 0o500)
+    expect(() => setup.confirm({})).toThrow('setup_unavailable')
+    chmodSync(directory, 0o700)
+    expect(stored(root)).toMatchObject({ state: 'open', completedBy: null })
+    expect(setup.confirm({})).toMatchObject({ state: 'complete', completedBy: 'owner' })
+  })
+
+  it('reports a completion with a pack loader that throws afterwards', () => {
+    let broken = false
+    const { storage, chatId, setup } = bareSetup(undefined, () => {
+      if (broken) throw new Error('fixture')
+    })
+    setup.seed()
+    finishTurn(storage, chatId, 'sent', 'delivered', 'a reply')
+    expect(setup.confirm({})).toMatchObject({ state: 'complete' })
+    broken = true
+    expect(() => setup.read()).toThrowError(expect.objectContaining({ code: 'setup_unavailable', completed: true }))
   })
 })
