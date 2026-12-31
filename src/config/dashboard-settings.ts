@@ -276,7 +276,8 @@ export function hostConfigFields(config: Config) {
             ? 'list'
             : typeof value === 'number'
               ? 'number'
-              : typeof value === 'boolean'
+              : // The one optional boolean of the schema has no value to take its kind from.
+                typeof value === 'boolean' || key === 'imageInput'
                 ? 'boolean'
                 : 'string'
         group[name] = { kind, display: String(display[name] ?? 'Not set') }

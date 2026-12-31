@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parse, stringify } from 'yaml'
 import { type App, createApp } from '../../src/app.js'
-import { credentialPurposes, deploymentSettings } from '../../src/config/dashboard-settings.js'
+import { credentialPurposes, deploymentSettings, hostConfigFields } from '../../src/config/dashboard-settings.js'
 import { loadConfig } from '../../src/config/loader.js'
 import { createConfigStatus, revisionForConfig } from '../../src/config/status.js'
 import { createLogger } from '../../src/records/logger.js'
@@ -202,6 +202,12 @@ describe('deployment activation readback', () => {
 })
 
 describe('owner deployment settings', () => {
+  it('offers an image setting that the file leaves out as a boolean field, not as text', () => {
+    const llm = hostConfigFields(testConfig()).llm!
+    for (const role of ['main', 'fallback'])
+      expect(llm[role + '.imageInput']).toEqual({ kind: 'boolean', display: 'Not set' })
+  })
+
   it('serves applied values only after authentication and reports unapplied file changes', async () => {
     const path = join(tmpDir('aira-settings-'), 'config.yml')
     writeConfigFile(path)

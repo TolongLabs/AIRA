@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { confirmsSave, isConfigAnswer, isStatusAnswer } from '../../site/src/lib/model-answers.js'
+import { core, useCoreTransport } from '../../site/src/lib/core.js'
+import { confirmsSave, drawnStatus, isConfigAnswer, isStatusAnswer } from '../../site/src/lib/model-answers.js'
 
 // One validator for every model configuration and status answer (docs/trd/dashboard-state.md#shared-model-editor).
 
@@ -148,5 +149,39 @@ describe('status answers', () => {
       expect(isStatusAnswer({ appliedAt, ...value }), JSON.stringify(value)).toBe(false)
       expect(isStatusAnswer({ revision: ONE, ...value }, true), JSON.stringify(value)).toBe(false)
     }
+  })
+})
+
+describe('a save answer', () => {
+  const sent = without(target, 'credentialConfigured') as Parameters<typeof core.saveStandaloneConfig>[0]['main']
+  const save = (answered: object) => {
+    useCoreTransport(async () => new Response(JSON.stringify(answered), { status: 200 }))
+    return core.saveStandaloneConfig({ expectedRevision: ONE, main: sent, fallback: null })
+  }
+  const saved = { ...answer, configuration: 'pending_activation', savedRevision: TWO }
+
+  it('counts only as a new revision that is neither applied nor being activated', async () => {
+    await expect(save(saved)).resolves.toMatchObject({ savedRevision: TWO })
+    for (const [name, wrong] of [
+      ['the unchanged revision', { ...saved, savedRevision: ONE, appliedRevision: null, applied: null }],
+      ['an already applied revision', { ...answer, savedRevision: TWO, appliedRevision: TWO }],
+      ['a revision being activated', { ...saved, activation: 'requested' }]
+    ] as const) {
+      expect(isConfigAnswer(wrong), name).toBe(true)
+      await expect(save(wrong), name).rejects.toMatchObject({ code: 'invalid_answer' })
+    }
+  })
+})
+
+describe('the status a card draws', () => {
+  const at = '2026-12-30T00:00:00.000Z'
+  const status = { appliedAt: at, roles: [] as never[] }
+
+  it('draws a host status only for the running settings it is about, already in the first frame', () => {
+    expect(drawnStatus(status, at, false)).toBe(status)
+    expect(drawnStatus(status, '2026-12-31T00:00:00.000Z', false)).toEqual({ roles: [] })
+    expect(drawnStatus(null, at, false)).toBeNull()
+    // A standalone status is bound to its revision elsewhere.
+    expect(drawnStatus(status, 'other', true)).toBe(status)
   })
 })

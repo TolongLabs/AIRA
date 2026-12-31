@@ -1867,3 +1867,53 @@ it('says that changes are active only for the revision that the host confirmed',
     await state(page, 'Saved').waitFor()
     expect(await active.count()).toBe(0)
   }))
+
+for (const action of ['save', 'apply'] as const)
+  it(`does not send a refused host ${action} again after sign-in`, () =>
+    onHost(action === 'apply' ? 'pending' : 'current', async (page) => {
+      let sends = 0
+      await page.route(`**/owner-api/settings/core_${action}`, (route) => {
+        sends++
+        return sends === 1
+          ? route.fulfill({ status: 401, json: { error: 'unauthorized' } })
+          : route.fulfill({ json: { ok: true } })
+      })
+      if (action === 'apply') await page.getByRole('button', { name: 'Apply saved changes' }).click()
+      else {
+        await page.getByRole('button', { name: 'Edit reply routes' }).click()
+        await field(page, 'main effort').fill('low')
+        await page.getByRole('button', { name: 'Save routes' }).click()
+      }
+      await page.getByPlaceholder('owner token').fill('fixture-owner')
+      await page.getByRole('button', { name: 'Sign in' }).click()
+      await page.getByText(/was not sent. Sign in and try again/).waitFor()
+      await page.waitForTimeout(500)
+      expect(sends).toBe(1)
+      await state(page, 'Unknown').waitFor()
+      // The typed route is still there to send again.
+      if (action === 'save') expect(await field(page, 'main effort').inputValue()).toBe('low')
+    }))
+
+it('does not send a refused host status refresh again after sign-in', () =>
+  onHost('current', async (page) => {
+    let sends = 0
+    await page.route('**/owner-api/core/model-status?refresh=1', (route) => {
+      sends++
+      return route.fulfill({ status: 401, json: { error: 'unauthorized' } })
+    })
+    await page.getByRole('button', { name: 'Refresh status', ...exact }).click()
+    await page.getByPlaceholder('owner token').fill('fixture-owner')
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.getByText('The status check was not sent. Sign in and try again.').waitFor()
+    await page.waitForTimeout(500)
+    expect(sends).toBe(1)
+  }))
+
+it('does not say that saved changes are waiting after a lost host Apply answer', () =>
+  onHost('pending', async (page) => {
+    await page.route('**/owner-api/settings/core_apply', (route) => route.abort())
+    await page.getByRole('button', { name: 'Apply saved changes' }).click()
+    await state(page, 'Unknown').waitFor()
+    expect(await page.getByText(/Saved changes are waiting/).count()).toBe(0)
+    await page.getByText('The last change is unconfirmed. Refresh to read the host again.').waitFor()
+  }))

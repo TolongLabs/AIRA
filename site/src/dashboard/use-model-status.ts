@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ModelStatus } from '../../../src/config/dashboard-types'
+import { OwnerRequestError } from '@/lib/api'
 import { CoreError } from '@/lib/core'
-import { isStatusAnswer } from '@/lib/model-answers'
+import { drawnStatus, isStatusAnswer } from '@/lib/model-answers'
 import { credentialFeed } from './credential'
 
 /** Model status for the cards (docs/trd/site.md#model-status). `read(false)` must never contact a provider.
@@ -59,7 +60,8 @@ export function useModelStatus({
         setStatus(next as ModelStatus)
         setFailed(false)
       } catch (error) {
-        if (refresh && mine === asked.current && error instanceof CoreError && error.status === 401) setUnsent(true)
+        const refused = error instanceof CoreError || error instanceof OwnerRequestError ? error.status === 401 : false
+        if (refresh && mine === asked.current && refused) setUnsent(true)
         // The last good answer stays.
         if (id === generation.current) setFailed(true)
       } finally {
@@ -113,5 +115,5 @@ export function useModelStatus({
     setUnsent(false)
     void load(true)
   }
-  return { status, failed, loading, unsent, refresh }
+  return { status: drawnStatus(status, applied, reload) as ModelStatus | null, failed, loading, unsent, refresh }
 }

@@ -232,7 +232,8 @@ readback: the applied revision equals the saved one, or the host service reports
 confirms is Unknown, never Failed or Active. When the host reports `current` but the running settings report
 `pending_restart`, `config.yml` was changed by hand: the state is Saved, and the page says that a core restart is needed.
 
-The standalone adapter also names the applied revision, stops waiting for an activation after 60 seconds, drops
+A Save that times out says that the save is unknown, not the activation. The standalone adapter also names the
+applied revision, stops waiting for an activation after 60 seconds, drops
 an answer that is older than the one shown, and keeps the draft of a stale save with a comparison by role. The host
 adapter keeps its own save and apply behaviour. A failed host settings read shows Unknown, keeps a pending Apply
 control and reports the read error separately.
@@ -261,7 +262,7 @@ no later failure, refusal or sign-in weakens that: the activation that timed out
 **Applying** only while an answer or a readback shows the activation accepted. The answer to Apply never ends it, also
 when it names the revision as applied already: only a readback that started afterwards reports success or failure, and
 until then the page shows the applied revision and the cards of the last readback. While an accepted activation is
-pending the fields can be edited, and Save and Apply wait. Every event is handled after the clock has been checked.
+pending the fields can be edited, also when a poll fails, and Save and Apply wait. Every event is handled after the clock has been checked.
 
 A claim never outlasts what supports it:
 
@@ -277,7 +278,7 @@ feeds it events and renders its state.
 
 On a standalone page a model write and a live status refresh are [sent once](site.md#setup-progress): a 401 is not
 answered by sending them again. The page says that the change was not sent and asks the owner to sign in and try again.
-The host page keeps its own request transport. A refused owner
+The host page keeps its own request transport, and it too sends a host Save, an Apply and a status refresh once. A refused owner
 credential withdraws the configuration, status and balance from the page. It ends the writes and reads in flight: no
 answer of theirs counts. A credential that another tab replaces does the same to the answers that are out, and the page
 reads again with the new one. The draft stays in memory. The notice that a status refresh was not sent belongs to that
@@ -292,6 +293,7 @@ A standalone draft moves onto a newer revision only when the other session chang
 where a typed key counts as a change. Then the page offers **Save my draft over the new revision**. When both changed
 the same role, it shows the differing fields, keeps the draft visible to copy from and offers only **Discard draft**,
 without Apply or Reset. A
+role that the draft switched off with its model ID cleared still names the fields that the other session changed. A
 key, an image choice and an on or off state are never combined with a target that the owner did not see. An image choice
 belongs to one exact provider, model and endpoint. Pressing the button names the revision it was shown with. The draft
 moves, and is saved, only when the newest readback still has that revision and no role conflicts. Apply follows the same

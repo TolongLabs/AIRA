@@ -178,6 +178,26 @@ describe('standalone draft', () => {
     expect(entry?.fields).toEqual(expect.arrayContaining(['On or off', 'API endpoint']))
   })
 
+  it('names what another session changed beneath a switched-off role whose model ID was cleared', () => {
+    const fallback = { ...target, model: 'backup' }
+    const media = { provider: 'gemini' as const, model: 'watcher', credentialConfigured: true }
+    const both = state({ saved: { main: target, fallback, media } })
+    const next = state({
+      savedRevision: 'revision-two',
+      saved: {
+        main: target,
+        fallback: { ...fallback, baseUrl: 'http://127.0.0.1:9/v1' },
+        media: { ...media, model: 'their-watcher' }
+      }
+    })
+    let mine = editRole(seedDraft(both), 'fallback', { model: '', enabled: false })
+    mine = editMedia(mine, { model: '', enabled: false })
+    expect(differences(mine, next)).toEqual([
+      { role: 'Fallback Model', fields: ['On or off', 'API endpoint'] },
+      { role: 'Media Model', fields: ['On or off', 'Model ID'] }
+    ])
+  })
+
   it('keeps an explicit image choice for a new target that equals the old one', () => {
     let mine = editRole(seedDraft(state()), 'main', { model: 'other' })
     mine = editRole(mine, 'main', { imageInput: true })

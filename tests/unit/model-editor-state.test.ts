@@ -568,3 +568,30 @@ describe('what an operation may claim', () => {
     )
   })
 })
+
+describe('what the page says and allows while it waits', () => {
+  const go = (...names: string[]) => worldAfter(...names).state
+
+  it('calls a Save that timed out an unknown save, and an Apply that did an unknown activation', () => {
+    const save = editorView(go('save', 'lateTimer', 'tick'))
+    expect(save?.word).toBe('Unknown')
+    expect(save?.message).toBe('Save status unknown after 60 seconds. Refresh before trying again.')
+    const apply = editorView(go('apply', 'lateTimer', 'tick'))
+    expect(apply?.message).toBe('Activation status unknown after 60 seconds. Refresh before trying again.')
+    // A later Save that times out too does not take back the doubt about the activation.
+    const timed = go('apply', 'lateTimer', 'tick')
+    const saving = reduce(timed, { type: 'save', id: 99, now: 100_000 })
+    expect(saving.operation?.kind).toBe('save')
+    const both = reduce(saving, { type: 'tick', now: 200_000 })
+    expect(editorView(both)?.message).toMatch(/^Activation status/)
+  })
+
+  it('lets the draft be edited while a poll fails during an accepted activation', () => {
+    const failed = go('apply', 'answer', 'read', 'failRead')
+    expect(failed.offline).toBe(true)
+    expect(editable(failed)).toBe(true)
+    expect(submittable(failed)).toBe(false)
+    // Without an accepted activation a failed read still locks the form.
+    expect(editable(go('read', 'failRead'))).toBe(false)
+  })
+})

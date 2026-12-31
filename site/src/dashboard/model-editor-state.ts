@@ -60,6 +60,8 @@ export interface EditorState {
   written: number
   /** Why the shown state is not to be trusted until a later readback. */
   doubt: 'unconfirmed' | 'timeout' | null
+  /** The doubt of a timeout is about a Save, and no activation. */
+  lateSave: boolean
   error: string
   notice: { id: number; text: string; failed?: boolean } | null
   typed: Partial<Record<KeyRole, KeyTarget>>
@@ -96,6 +98,7 @@ export const initialEditor: EditorState = {
   operation: null,
   written: 0,
   doubt: null,
+  lateSave: false,
   error: '',
   notice: null,
   typed: {},
@@ -131,8 +134,10 @@ export const boundKeys = (state: EditorState, keys: Keys): Keys =>
 
 export const editable = (state: EditorState): boolean => {
   const { snapshot, draft, operation } = state
-  if (!snapshot || !draft || state.offline || !isComplete(snapshot)) return false
-  return !operation || (operation.kind === 'apply' && operation.accepted)
+  if (!snapshot || !draft || !isComplete(snapshot)) return false
+  // An accepted activation leaves the draft open, also while a poll of it fails.
+  if (operation) return operation.kind === 'apply' && operation.accepted
+  return !state.offline
 }
 
 export const submittable = (state: EditorState): boolean =>
@@ -147,6 +152,7 @@ export function editorView(state: EditorState, runs = false): SaveStateView | nu
   return saveState(state.snapshot, {
     applying: state.operation?.kind === 'apply' && state.operation.accepted,
     timedOut: state.doubt === 'timeout',
+    lateSave: state.lateSave,
     unconfirmed: state.doubt === 'unconfirmed' || state.offline,
     runs
   })
@@ -163,7 +169,9 @@ const doubtOf = (state: EditorState): EditorState['doubt'] => (state.doubt === '
 /** A deadline that has passed ends its operation before anything else is looked at, also when no timer ran yet. */
 function expire(state: EditorState, now: number): EditorState {
   if (!state.operation || now < state.operation.deadline) return state
-  return { ...state, operation: null, doubt: 'timeout', floor: state.issued }
+  // An activation in doubt outlasts a later Save: that one can still be on its way.
+  const lateSave = state.operation.kind === 'save' && (state.doubt !== 'timeout' || state.lateSave)
+  return { ...state, operation: null, doubt: 'timeout', lateSave, floor: state.issued }
 }
 
 /** What this page has seen the core offer, which a later answer never takes back. */

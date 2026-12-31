@@ -187,6 +187,7 @@ export function GroupEditor({
                 label={label}
                 disabled={disabled}
                 value={value}
+                placeholder="Not set"
                 options={[
                   { value: 'true', label: 'On' },
                   { value: 'false', label: 'Off' }

@@ -47,7 +47,9 @@ useCoreTransport(async (path, { once, ...init }) => {
   if (standalone) return signed(load, once, () => credentialFeed.resent(path))
   const result = await load()
   if (result.status !== 401) return result
-  await requestToken()
+  const asked = requestToken()
+  if (once) return result
+  await asked
   return load()
 })
 
