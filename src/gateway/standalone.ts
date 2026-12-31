@@ -147,7 +147,8 @@ const agentsAttachment = z.discriminatedUnion('action', [
   agentsAttachmentBase.extend({ action: z.literal('disconnect'), routeId: z.uuid() })
 ])
 const agentsActivation = z.strictObject({ routeId: z.uuid({ version: 'v4' }) })
-const agentsRevoked = z.strictObject({ state: z.literal('revoked') })
+/** `receiptDue`: a disconnect ended this route and still has its receipt to write. */
+const agentsRevoked = z.strictObject({ state: z.literal('revoked'), receiptDue: z.uuid().optional() })
 const agentsReceipt = agentsAttachmentBase.omit({ deadlineMs: true }).extend({ routeId: z.uuid({ version: 'v4' }) })
 /** A disk that cannot be read proves nothing about a route, unlike a file that is gone or wrong. */
 const UNREADABLE = Symbol('unreadable')
@@ -643,7 +644,7 @@ export function createStandaloneGateway(
     }
   }
 
-  /** The route of a disconnect that could not write its receipt. */
+  /** The route of a disconnect that could not write its receipt. Also noted in the activation, for a restart. */
   let receiptDue: string | undefined
   const writeDisconnected = () => {
     writeAgents(agentsReceiptPath, { schemaVersion: 1, state: 'disconnected' })
@@ -702,7 +703,14 @@ export function createStandaloneGateway(
         writeDisconnected()
       } catch (error) {
         // With the row gone the route has ended, so the sweep may finish its receipt.
-        if (currentAgentsRoute() === undefined) receiptDue = current.routeId
+        if (currentAgentsRoute() === undefined) {
+          receiptDue = current.routeId
+          try {
+            writeAgents(agentsActivationPath, { state: 'revoked', receiptDue })
+          } catch {
+            // Remembered until the core stops. The adapter's retry or the next connect writes it then.
+          }
+        }
         throw error
       }
       return null
@@ -940,7 +948,10 @@ export function createStandaloneGateway(
     onAgents(hooks: typeof agentsHooks) {
       agentsHooks = hooks
       // An owed cleanup lives in memory only. After a restart it is owed again, and cancelling twice is harmless.
-      if (agentsRevoked.safeParse(readState(agentsActivationPath)).success) cleanupDue = true
+      const revoked = agentsRevoked.safeParse(readState(agentsActivationPath)).data
+      if (!revoked) return
+      cleanupDue = true
+      receiptDue = revoked.receiptDue
     },
     stopAgentsLease() {
       clearTimeout(agentsLapse)

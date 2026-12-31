@@ -1009,6 +1009,23 @@ describe('standalone agents unfinished cleanup', () => {
     expect(receipt).toContain(next ?? 'disconnected')
     if (next) expect(await core.alive(next)).toBe(200)
   })
+
+  it('finishes an owed receipt after a restart, and stays closed until then', async () => {
+    const { core, parentRouteId, routeId } = await started()
+    disk.write = (path) => {
+      if (path.endsWith(CHILD)) throw new Error('fixture')
+    }
+    expect((await disconnect(core, parentRouteId, routeId)).status).toBe(503)
+    await core.app.close()
+    apps.splice(apps.indexOf(core.app), 1)
+    const second = await start({ root: core.root })
+    expect(await second.alive(routeId)).toBe(403)
+    expect(readFileSync(join(core.root, CHILD), 'utf8')).toContain(routeId)
+    disk.write = undefined
+    await sweep()
+    expect(readFileSync(join(core.root, CHILD), 'utf8')).toContain('disconnected')
+    expect(await second.alive(routeId)).toBe(403)
+  })
 })
 
 describe('standalone agents lease end', () => {
