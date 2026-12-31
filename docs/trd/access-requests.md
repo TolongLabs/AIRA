@@ -123,7 +123,8 @@ is the person's LID or null, and `kind` is `dm` or `group`. For a group, `lid` i
 than the last one changes nothing. A message of any other shape closes the gate until the next valid list. A closed
 channel closes it for the life of the process. The gate reports a direct chat, and the mentions of one group, at most
 once every ten seconds, evidence about a grant apart. An event that names both forms counts apart from one that names a
-single form, because it can be the only one that shows both. The gate remembers at most 1 000 of these. It loads only
+single form, because it can be the only one that shows both. A report with `conflict` counts apart as well, so the limit
+drops no first contradiction about a waiting request. The gate remembers at most 1 000 of these. It loads only
 with `bridge.js` as the process's entry.
 
 The account's own identities, and every participant and sender, are read without their agent and device parts, as the
@@ -277,7 +278,9 @@ while the access tables are empty. A missing, damaged or different key closes ev
 any column of these tables that the core reads is missing. When the request records themselves cannot be read, a chat
 that was approved before stays closed to every other route under each of its approved forms, which `access_chat` keeps
 on its own, and other chats work. An unlink then cannot end the grants, so it stays open with 503 and the link stays
-closed until the store is repaired. `aira whatsapp remove` on the host still deletes the session.
+closed until the store is repaired. `aira whatsapp remove` on the host still deletes the session. The table
+`access_chat` is the exception: it alone says which chats have a history floor, so without it no chat window can be
+read, also of other chats.
 
 States:
 
@@ -472,7 +475,8 @@ itself:
   binding ends all closures, because the core has then ended every grant.
 - **Before the Binding Is Known.** A bridge can give a notice before an answer of the core has told the runtime which
   binding that bridge serves. When the same bridge is then told a new generation, that notice stays closed and owed. A
-  notice of any other bridge ends with the old generation.
+  notice of any other bridge ends with the old generation. Right after the runtime process starts, a notice of a bridge
+  that never learned its binding can be told under the next one. It can make a request, never an approval.
 - **Groups in Order.** A group has one outstanding report, its newest notice. A notice removes the mentions of that
   group that still wait, and the result of a membership lookup that started before it is discarded. A `join` whose
   lookup has no result, also because its bridge stopped, is sent as `removed`.
@@ -482,7 +486,14 @@ process itself ends before the core has taken one, it is lost and the core still
 event with the same evidence closes it again. For a group, an account that is out receives no message there and fails
 the membership check, and a notice that WhatsApp delivers again closes the group again. An account that was removed and
 added again, with neither notice delivered to the new process, is answered under the earlier approval. The owner can
-revoke it.
+revoke it. This is accepted.
+
+**Late Evidence:** a closing report names no epoch. Evidence that the core takes after the owner has approved the person
+again therefore ends the newer approval too. This is accepted, because it closes and never opens.
+
+**Accepted Losses:** while the core learns a second form of an approved person, about two seconds, their messages are
+lost, and during an activation the owner has to approve again. From the connection of a bridge until the core's next
+answer the gate holds no grant, so a message of an approved person that arrives then is lost until they write again.
 
 ## Revocation
 
@@ -533,6 +544,8 @@ no decision on a private chat.
   ended an approval names that reason, also when it reports a message id that the scope has seen.
 - **Time:** the gate's `seen` server time comes from messages, not from notices. Right after a new link an approval can
   fail with `clock_unverified` until any message has arrived.
+- **Mention Text:** the model sees the raw number of the mention in the text, and a command such as `/help` after a
+  mention is not recognised as a command.
 - **Sender:** the grant names the group, not its members. A member gets no direct-message grant, no owner or
   administration right and no identity merge. An existing `allowedSenders` restriction is kept.
 - **Decline** keeps AIRA silent and does not leave the group.
