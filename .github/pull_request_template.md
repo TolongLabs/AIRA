@@ -9,7 +9,7 @@ Images go up with `gh pr create --body-file body.md --attach ./diagram.svg`, nev
 | ----------------- | -------------------------------------------------------------------------------------- |
 | **Review**        | <!-- Read or Skim; Read when it touches a contract, a migration, the gateway or CI --> |
 | **Action needed** | <!-- Anything to run, review or approve after merge, or None -->                       |
-| **Not tested**    | <!-- What was not tested and why, or None -->                                          |
+| **Not tested**    | <!-- Each item not tested, with its issue (#123), split by ; or None -->               |
 | **Door**          | <!-- one-way or two-way -->                                                            |
 | **Blast radius**  | <!-- What a bad merge reaches, and whether the merge restarts the service -->          |
 | **Start at**      | <!-- One or two files, and the real size of the diff -->                               |

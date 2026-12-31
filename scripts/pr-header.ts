@@ -32,6 +32,7 @@ const BEFORE_AFTER = /^\|\s*Before\s*\|\s*After(?:&nbsp;)*\s*\|[ \t]*$/im
 const NO_VISUAL = /^Visual:\s*none\b(.*)$/im
 const ISSUE_LINK = /\b(?:Closes|Fixes|Refs)\s+(?:[\w.-]+\/[\w.-]+)?#\d+/i
 const LINK_KEYWORD = /\b(?:Closes|Fixes|Refs)\s+(?:[\w.-]+\/[\w.-]+)?#\d*/gi
+const ISSUE_REF = /#\d+|\/issues\/\d+/
 const LOCAL_IMAGE = /!\[[^\]]*\]\(\s*<?(?!https?:\/\/)[^)\s>]+|<img\b[^>]*\bsrc=["'](?!https?:\/\/)[^"'\s]+/i
 
 type Section = { heading: string; text: string }
@@ -127,6 +128,14 @@ function summaryProblems(text: string, files: string[] | null): string[] {
         problems.push(`fill in the \`${field}\` row under \`## Summary\``)
       }
     }
+  }
+
+  // A graph refresh changes only generated files and has no follow-up to file.
+  const graphOnly = !!files?.length && files.every((file) => GENERATED.test(file))
+  const notTested = answers?.get('not tested') ?? ''
+  const items = notTested.split(/<br\s*\/?>|;/i).filter((item) => item.trim() !== '')
+  if (!graphOnly && !/^none\.?$/i.test(notTested) && !items.every((item) => ISSUE_REF.test(item))) {
+    problems.push('link a follow-up issue for each `Not tested` item, or write None')
   }
 
   const rawReview = answers?.get('review') ?? ''
