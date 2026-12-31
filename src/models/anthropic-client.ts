@@ -75,11 +75,20 @@ function systemBlocks(blocks: PromptBlock[]): Anthropic.TextBlockParam[] {
   }))
 }
 
-/** A hash of what Claude binds its thinking to: the system prompt, the tools and every message before it. */
+function claudeTools(tools: ModelRequest['tools']): Anthropic.Tool[] {
+  return tools.map((tool, index) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.parameters as Anthropic.Tool.InputSchema,
+    ...(index === tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {})
+  }))
+}
+
+/** A hash of what Claude binds its thinking to, as sent: the system prompt, the tools and every message before it. */
 function prefixOf(request: ModelRequest, messages: Anthropic.MessageParam[]): string {
   const system = request.system.map((block) => block.text).filter((text) => text !== '')
   return createHash('sha256')
-    .update(JSON.stringify([system, request.tools, messages]))
+    .update(JSON.stringify([system, claudeTools(request.tools), messages]))
     .digest('base64')
 }
 
@@ -105,9 +114,10 @@ export function toMessagesBody(request: ModelRequest, effort = ''): Params {
     } else {
       const ids = new Set((msg.toolCalls ?? []).map((call) => call.id))
       // Claude's own step goes back as it came, thinking included, without a call the loop dropped. Claude refuses
-      // thinking when anything before it changed, so that is left out. Another provider's state is dropped.
+      // thinking when anything before it changed, so thinking without a matching hash is left out. Another provider's
+      // state is dropped.
       const { replay } = msg
-      const bound = replay?.provider !== 'anthropic' || !replay.prefix || replay.prefix === prefixOf(request, messages)
+      const bound = replay?.provider === 'anthropic' && replay.prefix === prefixOf(request, messages)
       const content: Anthropic.ContentBlockParam[] =
         replay?.provider === 'anthropic'
           ? (replay.blocks as Anthropic.ContentBlockParam[]).filter((block) =>
@@ -128,12 +138,7 @@ export function toMessagesBody(request: ModelRequest, effort = ''): Params {
     }
   }
 
-  const tools: Anthropic.Tool[] = request.tools.map((tool, index) => ({
-    name: tool.name,
-    description: tool.description,
-    input_schema: tool.parameters as Anthropic.Tool.InputSchema,
-    ...(index === request.tools.length - 1 ? { cache_control: { type: 'ephemeral' as const } } : {})
-  }))
+  const tools = claudeTools(request.tools)
 
   const maxTokens = request.params['max_tokens']
   const body: Params = {

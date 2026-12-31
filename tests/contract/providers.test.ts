@@ -54,6 +54,17 @@ function message(content: unknown[], overrides: Partial<Anthropic.Message> = {})
   } as Anthropic.Message
 }
 
+/** What the client returns for a step with these blocks, so its state holds the hash of what came before. */
+async function stepState(asked: ModelRequest, blocks: unknown[]) {
+  const client = createAnthropicClient({
+    baseUrl: 'https://api.anthropic.com',
+    apiKey: 'test',
+    prices,
+    fetch: async () => Response.json(message(blocks, { stop_reason: 'tool_use' }))
+  })
+  return (await client.call(asked)).replay!
+}
+
 describe('the anthropic provider', () => {
   it('sends effort with adaptive thinking, no sampling, and a schema as structured output', () => {
     const body = toMessagesBody(
@@ -95,8 +106,9 @@ describe('the anthropic provider', () => {
     expect(body.tools?.map((entry) => Boolean((entry as Anthropic.Tool).cache_control))).toEqual([false, true])
   })
 
-  it('merges tool results into one user message and sends its own thinking back unchanged', () => {
+  it('merges tool results into one user message and sends its own thinking back unchanged', async () => {
     const blocks = [thinking, { type: 'tool_use', id: 'a', name: 'lookup', input: { q: 'a' } }]
+    const replay = await stepState(request({ messages: [{ role: 'user', content: 'look it up' }] }), blocks)
     const body = toMessagesBody(
       request({
         messages: [
@@ -105,7 +117,7 @@ describe('the anthropic provider', () => {
             role: 'assistant',
             content: '',
             toolCalls: [{ id: 'a', name: 'lookup', args: { q: 'a' } }],
-            replay: { provider: 'anthropic', blocks }
+            replay
           },
           { role: 'tool', toolCallId: 'a', name: 'lookup', content: '{"found":"a"}' }
         ]
@@ -177,25 +189,39 @@ describe('the anthropic provider', () => {
     expect(kept()).toEqual([0])
   })
 
-  it("drops a call the loop dropped, and another provider's state", () => {
+  it('leaves out thinking that has no hash, and keeps it when only the order of tool fields changed', async () => {
+    const blocks = [thinking, { type: 'tool_use', id: 'a', name: 'lookup', input: {} }]
+    const user: ModelMessage = { role: 'user', content: 'look it up' }
+    const parameters = { type: 'object' }
+    const asked = request({ messages: [user], tools: [{ name: 'lookup', description: 'Looks up.', parameters }] })
+    const replay = await stepState(asked, blocks)
+    const sent = (state: ModelResponse['replay'], tools: ModelRequest['tools']) =>
+      toMessagesBody({
+        ...asked,
+        tools,
+        messages: [
+          user,
+          { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'lookup', args: {} }], replay: state! }
+        ]
+      }).messages[1]?.content
+    expect(sent(replay, [{ parameters, description: 'Looks up.', name: 'lookup' }])).toEqual(blocks)
+    expect(sent({ provider: 'anthropic', blocks }, asked.tools)).toEqual(blocks.slice(1))
+  })
+
+  it("drops a call the loop dropped, and another provider's state", async () => {
     const blocks = [
       thinking,
       { type: 'tool_use', id: 'a', name: 'lookup', input: {} },
       { type: 'tool_use', id: 'b', name: 'other', input: {} }
     ]
+    const user: ModelMessage = { role: 'user', content: 'look it up' }
+    const replay = await stepState(request({ messages: [user] }), blocks)
     const kept = toMessagesBody(
       request({
-        messages: [
-          {
-            role: 'assistant',
-            content: '',
-            toolCalls: [{ id: 'a', name: 'lookup', args: {} }],
-            replay: { provider: 'anthropic', blocks }
-          }
-        ]
+        messages: [user, { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'lookup', args: {} }], replay }]
       })
     )
-    expect(kept.messages[0]?.content).toEqual(blocks.slice(0, 2))
+    expect(kept.messages[1]?.content).toEqual(blocks.slice(0, 2))
     const foreign = toMessagesBody(
       request({
         messages: [
