@@ -41,7 +41,7 @@ export interface RequestsState {
   /** No read up to this number counts any more. */
   floor: number
   cards: Record<string, Card>
-  /** The latest results for a screen reader, each its own entry, so that two at once are both announced. */
+  /** The results for a screen reader, each its own entry, so that two at once are both announced. */
   said: { n: number; text: string }[]
   spoken: number
 }
@@ -178,8 +178,8 @@ function withdrawn(state: RequestsState, address = false): RequestsState {
     started: state.started,
     floor: state.started,
     cards,
-    // A further refusal while the page is withdrawn takes no news away.
-    said: state.denied ? state.said : [],
+    // The news name nobody, and the page may not have drawn them yet.
+    said: state.said,
     spoken: state.spoken
   }
 }
@@ -230,11 +230,8 @@ export function refusalText(code: string): string {
   return (words[code] ?? reasonText(new CoreError(409, code))) + ' Check the row, then decide again.'
 }
 
-/** More than the decisions that can be out at once, so that none is lost before the page draws it. */
-const SAID_KEPT = 200
-
 const say = (state: RequestsState, text: string) => ({
-  said: [...state.said, { n: state.spoken + 1, text }].slice(-SAID_KEPT),
+  said: [...state.said, { n: state.spoken + 1, text }],
   spoken: state.spoken + 1
 })
 

@@ -65,12 +65,15 @@ const placed = () =>
     return { button, x, y }
   })
 
-/** How far the page and everything around it is scrolled. */
-function scrollOffset(): string {
-  const offsets: number[] = []
-  for (let element = document.getElementById(TOP); element; element = element.parentElement)
-    if (element.scrollTop || element.scrollLeft) offsets.push(element.scrollLeft, element.scrollTop)
-  return offsets.join()
+/** How far the page and everything around it is scrolled, and how far it could be. */
+function scrolling() {
+  const view = { left: 0, top: 0, limits: '' }
+  for (let element = document.getElementById(TOP); element; element = element.parentElement) {
+    view.left += element.scrollLeft
+    view.top += element.scrollTop
+    view.limits += `${element.scrollWidth - element.clientWidth} ${element.scrollHeight - element.clientHeight},`
+  }
+  return view
 }
 
 function useRequests() {
@@ -93,15 +96,10 @@ function useRequests() {
     return next
   }, [])
 
-  const offset = useRef('')
-  const measure = useCallback(() => {
-    offset.current = scrollOffset()
-    guard.measure(placed(), current.current.list !== undefined)
-  }, [guard])
-  const scrolled = useCallback(() => {
-    offset.current = scrollOffset()
-    guard.scrolled(placed())
-  }, [guard])
+  const look = useCallback(
+    (jumped = false) => guard.look(placed(), { ...scrolling(), jumped, listed: current.current.list !== undefined }),
+    [guard]
+  )
 
   useLayoutEffect(() => {
     const wanted = focusNext.current
@@ -111,13 +109,13 @@ function useRequests() {
     if (wanted) {
       document.getElementById(wanted)?.focus()
       // Focus can scroll the page under a pointer that stands still.
-      return measure()
+      return look(true)
     }
     const active = document.activeElement
     if (!row || (active && active !== document.body && !active.matches(':disabled'))) return
     const target = document.getElementById(titleId(row)) ?? document.getElementById(TOP)
     target?.focus({ preventScroll: true })
-  }, [measure, state])
+  }, [look, state])
 
   const read = useCallback(async () => {
     const seq = ++sequence.current
@@ -155,26 +153,22 @@ function useRequests() {
     }
   }, [dispatch, read])
 
-  // After every render, and when only a part of the page changed its size.
-  useLayoutEffect(measure)
+  // After every render, after every scroll, and when only a part of the page changed its size.
+  useLayoutEffect(() => look())
   useEffect(() => {
-    const observer = new ResizeObserver(measure)
+    const again = () => look()
+    const observer = new ResizeObserver(again)
     observer.observe(document.getElementById(TOP)!)
-    // The browser reports a scroll after the layout that caused it, which was measured by then.
-    document.addEventListener('scroll', scrolled, { capture: true, passive: true })
+    document.addEventListener('scroll', again, { capture: true, passive: true })
     return () => {
       observer.disconnect()
-      document.removeEventListener('scroll', scrolled, { capture: true })
+      document.removeEventListener('scroll', again, { capture: true })
     }
-  }, [measure, scrolled])
+  }, [look])
 
-  /**
-   * Whether a click may act. What moved without a render, such as a banner above the page, counts here too. A click can
-   * come before the event of the scroll that led to it.
-   */
+  /** Whether a click may act. It can come before any event of the scroll or the change of the page that led to it. */
   function aimed(click: { currentTarget: object; detail: number }): boolean {
-    if (scrollOffset() === offset.current) measure()
-    else scrolled()
+    look()
     return guard.allows(click.currentTarget, click.detail)
   }
 
@@ -189,17 +183,19 @@ function useRequests() {
     const body =
       action === 'approve' ? { ...shown, character: card.choice!.id, characterRevision: card.choice!.revision! } : shown
     let result: 'ok' | 'unknown' | { refused: string } = 'ok'
+    let again: boolean
     try {
       await core.decideAccess(id, action, body)
+      again = readIsOut(current.current)
     } catch (error) {
+      again = readIsOut(current.current)
       // A 401 withdraws the page through the credential feed, unless another sign-in has replaced that credential.
       if (isAddressRefused(error)) dispatch({ type: 'refused', address: true })
       // Only a 4xx says that nothing was decided.
       result = error instanceof CoreError && error.status < 500 ? { refused: error.code } : 'unknown'
     }
-    // Without a credential the next read is the one after the sign-in. Another sign-in may have sent that one already.
-    const again = readIsOut(current.current)
     dispatch({ type: 'answered', id, seq, result })
+    // A withdrawn page reads again after the sign-in. This answer overtakes a read that another sign-in has sent already.
     if (again || !current.current.denied) void read()
   }
 

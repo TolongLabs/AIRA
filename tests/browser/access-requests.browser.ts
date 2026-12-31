@@ -571,6 +571,27 @@ it('revokes no second chat when the page scrolls back under the pointer', async 
     `)
   await toEnd()
   await page.waitForTimeout(700)
+  // A taller window also scrolls the page back, without a change of the list. Nothing is decided in that frame.
+  const before = (await confirm(upper!).boundingBox())!.y
+  await page.evaluate(`
+    window.grown = false
+    const look = () => {
+      const button = [...document.querySelectorAll('main article [role="group"] button')].find(
+        (each) => each.textContent === 'Revoke' && each.closest('article').textContent.includes('+${upper}')
+      )
+      if (Math.abs(button.getBoundingClientRect().y - ${before}) <= 2) return requestAnimationFrame(look)
+      window.grown = true
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
+    }
+    requestAnimationFrame(look)
+  `)
+  await page.setViewportSize({ width: 1440, height: 520 })
+  await expect.poll(() => page.evaluate('window.grown')).toBe(true)
+  await page.waitForTimeout(700)
+  expect(core.access.list().requests.map((request) => request.state)).toEqual(['active', 'active'])
+  await page.setViewportSize({ width: 1440, height: 420 })
+  await toEnd()
+  await page.waitForTimeout(700)
   let release = () => {}
   const held = new Promise<void>((resolve) => (release = resolve))
   await page.route('**/owner-api/core/access/*/revoke', async (route) => {
@@ -648,6 +669,42 @@ it('blames the address and not the sign-in when the core refuses the address', a
   await page.unroute('**/owner-api/core/access')
   await button(alert as never, 'Retry').click()
   await row(page, PHONE).waitFor()
+}, 120_000)
+
+it('shows the list again when a late refusal overtakes the read after a new sign-in', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  const gate = () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    return { held, release: () => release() }
+  }
+  const decision = gate()
+  const read = gate()
+  let asked = 0
+  await page.route('**/owner-api/core/access/*/decline', async (route) => {
+    await decision.held
+    await route.fulfill({ status: 403, json: { error: 'host_not_allowed' } })
+  })
+  await page.route('**/owner-api/core/access', async (route) => {
+    asked++
+    if (asked === 1) return route.fulfill({ status: 401, json: { error: 'owner_token_required' } })
+    await read.held
+    await route.continue()
+  })
+  await press(page, button(row(page, PHONE), 'Decline'))
+  await refocus(page)
+  await page.getByPlaceholder('owner token').waitFor()
+  await signIn(page, core)
+  await expect.poll(() => asked).toBeGreaterThan(1)
+  await page.waitForTimeout(300)
+  decision.release()
+  await page.waitForTimeout(300)
+  read.release()
+  await row(page, PHONE).waitFor({ timeout: 10_000 })
 }, 120_000)
 
 it('approves no later membership with the second click after a refused approval', async () => {
