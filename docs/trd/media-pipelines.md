@@ -545,8 +545,12 @@ search results must respect host exclusions before retrieving or passing content
   `code`, `shortcode` or `video_id`. A gate or an age restriction wins over it, and so does a Facebook video post,
   which the page reader leaves to yt-dlp. A later reader that fails does not replace the reason. It raises the
   [`social_layout` alert](reliability.md#operator-alerts)
-  ([ADR-0272](../decisions/0272-tell-an-unreadable-post-page-from-a-missing-post.md)). Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
-  a feed with no video is returned without calling yt-dlp. A Facebook post link is read from its logged-out page:
+  ([ADR-0272](../decisions/0272-tell-an-unreadable-post-page-from-a-missing-post.md)). Reddit is read
+  through its RSS feed first. A feed with no video is returned without calling yt-dlp. A 403 stops every later reader,
+  because the post can be private. A 429 stops yt-dlp, which would ask Reddit again, but still allows the archive when
+  its [mirror](#platform-mirrors-and-readers) is on
+  ([ADR-0274](../decisions/0274-read-the-reddit-archive-after-a-rate-limit.md)).
+  A Facebook post link is read from its logged-out page:
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
   no post, or the post is a video, yt-dlp reads it. A photo link with no matching story is read from the page's
   objects whose id equals the linked id: the largest `image` of its `Photo`, the caption, the date, and the
@@ -701,8 +705,9 @@ from the image post's own original `i.redd.it` URL, with any destination overrid
 crosspost, a gallery and an external image link do not qualify under this rule. TikWM uses the
 watermarked rendition and can take up to 10,000 ms for lookup by default, within the shared lookup deadline.
 Arctic Shift is an archive. Its Reddit fallback MP4 may be video-only. The Reddit reader checks the first-party feed
-before the mirror and stops further attempts on Reddit's own refusal or rate limit; the archive's 403 or 429
-does not. A feed that gives only an image post's thumbnail still lets the mirror supply the original photo. The normal watch and group byte,
+before the mirror. Reddit's own 403 also stops the mirror, and its 429 does not; the archive's 403 or 429 stops
+nothing. A feed that gives only an image post's thumbnail still lets the mirror supply the original photo.
+The normal watch and group byte,
 duration and timeout limits apply, including linked MP4 compression. Mirror lookup endpoints disallow redirects,
 and asset downloads keep redirects on the original origin. Other social media downloads may redirect to a
 CDN on another origin, carry no cookies, and send forwarded headers only to the first origin. The watch path downloads a verified TikWM watermarked

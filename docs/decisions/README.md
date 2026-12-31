@@ -269,6 +269,7 @@ social readers. 185 records, in ID order.
 | ADR-0270 | 2027-01-01 | [Ship Codex and OpenCode Hooks as Files to Copy][ADR-0270]                              | Accepted                                                      |
 | ADR-0272 | 2027-01-01 | [Tell an Unreadable Post Page From a Missing Post][ADR-0272]                            | Accepted                                                      |
 | ADR-0273 | 2027-01-01 | [Read X Posts Through vxTwitter Second][ADR-0273]                                       | Accepted                                                      |
+| ADR-0274 | 2027-01-01 | [Read the Reddit Archive After a Rate Limit][ADR-0274]                                  | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -455,6 +456,7 @@ social readers. 185 records, in ID order.
 [ADR-0270]: 0270-ship-codex-and-opencode-hooks-as-files-to-copy.md
 [ADR-0272]: 0272-tell-an-unreadable-post-page-from-a-missing-post.md
 [ADR-0273]: 0273-read-x-posts-through-vxtwitter-second.md
+[ADR-0274]: 0274-read-the-reddit-archive-after-a-rate-limit.md
 
 ## Data
 
