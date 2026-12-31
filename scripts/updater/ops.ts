@@ -566,6 +566,9 @@ export function deployLockPath(composeFile: string): string {
   return join(dirname(composeFile), 'deploy.lock')
 }
 
+/** The journal of the main-branch deploy (journal.ts). It is named here because the timer's updater loads no package. */
+export const journalPath = (installDir: string) => join(installDir, 'deploy-journal.json')
+
 export function installValue(text: string, key: string): string | undefined {
   const line = text.split(/\r?\n/).find((candidate) => candidate.startsWith(`${key}=`))
   if (!line) return undefined
