@@ -95,8 +95,9 @@ is the person's LID or null, and `kind` is `dm` or `group`. For a group, `lid` i
 `twin` of a message exists only for a group and holds the sender's other form. A list with a `seq` that is not higher
 than the last one changes nothing. A message of any other shape closes the gate until the next valid list. A closed
 channel closes it for the life of the process. The gate reports a direct chat, and the mentions of one group, at most
-once every ten seconds, evidence about a grant apart, and remembers at most 1 000 of them for that. It loads only with
-`bridge.js` as the process's entry.
+once every ten seconds, evidence about a grant apart. An event that names both forms counts apart from one that names a
+single form, because it can be the only one that shows both. The gate remembers at most 1 000 of these. It loads only
+with `bridge.js` as the process's entry.
 
 The account's own identities, and every participant and sender, are read without their agent and device parts, as the
 link reads an account: `<number>[_agent][:device]@<server>`.
@@ -202,8 +203,9 @@ active chat.
 When a LID had a scope of its own, the two become the scope of the phone, with the marks and the history of both. A
 block, a grant and an activation of the phone stand. Otherwise a decline of either one keeps running until its later
 end, and without one a request that waits keeps waiting. Two that wait become one, from the earlier first message to the
-later expiry. Joining makes no new request, so neither a limit nor the ten second rule drops it, and a repeat of the
-report that joined them reopens nothing.
+later expiry. Joining makes no new request, so neither a limit nor the ten second rule drops it. The report that joined
+them leaves a mark of its own, which says nothing about its message: a repeat of the report reopens nothing for
+fourteen days, also when the scope has no room for other marks.
 
 A new form for an open grant is judged before the grant is used again. A block on either form revokes it. Otherwise the
 core joins the form, raises the epoch of an active grant, which the next list holds, and cancels its running turn. The
@@ -363,7 +365,8 @@ identity write and any other work, the core requires all of the following in one
 A repeat of an accepted id returns the stored result of the first turn under the replay rules of
 [Standalone Typed Delivery](system.md#standalone-typed-delivery). It never starts a second turn. An id first seen
 before activation is refused for the life of its mark, also after a restart. Marks live for fourteen days, at most
-2 000 per scope. When a scope is full, new traffic is refused until marks expire; an old mark is never dropped early.
+2 000 per scope, the mark of a join apart. When a scope is full, new traffic is refused until marks expire; an old mark
+is never dropped early.
 
 A managed chat has no Hermes route and no attached profile. Its turns use the same pipeline and the same private
 delivery ledger as the typed route, under a route id that the core derives from the binding, so an unlink or another

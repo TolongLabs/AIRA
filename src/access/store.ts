@@ -59,8 +59,15 @@ export interface AccessRequest {
 
 const isOpen = (state: ScopeRow['state']) => state === 'requested' || state === 'activating' || state === 'active'
 
+/** The `sent_at` of the mark of a join. No message has it. */
+const JOINED = 0
+
+/** The marks of messages. The one of a join takes no room from them. */
 export function markCount(db: Db, scopeId: string): number {
-  return db.prepare('SELECT count(*) FROM access_seen WHERE scope_id = ?').pluck().get(scopeId) as number
+  return db
+    .prepare(`SELECT count(*) FROM access_seen WHERE scope_id = ? AND sent_at <> ${JOINED}`)
+    .pluck()
+    .get(scopeId) as number
 }
 
 export function createRequestStore(context: AccessContext) {
@@ -142,7 +149,10 @@ export function createRequestStore(context: AccessContext) {
     const runs = (row: ScopeRow) => row.state === 'declined' && row.declined_until! > at.toISOString()
     const declined = runs(from) && !(runs(into) && into.declined_until! >= from.declined_until!)
     const waits = from.state === 'requested' && !runs(into)
-    if (!declined && !waits) return
+    if (!declined && !waits) {
+      db.prepare('UPDATE access_scope SET last_seen = max(last_seen, ?) WHERE id = ?').run(from.last_seen, into.id)
+      return
+    }
     db.prepare(
       `UPDATE access_scope SET state = ?, declined_until = ?, first_seen = ?, last_seen = max(last_seen, ?),
          expires_at = ?, address = ?, name = ?, reason = NULL, character = NULL, chat_id = NULL, block_id = NULL
@@ -196,6 +206,8 @@ export function createRequestStore(context: AccessContext) {
         if (contradict(db, scope, chats)) revoked.add(scope.id)
     }
     const midHash = keyedHash(key, 'mid', input.mid)
+    // Apart from the mark of the message, which would refuse it under a grant.
+    const joinHash = keyedHash(key, 'join', input.mid)
     for (const id of revoked) mark(db, id, midHash, input.sentAt)
     const owner: BlockOwner = { key, installationId: binding.installationId, kind: input.kind }
     let scope = phoneKey ? (byPhone ?? lidOnly) : (lidOnly ?? paired[0])
@@ -219,6 +231,8 @@ export function createRequestStore(context: AccessContext) {
       if (byPhone) {
         merge(db, byPhone, lidOnly)
         if (!block) carry(db, byPhone, lidOnly, phone!, at)
+        // A repeat of this report is no new message, whatever becomes of the scope meanwhile.
+        mark(db, byPhone.id, joinHash, JOINED)
       } else {
         db.prepare('UPDATE access_scope SET binding_key = ?, address = ?, ambiguity = ? WHERE id = ?').run(
           phoneKey,
@@ -236,12 +250,7 @@ export function createRequestStore(context: AccessContext) {
       db.prepare('UPDATE access_scope SET lid_key = ?, lid = ? WHERE id = ?').run(lidKey, lid.value, scope.id)
     }
 
-    // A repeat of the report that joined two records is no new message, whatever the owner decides meanwhile.
-    const ignored = (): ReportOutcome => {
-      if (joins) mark(db, scope!.id, midHash, input.sentAt)
-      return 'ignored'
-    }
-    if (!block && scope?.state === 'declined' && scope.declined_until! > iso) return ignored()
+    if (!block && scope?.state === 'declined' && scope.declined_until! > iso) return 'ignored'
 
     // A LID alone never replaces a stored phone. Without any phone the scope cannot be approved.
     const address = phone?.value ?? scope?.address ?? lid!.value
@@ -269,14 +278,14 @@ export function createRequestStore(context: AccessContext) {
       const listed = db
         .prepare("SELECT 1 FROM access_scope WHERE block_id = ? AND link_key = ? AND state = 'blocked'")
         .get(blockId, link)
-      if (listed) return ignored()
+      if (listed) return 'ignored'
       scopeId ??= newScope()
       db.prepare(
         `UPDATE access_scope SET state = 'blocked', block_id = ?, declined_until = NULL, nonce = NULL,
            nonce_expires_at = NULL, expires_at = ? WHERE id = ?`
       ).run(blockId, expires, scopeId)
       recordChange(db, scopeId, 'blocked', 'core', scope?.epoch ?? 0, at)
-      return ignored()
+      return 'ignored'
     }
 
     // The next list holds the new epoch, which is what lets the runtime use the grant again. An activation was
@@ -321,8 +330,10 @@ export function createRequestStore(context: AccessContext) {
     } else {
       const marked =
         scope !== undefined &&
-        db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, midHash) !== undefined
-      // A message that was seen reopens nothing: its report is a repeat.
+        db
+          .prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash IN (?, ?)')
+          .get(scope.id, midHash, joins ? midHash : joinHash) !== undefined
+      // A message that was seen reopens nothing: its report is a repeat. The join itself has just left its mark.
       if (marked) return 'ignored'
       if (!mayRequest(db, link, at, scope, midHash)) return 'dropped'
       if (scope) {

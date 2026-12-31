@@ -504,6 +504,110 @@ describe('identity', () => {
     expect(marks()).toEqual(expect.arrayContaining(before))
   })
 
+  it('takes no room of the marks for the join, so a new message is stored once the oldest mark ends', () => {
+    const h = harness({ limits: { marks: 2 } })
+    h.report()
+    h.advance(3_600_000)
+    h.report({ address: LID })
+    const { requestId, decision } = lidRow(h)
+    h.access.decline(requestId, decision)
+    h.advance(11_000)
+    expect(h.report({ twin: LID, mid: 'join' })).toBe('ignored')
+    h.advance(14 * DAY - 3_600_000)
+    expect(h.report()).toBe('stored')
+  })
+
+  it('reopens nothing for a repeat of the report that joined, also where it was dropped or the grant has ended', async () => {
+    const full = harness({ limits: { marks: 2 } })
+    full.report()
+    full.advance(3_600_000)
+    full.report({ address: LID })
+    full.advance(11_000)
+    full.report({ twin: LID, mid: 'join' })
+    full.advance(14 * DAY - 3_600_000)
+
+    const granted = harness()
+    granted.report()
+    await granted.approve()
+    granted.advance(11_000)
+    granted.report({ address: LID })
+    granted.advance(11_000)
+    expect(granted.report({ twin: LID, mid: 'join' })).toBe('stored')
+    granted.access.revoke(granted.scope().requestId, granted.decision())
+    granted.advance(11_000)
+
+    const hourly = harness({ limits: { newPerHour: 2 } })
+    hourly.report()
+    hourly.access.block(hourly.scope().requestId, hourly.decision())
+    hourly.access.unblock(hourly.scope().requestId, hourly.decision())
+    hourly.report({ address: LID })
+    const lid = lidRow(hourly)
+    hourly.access.block(lid.requestId, lid.decision)
+    const at = hourly.access.list().requests.findIndex((request) => request.state === 'blocked')
+    hourly.access.unblock(hourly.scope(at).requestId, hourly.decision(at))
+    hourly.advance(11_000)
+    expect(hourly.report({ twin: LID, mid: 'join' })).toBe('dropped')
+    hourly.advance(3_600_000)
+
+    for (const h of [full, granted, hourly]) {
+      expect(h.report({ twin: LID, mid: 'join' })).toBe('ignored')
+      expect(h.access.list().requests.map((request) => request.state)).not.toContain('requested')
+      expect(h.report({ twin: LID, mid: 'fresh' })).toBe('stored')
+      expect(h.scope().state).toBe('requested')
+    }
+  })
+
+  it('keeps the later last contact when the decline of the phone is the longer one', () => {
+    const h = harness()
+    h.report()
+    h.report({ address: LID })
+    const lid = lidRow(h)
+    h.access.decline(lid.requestId, lid.decision)
+    h.advance(1000)
+    const phone = h.access.list().requests.findIndex((request) => request.identity.address === PHONE)
+    h.access.decline(h.scope(phone).requestId, h.decision(phone))
+    h.storage.tx((db) =>
+      db.prepare("UPDATE access_scope SET last_seen = '2100-01-01T00:00:00.000Z' WHERE address = ?").run(LID)
+    )
+    h.report({ twin: LID })
+    expect(h.scope()).toMatchObject({ state: 'declined', lastSeen: '2100-01-01T00:00:00.000Z' })
+  })
+
+  for (const accepted of [PHONE, LID]) {
+    it(`keeps every mark, the history and the counts of both, with the acceptance of the ${accepted === LID ? 'ID' : 'phone'}`, () => {
+      const h = harness()
+      h.report({ mid: 'both' })
+      h.report({ address: LID, mid: 'both' })
+      h.advance(11_000)
+      h.report({ mid: 'phone' })
+      h.report({ address: LID, mid: 'id' })
+      h.storage.tx((db) =>
+        db
+          .prepare(
+            'UPDATE access_seen SET accepted = 1 WHERE scope_id = (SELECT id FROM access_scope WHERE address = ?)'
+          )
+          .run(accepted)
+      )
+      const { requestId, decision } = lidRow(h)
+      const marks = () =>
+        h.rows('SELECT mid_hash, max(accepted) AS accepted FROM access_seen WHERE sent_at > 0 GROUP BY 1 ORDER BY 1')
+      const before = marks()
+      expect(before).toHaveLength(3)
+      h.advance(11_000)
+      const history = () => h.rows('SELECT action, actor FROM access_change ORDER BY id')
+      const asked = history()
+      if (accepted === LID) h.access.decline(requestId, decision)
+      const declined = history()
+      h.report({ twin: LID, mid: 'both' })
+      expect(marks()).toEqual(before)
+      expect(history()).toEqual(declined)
+      expect(declined.length - asked.length).toBe(accepted === LID ? 1 : 0)
+      expect(h.rows('SELECT count(*) AS n FROM access_scope')).toEqual([{ n: 1 }])
+      expect(h.rows("SELECT * FROM access_change WHERE action = 'requested'")).toHaveLength(2)
+      expect(h.rows('SELECT DISTINCT scope_id FROM access_change')).toHaveLength(1)
+    })
+  }
+
   it('takes over neither an old name nor an earlier last contact', async () => {
     const h = harness()
     h.report({ name: 'Old Name' })

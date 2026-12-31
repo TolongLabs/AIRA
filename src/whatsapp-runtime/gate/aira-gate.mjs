@@ -336,7 +336,9 @@ export function createGate({ send, monotonic, wall }) {
       post({ type: 'message', kind: 'dm', chat: event.chat, sender: event.chat, mid, sentAt, epoch: grant.epoch, text })
       return
     }
-    if (mayReport(event.phone ?? event.lid)) report(msg, event)
+    // Apart from the single forms: this event can be the only one that shows that they are one person.
+    const scope = event.phone && event.lid ? `${event.phone} ${event.lid}` : (event.phone ?? event.lid)
+    if (mayReport(scope)) report(msg, event)
   }
 
   function report(msg, event, extra = {}) {

@@ -351,6 +351,19 @@ describe('report limits and server time', () => {
     expect(h.of('report')).toHaveLength(2)
   })
 
+  it('reports the first event with both forms although a single form was just reported, and limits it as well', () => {
+    const h = harness()
+    h.list()
+    h.emit({}, { remoteJid: LID })
+    h.emit()
+    expect(h.of('report')).toHaveLength(2)
+    h.advance(9999)
+    h.list()
+    for (let i = 0; i < 3; i++) h.emit({}, { remoteJidAlt: LID })
+    expect(h.of('report')).toHaveLength(3)
+    expect(h.of('report')[2]).toMatchObject({ address: PHONE, twin: LID })
+  })
+
   it('holds a bounded table of scopes', () => {
     const h = harness()
     h.list()
