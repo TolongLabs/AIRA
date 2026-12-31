@@ -317,6 +317,15 @@ describe('Facebook photo links', () => {
   })
 })
 
+describe('Threads /post/ links', () => {
+  it('reads /post/<code> at its /t/ address under the same key', () => {
+    expect(parseSocialPostUrl('https://www.threads.com/post/DFixtur3abc')).toMatchObject({
+      lookupKey: 'threads:DFixtur3abc',
+      canonicalUrl: 'https://www.threads.com/t/DFixtur3abc'
+    })
+  })
+})
+
 describe('mobile and web post identity', () => {
   it.each([
     ['/@example_user/video/1234567890', 'tiktok.com', 'tiktok:1234567890'],

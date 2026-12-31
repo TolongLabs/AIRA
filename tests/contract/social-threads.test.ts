@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fetchThreadsReplies } from '../../src/social/replies/threads.js'
 import type { ReplyFetchContext } from '../../src/social/replies/types.js'
 import { parseThreadsPage } from '../../src/social/threads.js'
@@ -335,6 +335,21 @@ describe('SocialPostViewer on Threads', () => {
     })
   })
 
+  it('reads a /post/ link with two requests: /t/ and then the post', async () => {
+    const fetcher = vi.fn(async (input: string | URL | Request) =>
+      String(input).includes('/t/')
+        ? new Response(null, { status: 301, headers: { location: '/@poster_one/post/DFixtur3abc' } })
+        : htmlResponse(PAGE)
+    )
+    const short = parseSocialPostUrl('https://www.threads.com/post/DFixtur3abc')!
+
+    expect(await createSocialPostViewer(settings, { fetcher }).lookup(short)).toMatchObject({ status: 'found' })
+    expect(fetcher.mock.calls.map(([input]) => String(input))).toEqual([
+      'https://www.threads.com/t/DFixtur3abc',
+      'https://www.threads.com/@poster_one/post/DFixtur3abc'
+    ])
+  })
+
   it.each([
     ['another host', 'https://evil.example/@poster_one/post/DFixtur3abc'],
     ['another share link', 'https://www.threads.com/share/BOther123'],
@@ -361,6 +376,45 @@ describe('SocialPostViewer on Threads', () => {
     const viewer = createSocialPostViewer(settings, { fetcher: vi.fn(async () => htmlResponse('', 429)) })
 
     expect(await viewer.lookup(target)).toEqual({ status: 'failed', platform: 'threads', reason: 'http_429' })
+  })
+})
+
+describe('the Threads page time limit', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // The lookup limit is 12 s, so only the reader's own limit can stop the page.
+  const lookupAfter = async (ms: number, pageMs?: number) => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn(
+      (_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          if (pageMs !== undefined) setTimeout(() => resolve(htmlResponse(PAGE)), pageMs)
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+    )
+    let done = false
+    const viewer = createSocialPostViewer({ ...settings, timeoutMs: 12_000 }, { fetcher, warn: vi.fn() })
+    const result = viewer.lookup(target).finally(() => {
+      done = true
+    })
+    await vi.advanceTimersByTimeAsync(ms)
+    return { done, result }
+  }
+
+  it('reads a page that answers after 3 seconds', async () => {
+    const { result } = await lookupAfter(3000, 3000)
+
+    expect(await result).toMatchObject({ status: 'found' })
+  })
+
+  it('stops a stalled page at 5 seconds', async () => {
+    expect((await lookupAfter(4999)).done).toBe(false)
+    const { done, result } = await lookupAfter(5000)
+
+    expect(done).toBe(true)
+    expect(await result).toEqual({ status: 'failed', platform: 'threads', reason: 'timeout' })
   })
 })
 

@@ -473,7 +473,8 @@ Concurrent consumers of an identical lookup share the pending work, as rule 5 of
 - **URLs.** `parseSocialPostUrl` accepts only `https` links with no user info, port or IP host. Each platform has a
   fixed host list and an id pattern, and yields a canonical URL, an extractor URL and a lookup key. The Bluesky key
   carries the profile; the YouTube target carries the start offset from rule 7 of Media Watching. Threads also takes
-  its short link (`/t/<code>`) and its share link (`/share/<id>`); both redirect to the post. Instagram also takes
+  its short link (`/t/<code>`) and its share link (`/share/<id>`); both redirect to the post.
+  A `/post/<code>` link is read at `/t/<code>`, because it would take two redirects. Instagram also takes
   `/reels/<code>` and the account name before `/p/` or `/reel/`. Facebook takes its video links
   (`/share/v/<id>`, `/share/r/<id>`, `/reel/<id>`, `/watch?v=<id>`, `/<page>/videos/<id>`, `fb.watch/<id>`) and its
   post links (`/share/p/<id>`, `/groups/<group>/permalink/<id>`, `/groups/<group>/posts/<id>`, `/<page>/posts/<id>`,
@@ -515,7 +516,9 @@ search results must respect host exclusions before retrieving or passing content
   syndication endpoint (`cdn.syndication.twimg.com/tweet-result`) reads the post by its numeric id. Its text, typed photos,
   MP4 variants and durations count as native evidence when `id_str` matches the link. Bluesky through its public API after handle-to-DID
   resolution (video comes from the author's data server when found), and Threads through its logged-out page, which
-  holds only the first batch of replies. Instagram is read from its logged-out post page first, which carries the
+  holds only the first batch of replies. That page gets twice the HTTP limit up to five seconds, keeping a larger
+  configured limit if set; no reader follows it
+  ([ADR-0268](../decisions/0268-give-a-threads-page-up-to-five-seconds.md)). Instagram is read from its logged-out post page first, which carries the
   post in the same Meta shape as Threads (`xig_polaris_media`); when the page holds no post (removed or refused), yt-dlp
   reads it. A gated post (`if_not_gated_logged_out` is null for the linked code) still shows its author and caption in
   the page's metadata. The reader takes only those two, never the cover, so the lookup is partial with media missing.

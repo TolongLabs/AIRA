@@ -432,7 +432,8 @@ function threadsPageReader(env: ReaderEnv): SocialReader {
     id: 'threads.page',
     kind: 'page_meta',
     provides: ALL_FIELDS,
-    timeoutMs: env.httpTimeoutMs,
+    // Reads came close to the base limit (#700), and no reader follows this one.
+    timeoutMs: Math.max(env.httpTimeoutMs, Math.min(5000, 2 * env.httpTimeoutMs)),
     isConfigured: () => true,
     async read(target, ctx): Promise<ReaderResult> {
       const fetched = await fetchThreadsPage(ctx.fetcher, target, ctx.signal)
