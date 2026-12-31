@@ -549,6 +549,43 @@ describe('identity', () => {
     })
   }
 
+  for (const [first, last] of [
+    [PHONE, LID],
+    [LID, PHONE]
+  ] as const) {
+    it(`learns after an expiry from a report of each form alone, ${first === LID ? 'ID' : 'phone'} first`, () => {
+      const h = harness()
+      h.report({ twin: LID })
+      h.advance(8 * DAY)
+      expect(h.access.list().requests).toEqual([])
+      expect(h.report({ address: first })).toBe('stored')
+      h.advance(1000)
+      expect(h.report({ address: last })).toBe('stored')
+      expect(h.rows('SELECT address, lid, ambiguity FROM access_scope')).toEqual([
+        { address: PHONE, lid: LID, ambiguity: null }
+      ])
+      h.advance(1000)
+      for (const address of [first, last]) expect(h.report({ address })).toBe('dropped')
+      h.access.block(h.scope().requestId, h.decision())
+      h.bind({ generation: 2 })
+      for (const address of [last, first]) expect(h.report({ address })).toBe('ignored')
+    })
+  }
+
+  it('renews the mark that a message already had when it ends an approval', async () => {
+    const h = harness()
+    h.report()
+    await h.approve()
+    h.report({ address: LID, mid: 'ends' })
+    const { requestId, decision } = lidRow(h)
+    h.access.block(requestId, decision)
+    h.advance(5 * DAY)
+    expect(h.report({ twin: LID, mid: 'ends' })).toBe('ignored')
+    // The one of the join and the one of its message, both for fourteen days from now.
+    const expires_at = new Date(h.options.now!().getTime() + 14 * DAY).toISOString()
+    expect(h.rows('SELECT expires_at FROM access_seen WHERE sent_at = 0')).toEqual([{ expires_at }, { expires_at }])
+  })
+
   it('refuses the message whose report ended an approval by a joined block, also with a new time', async () => {
     const h = harness()
     h.report()
@@ -784,10 +821,14 @@ describe('identity', () => {
     h.storage.tx((db) =>
       db.prepare("UPDATE access_scope SET state = 'activating' WHERE id = ?").run(h.scope(at).requestId)
     )
-    h.advance(11_000)
-    h.report({ twin: LID })
+    const { expiresAt } = h.scope(at)
+    h.advance(DAY)
+    expect(h.report({ twin: LID })).toBe('stored')
     expect(h.access.list().requests).toHaveLength(1)
     expect(h.rows('SELECT state, reason FROM access_scope')).toEqual([{ state: 'requested', reason: 'changed' }])
+    // It waits no longer than before, and its two marks take no room.
+    expect(h.scope().expiresAt).toBe(expiresAt)
+    expect(h.rows('SELECT count(*) AS n FROM access_seen WHERE sent_at = 0')).toEqual([{ n: 2 }])
   })
 
   it('leaves an approval as it is when a declined LID joins it, and a block above both', async () => {

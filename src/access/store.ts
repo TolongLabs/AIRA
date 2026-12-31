@@ -119,6 +119,14 @@ export function createRequestStore(context: AccessContext) {
     ).run(scopeId, midHash, sentAt, new Date(now().getTime() + MARK_TTL_MS).toISOString())
   }
 
+  /** A mark that takes no room. One that the message has already becomes such a mark, and lasts as long as a new one. */
+  function markApart(db: Db, scopeId: string, midHash: string): void {
+    db.prepare(
+      `INSERT INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ${APART}, 0, ?)
+       ON CONFLICT DO UPDATE SET sent_at = ${APART}, expires_at = max(expires_at, excluded.expires_at)`
+    ).run(scopeId, midHash, new Date(now().getTime() + MARK_TTL_MS).toISOString())
+  }
+
   /** One event named both forms, so the LID-only request is the phone request. */
   function merge(db: Db, into: ScopeRow, from: ScopeRow): void {
     db.prepare(
@@ -208,7 +216,7 @@ export function createRequestStore(context: AccessContext) {
     const midHash = keyedHash(key, 'mid', input.mid)
     // Apart from the mark of the message, which would refuse it under a grant.
     const joinHash = keyedHash(key, 'join', input.mid)
-    for (const id of revoked) mark(db, id, midHash, APART)
+    for (const id of revoked) markApart(db, id, midHash)
     const owner: BlockOwner = { key, installationId: binding.installationId, kind: input.kind }
     let scope = phoneKey ? (byPhone ?? lidOnly) : (lidOnly ?? paired[0])
     // An expired request lost its address, so a later block can miss a form that only the hashes of the scope still know.
@@ -224,9 +232,9 @@ export function createRequestStore(context: AccessContext) {
     )
     // The one event that names both forms of two records is judged at once: a later one might not name both.
     const joins = Boolean(phoneKey && lidKey && byPhone && lidOnly && !contradiction)
-    // Likewise the first event that shows a record a form it does not hold, also one that an expiry deleted. It is
-    // stored below, so it teaches once.
-    const learns = Boolean(phoneKey && lidKey && !contradiction && (!scope?.lid || scope.ambiguity === 'lid_only'))
+    // Likewise the first event that shows a record a form it does not hold. An expiry deletes both but keeps their
+    // hashes, so one form alone can bring back the other. It is stored below, so it teaches once.
+    const learns = !contradiction && Boolean((lid && scope && !scope.lid) || (phone && scope?.ambiguity === 'lid_only'))
     const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
     if (!block && !teaches && !joins && !learns && recent && isOpen(scope!.state)) return 'dropped'
 
@@ -235,7 +243,7 @@ export function createRequestStore(context: AccessContext) {
         merge(db, byPhone, lidOnly)
         if (!block) carry(db, byPhone, lidOnly, phone!, at)
         // A repeat of this report is no new message, whatever becomes of the scope meanwhile.
-        mark(db, byPhone.id, joinHash, APART)
+        markApart(db, byPhone.id, joinHash)
       } else {
         db.prepare('UPDATE access_scope SET binding_key = ?, address = ?, ambiguity = ? WHERE id = ?').run(
           phoneKey,
@@ -275,7 +283,7 @@ export function createRequestStore(context: AccessContext) {
       if (scope && isOpen(scope.state) && scope.state !== 'requested') {
         chats.push(...context.revokeScope(db, scope, 'core'))
         scope.state = 'revoked'
-        mark(db, scope.id, midHash, APART)
+        markApart(db, scope.id, midHash)
       }
       // One entry for each block, whichever form of the address this event named.
       const listed = db
@@ -293,6 +301,7 @@ export function createRequestStore(context: AccessContext) {
 
     // The next list holds the new epoch, which is what lets the runtime use the grant again. An activation was
     // prepared without this form, so the owner approves again.
+    let cancelled = false
     if (teaches && scope?.state === 'active') {
       db.prepare('UPDATE access_scope SET epoch = epoch + 1 WHERE id = ?').run(scope.id)
       recordForms(db, scope.chat_id!, [lid!.value])
@@ -301,9 +310,12 @@ export function createRequestStore(context: AccessContext) {
     } else if (teaches && scope?.state === 'activating') {
       chats.push(...context.revokeScope(db, scope, 'core'))
       db.prepare(
-        "UPDATE access_scope SET state = 'requested', reason = 'changed', character = NULL, chat_id = NULL WHERE id = ?"
-      ).run(scope.id)
+        `UPDATE access_scope SET state = 'requested', reason = 'changed', character = NULL, chat_id = NULL, expires_at = ?
+         WHERE id = ?`
+      ).run(scope.expires_at, scope.id)
+      markApart(db, scope.id, midHash)
       scope.state = 'requested'
+      cancelled = true
     }
 
     function newScope(): string {
@@ -353,8 +365,8 @@ export function createRequestStore(context: AccessContext) {
       recordChange(db, scopeId!, 'requested', 'sender', scope?.epoch ?? 0, at)
     }
 
-    // Seen after activation: a mark would say the opposite.
-    if (scope?.state === 'active') return 'stored'
+    // Seen after activation: a mark would say the opposite. A cancelled activation has its mark.
+    if (scope?.state === 'active' || cancelled) return 'stored'
     return markWithin(db, scopeId!, midHash, input.sentAt) ? 'stored' : 'dropped'
   }
 
