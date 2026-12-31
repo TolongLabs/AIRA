@@ -24,6 +24,7 @@ import {
   loaded,
   managedRuntime,
   overtaken,
+  readIsOut,
   reduce,
   refusalText,
   type RequestsEvent,
@@ -57,6 +58,21 @@ const labels: Record<AccessAction, string> = {
   revoke: 'Revoke'
 }
 
+/** Every button of a row, where it stands in the window. */
+const placed = () =>
+  [...document.querySelectorAll(`#${TOP} [data-row-button]`)].map((button) => {
+    const { x, y } = button.getBoundingClientRect()
+    return { button, x, y }
+  })
+
+/** How far the page and everything around it is scrolled. */
+function scrollOffset(): string {
+  const offsets: number[] = []
+  for (let element = document.getElementById(TOP); element; element = element.parentElement)
+    if (element.scrollTop || element.scrollLeft) offsets.push(element.scrollLeft, element.scrollTop)
+  return offsets.join()
+}
+
 function useRequests() {
   const current = useRef(initial)
   const [state, setState] = useState<RequestsState>(initial)
@@ -77,23 +93,31 @@ function useRequests() {
     return next
   }, [])
 
+  const offset = useRef('')
+  const measure = useCallback(() => {
+    offset.current = scrollOffset()
+    guard.measure(placed(), current.current.list !== undefined)
+  }, [guard])
+  const scrolled = useCallback(() => {
+    offset.current = scrollOffset()
+    guard.scrolled(placed())
+  }, [guard])
+
   useLayoutEffect(() => {
     const wanted = focusNext.current
     const row = focusedRow.current
     focusNext.current = undefined
     focusedRow.current = undefined
     if (wanted) {
-      const page = document.getElementById(TOP)
-      const top = page?.getBoundingClientRect().top
       document.getElementById(wanted)?.focus()
-      if (page?.getBoundingClientRect().top !== top) guard.shifted()
-      return
+      // Focus can scroll the page under a pointer that stands still.
+      return measure()
     }
     const active = document.activeElement
     if (!row || (active && active !== document.body && !active.matches(':disabled'))) return
     const target = document.getElementById(titleId(row)) ?? document.getElementById(TOP)
     target?.focus({ preventScroll: true })
-  }, [guard, state])
+  }, [measure, state])
 
   const read = useCallback(async () => {
     const seq = ++sequence.current
@@ -101,7 +125,7 @@ function useRequests() {
     try {
       dispatch({ type: 'readDone', seq, list: await core.access() })
     } catch (error) {
-      dispatch({ type: 'readFailed', seq, denied: isDenied(error) })
+      dispatch({ type: 'readFailed', seq, denied: isDenied(error), address: isAddressRefused(error) })
     }
   }, [dispatch])
 
@@ -132,23 +156,27 @@ function useRequests() {
   }, [dispatch, read])
 
   // After every render, and when only a part of the page changed its size.
-  const measure = useCallback(() => {
-    const page = document.getElementById(TOP)
-    if (!page) return
-    const { left, top } = page.getBoundingClientRect()
-    guard.measure(
-      [...page.querySelectorAll('[data-row-button]')].map((button) => {
-        const place = button.getBoundingClientRect()
-        return { button, x: place.left - left, y: place.top - top }
-      })
-    )
-  }, [guard])
   useLayoutEffect(measure)
   useEffect(() => {
     const observer = new ResizeObserver(measure)
     observer.observe(document.getElementById(TOP)!)
-    return () => observer.disconnect()
-  }, [measure])
+    // The browser reports a scroll after the layout that caused it, which was measured by then.
+    document.addEventListener('scroll', scrolled, { capture: true, passive: true })
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('scroll', scrolled, { capture: true })
+    }
+  }, [measure, scrolled])
+
+  /**
+   * Whether a click may act. What moved without a render, such as a banner above the page, counts here too. A click can
+   * come before the event of the scroll that led to it.
+   */
+  function aimed(click: { currentTarget: object; detail: number }): boolean {
+    if (scrollOffset() === offset.current) measure()
+    else scrolled()
+    return guard.allows(click.currentTarget, click.detail)
+  }
 
   /** One owner decision, on the row as this render shows it. It is never sent again by this page. */
   async function decide(row: AccessRow, action: AccessAction) {
@@ -165,13 +193,14 @@ function useRequests() {
       await core.decideAccess(id, action, body)
     } catch (error) {
       // A 401 withdraws the page through the credential feed, unless another sign-in has replaced that credential.
-      if (isAddressRefused(error)) dispatch({ type: 'refused' })
+      if (isAddressRefused(error)) dispatch({ type: 'refused', address: true })
       // Only a 4xx says that nothing was decided.
       result = error instanceof CoreError && error.status < 500 ? { refused: error.code } : 'unknown'
     }
+    // Without a credential the next read is the one after the sign-in. Another sign-in may have sent that one already.
+    const again = readIsOut(current.current)
     dispatch({ type: 'answered', id, seq, result })
-    // Without a credential the next read is the one after the sign-in.
-    if (!current.current.denied) void read()
+    if (again || !current.current.denied) void read()
   }
 
   function open(id: string, action: 'approve' | 'block' | 'revoke') {
@@ -188,7 +217,7 @@ function useRequests() {
     dispatch({ type: 'close', id })
   }
 
-  return { state, dispatch, read, decide, open, review, close, guard }
+  return { state, dispatch, read, decide, open, review, close, aimed }
 }
 
 type Requests = ReturnType<typeof useRequests>
@@ -200,19 +229,16 @@ function time(iso: string) {
 const labelOf = (row: AccessRow, action: AccessAction) =>
   action === 'approve' && row.kind === 'group' ? 'Approve Mentions' : labels[action]
 
+/** A button that sends a decision is another one for each version of its row, so that a held key never crosses over. */
+const versionKey = ({ state }: Requests, row: AccessRow) => `${row.nonce} ${state.list?.policyRevision}`
+
 /** A button of a row: a pointer has to find it where it has been for a moment. */
 function RowButton({
   requests,
   onPress,
   ...props
 }: Omit<ComponentProps<typeof Button>, 'onClick'> & { requests: Requests; onPress: () => void }) {
-  return (
-    <Button
-      {...props}
-      data-row-button=""
-      onClick={(click) => requests.guard.allows(click.currentTarget, click.detail) && onPress()}
-    />
-  )
+  return <Button {...props} data-row-button="" onClick={(click) => requests.aimed(click) && onPress()} />
 }
 
 /** The characters and preview of one review, with its one approval button. */
@@ -365,6 +391,7 @@ function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; ca
       </p>
       <div className="flex flex-wrap gap-2">
         <RowButton
+          key={versionKey(requests, row)}
           requests={requests}
           size="sm"
           variant="danger"
@@ -470,7 +497,7 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
               <div className="flex flex-wrap gap-2">
                 {actions.map((action) => (
                   <RowButton
-                    key={action}
+                    key={action === 'decline' || action === 'unblock' ? action + versionKey(requests, row) : action}
                     requests={requests}
                     id={buttonId(id, action)}
                     size="sm"
@@ -527,7 +554,9 @@ function Managed() {
         <div role="alert" className="flex flex-wrap items-center gap-3">
           <p className="m-0 text-down">
             {state.denied
-              ? 'The owner credential was refused. Sign in to see the requests.'
+              ? state.address
+                ? 'The core refused the address of this page. Open the dashboard with aira dashboard, then retry.'
+                : 'The owner credential was refused. Sign in to see the requests.'
               : 'The requests could not be read. Nothing can be decided until they are.'}
           </p>
           <Button size="sm" variant="outline" onClick={() => void requests.read()}>

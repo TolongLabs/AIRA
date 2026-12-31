@@ -310,10 +310,11 @@ request.
   `policyRevision` that it was opened with, or that the read after its refusal brought. Once the list has
   brought others, the review keeps the choice, its approval button is gone, and only **Review Again** starts a new review
   of the row as it is now, also when the old values return. A pointer does nothing on a button of a row that has moved
-  or appeared within the last half second, so the second click of a double click cannot decide what came under it. A
-  button that stayed in its place always works, and so does the keyboard. A 5xx answer or a lost response is an unknown
-  result: the row allows no action until a read that started afterwards succeeds. An older read never replaces a newer
-  one.
+  in the window or appeared within the last half second, unless the owner scrolled it there, so the second click of a
+  double click cannot decide what came under it. A button that stayed in its place always works, and so does the
+  keyboard. A key held on a button that sends a decision sends nothing once the row has another version. A 5xx answer
+  or a lost response is an unknown result: the row allows no action until a read that started afterwards succeeds. An
+  older read never replaces a newer one.
 
 ## Activation
 

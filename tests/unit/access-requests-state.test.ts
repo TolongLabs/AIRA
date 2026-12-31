@@ -11,6 +11,7 @@ import {
   overtaken,
   type RequestsEvent,
   type RequestsState,
+  readIsOut,
   reduce,
   refusalText,
   sections,
@@ -200,6 +201,61 @@ describe('Requests page state', () => {
     expect(state.said).toHaveLength(2)
     expect(new Set(state.said.map((each) => each.n)).size).toBe(2)
     expect(new Set(state.said.map((each) => each.text)).size).toBe(1)
+  })
+
+  it('keeps every result that arrives before the page draws', () => {
+    const ids = Array.from({ length: 12 }, (_, n) => 'r' + n)
+    const state = run(
+      loaded(...ids.map((id) => row(id))),
+      ...ids.map((id, n) => send('decline', n + 2, id)),
+      ...ids.map((id, n): RequestsEvent => ({ type: 'answered', id, seq: n + 2, result: 'ok' }))
+    )
+    expect(state.said).toHaveLength(12)
+  })
+
+  it('keeps the news of a refused decision through a further refusal, and reads again', () => {
+    const state = run(
+      loaded(row('a')),
+      send('decline', 2),
+      { type: 'refused' },
+      // Another sign-in has started its read when the old decision is refused.
+      { type: 'readStarted', seq: 3 },
+      { type: 'answered', id: 'a', seq: 2, result: { refused: 'owner_token_required' } },
+      { type: 'refused' }
+    )
+    expect(last(state)).toContain('the decision was not sent')
+    const next = reduce(state, { type: 'readStarted', seq: 4 })
+    const read = reduce(next, { type: 'readDone', seq: 4, list: { policyRevision: 'p1', requests: [row('a')] } })
+    expect(read.denied).toBe(false)
+    expect([...allowed(read, read.list!.requests[0]!, NOW)]).toContain('decline')
+  })
+
+  it('knows that an answer overtakes the read of another sign-in', () => {
+    const signedOut = run(loaded(row('a')), send('decline', 2), { type: 'refused' })
+    // Nothing is read until the sign-in.
+    expect(readIsOut(signedOut)).toBe(false)
+    const other = reduce(signedOut, { type: 'readStarted', seq: 3 })
+    expect(readIsOut(other)).toBe(true)
+    expect(readIsOut(reduce(other, { type: 'answered', id: 'a', seq: 2, result: 'unknown' }))).toBe(false)
+  })
+
+  it('names a mention for a group whose row is gone before the answer', () => {
+    const state = run(
+      loaded(row('a', { kind: 'group' })),
+      { type: 'open', id: 'a', action: 'approve' },
+      { type: 'choose', id: 'a', choice: pack },
+      send('approve', 2),
+      { type: 'readStarted', seq: 3 },
+      { type: 'readDone', seq: 3, list: { policyRevision: 'p1', requests: [] } },
+      { type: 'answered', id: 'a', seq: 2, result: 'ok' }
+    )
+    expect(last(state)).toContain('mention AIRA')
+  })
+
+  it('tells a refused address from a refused credential', () => {
+    const address = run(loaded(row('a')), { type: 'refused', address: true })
+    expect(address).toMatchObject({ denied: true, address: true })
+    expect(reduce(address, { type: 'refused' })).toMatchObject({ denied: true, address: false })
   })
 
   it('never holds back what ends access when the request changed', () => {
