@@ -9,13 +9,15 @@ export function FormSelect<T extends string>({
   onChange,
   placeholder,
   disabled,
-  id
+  id,
+  describedBy
 }: {
   label: string
   value: T
   options: readonly { value: T; label: string; disabled?: boolean }[]
   onChange: (value: T) => void
   id?: string
+  describedBy?: string
   disabled?: boolean
   placeholder?: string
 }) {
@@ -28,7 +30,7 @@ export function FormSelect<T extends string>({
         if (option) onChange(option.value)
       }}
     >
-      <Select.Trigger className="dashboard-select" aria-label={label} id={id}>
+      <Select.Trigger className="dashboard-select" aria-label={label} aria-describedby={describedBy} id={id}>
         <Select.Value placeholder={placeholder} />
         <Select.Icon asChild>
           <ChevronDown size={16} />

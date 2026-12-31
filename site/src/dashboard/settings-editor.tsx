@@ -317,6 +317,30 @@ export function ModelEditor({
                 }
                 fields={legacy ? [] : ['model', 'effort', 'deepEffort', ...(!wrapper ? (['baseUrl'] as const) : [])]}
                 value={(k) => get(role + '.' + k)}
+                mark={(k) => {
+                  if (k === 'provider')
+                    return {
+                      required: true,
+                      hint: `Set its key, ${role === 'main' ? 'LLM_API_KEY' : 'LLM_FALLBACK_API_KEY'}, on the Credentials tab.`
+                    }
+                  if (k === 'effort')
+                    return { required: false, hint: `Empty uses ${wrapper ? 'medium' : 'the model default'}.` }
+                  if (k === 'deepEffort') return { required: false, hint: 'Empty uses the normal effort.' }
+                  if (k === 'model' && wrapper) return { required: false, hint: 'Empty uses the Claude Code default.' }
+                  // An origin is shown as a placeholder only, so the field is empty while the saved address stands.
+                  const hidden =
+                    k === 'baseUrl' &&
+                    fields[role + '.baseUrl']?.value === undefined &&
+                    fields[role + '.baseUrl']?.display !== 'Not set'
+                  return {
+                    required: true,
+                    hint: hidden
+                      ? 'Leave it untouched to keep the saved address, which is not shown.'
+                      : role === 'fallback'
+                        ? 'The fallback runs only with a model ID and an endpoint.'
+                        : undefined
+                  }
+                }}
                 placeholder={(k) =>
                   k === 'baseUrl'
                     ? fields[role + '.baseUrl']?.display

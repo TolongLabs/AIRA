@@ -223,6 +223,17 @@ The standalone form offers **Anthropic** and **OpenAI-Compatible** as providers.
 Anthropic with its public endpoint and names it as the recommended choice; nothing is saved until the owner saves. The
 primary model comes first, and the fallback stays off until the owner turns it on.
 
+Each field of a role that is on says **Required** or **Optional** beside its label. The word and the field's hint
+are the control's accessible description, and so are the hints of the provider, image switch, API key and prices.
+
+| Field                                          | Mark     | Hint Says What Empty Means                                          |
+| ---------------------------------------------- | -------- | ------------------------------------------------------------------- |
+| API provider, Model ID, API endpoint, API key  | Required | A saved key or a hidden saved endpoint stays when left empty        |
+| Model ID on the core Claude Code runner (host) | Optional | The Claude Code default model                                       |
+| Normal effort                                  | Optional | The model default, or `medium` on the core Claude Code runner       |
+| Deep effort                                    | Optional | The normal effort                                                   |
+| Input, output and cached price                 | Optional | 0, so the monthly cap can miss calls whose provider reports no cost |
+
 One save writes one revision with all roles. Changing one role sends the other roles as they were read, so a save never
 resets a setting that the owner did not change. An empty credential field keeps the saved value; removing it is a
 separate switch. A credential never returns to the page.

@@ -980,11 +980,14 @@ export function Toggle({
   onChange,
   label,
   hint,
-  disabled
+  disabled,
+  describedBy
 }: {
   checked: boolean
   onChange: (v: boolean) => void
   label: string
+  /** The id of a hint that stands outside this label. */
+  describedBy?: string
   /** The sentence that says what OFF means. Aligned under the label, not the
       switch: every caller used to hand-roll this as a sibling <p>, which
       started at the row's left edge and so sat under the track rather than
@@ -998,6 +1001,7 @@ export function Toggle({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-describedby={describedBy}
         disabled={disabled}
         onClick={() => !disabled && onChange(!checked)}
         className={cn(

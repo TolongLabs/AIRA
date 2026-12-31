@@ -89,6 +89,11 @@ island that is 36 pixels tall and visually thin, with 44-pixel hit areas and a 1
 bottom inset. The island only offers actions relevant to its table and dismisses when
 selection clears. A table without a bulk action shows no checkboxes.
 
+## Field Marks
+
+A form that mixes needed and free fields says **Required** or **Optional** beside each label, in words. The hint
+below the field says what an empty value means. Both are the control's accessible description.
+
 ## Surfaces, layout, and modality
 
 Appearance lives at /system/appearance for the dashboard owner and device, not per chat.

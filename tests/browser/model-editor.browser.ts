@@ -1917,3 +1917,57 @@ it('does not say that saved changes are waiting after a lost host Apply answer',
     expect(await page.getByText(/Saved changes are waiting/).count()).toBe(0)
     await page.getByText('The last change is unconfirmed. Refresh to read the host again.').waitFor()
   }))
+
+const priceHint = 'Optional USD per million tokens. Empty counts as 0, so the monthly cap can miss calls.'
+
+it('marks every field of a role that is on as required or optional, in its description', () =>
+  applied(async (page) => {
+    for (const role of ['main', 'fallback']) {
+      const described = (kind: 'textbox' | 'combobox', name: string, description: string) =>
+        group(page, role).getByRole(kind, { name, description, exact: true }).waitFor()
+      await described('combobox', 'API provider', 'Required')
+      await described('textbox', 'Model ID', 'Required')
+      await described('textbox', 'API endpoint', 'Required')
+      await described('textbox', 'Normal effort', 'Optional Empty uses the model default.')
+      await described('textbox', 'Deep effort', 'Optional Empty uses the normal effort.')
+      for (const name of ['Input price', 'Output price', 'Cached price']) await described('textbox', name, priceHint)
+      const key = secret(page, role)
+      expect(await describedText(key)).toBe('Required Empty keeps the saved key. Never shown back.')
+      await group(page, role)
+        .getByRole('switch', { description: /^Enable only if the model accepts images/ })
+        .waitFor()
+    }
+    // A role that is off asks for nothing.
+    await toggle(page, 'Use a fallback model').click()
+    expect(
+      await group(page, 'fallback')
+        .getByText(/^(Required|Optional)$/)
+        .count()
+    ).toBe(0)
+    await toggle(page, 'Use a media model').click()
+    const media = page.getByRole('group', { name: 'Media Model', ...exact })
+    await media.getByRole('textbox', { name: 'Model ID', description: 'Required', exact: true }).waitFor()
+    expect(await describedText(media.getByLabel('API key', exact))).toBe('Required Never shown back.')
+  }))
+
+it('marks the fields of the host route editor', () =>
+  onHost('current', async (page) => {
+    await page.getByRole('button', { name: 'Edit reply routes' }).click()
+    const described = (kind: 'textbox' | 'combobox', name: string, description: string | RegExp) =>
+      group(page, 'main').getByRole(kind, { name, description, exact: true }).waitFor()
+    await described('combobox', 'API provider', 'Required Set its key, LLM_API_KEY, on the Credentials tab.')
+    await described('textbox', 'Model ID', 'Required')
+    await described('textbox', 'API endpoint', 'Required')
+    await described('textbox', 'Normal effort', 'Optional Empty uses the model default.')
+    await described('textbox', 'Deep effort', 'Optional Empty uses the normal effort.')
+    await choice(page, 'main', 'Route').click()
+    await page.getByRole('option', { name: 'AIRA router', exact: false }).waitFor()
+  }))
+
+const describedText = (control: ReturnType<Page['getByLabel']>) =>
+  control.evaluate((el) =>
+    (el.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .map((id: string) => el.ownerDocument.getElementById(id)?.textContent ?? '')
+      .join(' ')
+  )
