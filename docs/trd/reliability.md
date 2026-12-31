@@ -148,6 +148,20 @@ a reply.
   leases and closes the database. See [Persistence](storage.md#shutdown). Drain starts each queued batch at once,
   then waits for the running turns or the grace timeout.
 
+## Social Link Check
+
+With `social.check.enabled` true, the core runs the [live cases](harness.md#social-link-check) once a week, as a
+`job_run` of kind `social_check`. It is off by default, so an installation sends no such request unasked. A standby
+core does not run it. It starts after the service is ready and never delays a reply or shutdown.
+
+- It skips paid cases. It reads a missed case once more after 10 minutes.
+- A type is a platform and a case `type`. It fails when one of its cases ends `fail` twice.
+- It raises one `social_check` alert when a type that passed in the last finished run now fails. The alert's log line
+  names each platform and type. `alerts.jsonl` holds the kind and time only.
+- A `gone` case raises no alert. It logs `social.check_needs_link`, and the type keeps its last result.
+- The next run starts 7 days after the last one that ended `ok` or `failed`. A stop ends a run as `interrupted`, and
+  the next start runs it again.
+
 ## Operator Alerts
 
 An alert is a durable JSON line appended to `alerts.jsonl` on the data volume, plus a failure record.
@@ -156,7 +170,7 @@ alert kind and timestamp, never message text or identity. Alerts are rate limite
 in both, as below.
 Spend alerts are raised when a recorded call crosses 80% or 100% of the monthly budget. Unmarked gateway
 requests raise a binding alert. Start-up faults raise a deploy health alert when storage is available. Kinds: invalid pack or binding, auth failure on a model role, breaker open, memory job failed
-after its last retry, feedback sync failure, spend at 80% and 100%, migration or deploy health failure.
+after its last retry, feedback sync failure, a social link type that stopped working, spend at 80% and 100%, migration or deploy health failure.
 
 `social_layout` reports a post page that holds the post and that AIRA could not read. It is raised from the first case,
 also when a later reader opens the post, with the failure kind `media_unreadable`. Its line also names the `platform`, `linkType` and `reader`, and never a URL,
@@ -164,13 +178,14 @@ post ID, chat ID or text. Its rate limit is per platform and link type.
 
 ## Configuration
 
-| Key                  | Default             | Effect                                                        |
-| -------------------- | ------------------- | ------------------------------------------------------------- |
-| `turn.batchMs`       | 1500                | Window that merges quick messages                             |
-| `shutdown.graceMs`   | 20000               | Time for running turns at shutdown                            |
-| `alerts.minGapMs`    | 900000              | Minimum gap between alerts of one kind                        |
-| `records.windowDays` | Set in `config.yml` | Window rows older than this are not read                      |
-| `maxWindowMessages`  | 40                  | Cap on window rows read per turn; the app leaves this default |
+| Key                    | Default             | Effect                                                        |
+| ---------------------- | ------------------- | ------------------------------------------------------------- |
+| `turn.batchMs`         | 1500                | Window that merges quick messages                             |
+| `shutdown.graceMs`     | 20000               | Time for running turns at shutdown                            |
+| `alerts.minGapMs`      | 900000              | Minimum gap between alerts of one kind                        |
+| `social.check.enabled` | false               | The weekly [social link check](#social-link-check)            |
+| `records.windowDays`   | Set in `config.yml` | Window rows older than this are not read                      |
+| `maxWindowMessages`    | 40                  | Cap on window rows read per turn; the app leaves this default |
 
 Code lives in `src/turn/pipeline.ts` (queueing, admission, batching, deadlines), `src/turn/deliver.ts` (the
 delivery rule), `src/turn/window.ts` (claims and reads), and `src/storage/turns.ts` (inbound rows, open and close).

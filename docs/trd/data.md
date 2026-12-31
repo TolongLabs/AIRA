@@ -61,6 +61,9 @@ Record tables and logs never hold a WhatsApp id. Code maps each one to an intern
 
 Chats, subjects and display names live in `src/settings/chats.ts`.
 
+The weekly [social link check](reliability.md#social-link-check) keeps its last result in its `job_run` row: `counts`
+maps `platform:type` to 1 for a pass and 0 for a fail. It adds no table.
+
 ## Settings Hierarchy
 
 A setting is resolved through three levels. The nearest level that has a value wins.

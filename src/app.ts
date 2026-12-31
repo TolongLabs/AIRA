@@ -53,6 +53,7 @@ import {
   createSystemOneTurnJudge,
   modelRecordContext
 } from './judge/systemone.js'
+import { createSocialSchedule } from './live/social-schedule.js'
 import { createAutofetch } from './media/autofetch.js'
 import { createGeminiWatcher, type MediaWatcher } from './media/gemini-watcher.js'
 import { DEFAULT_MEDIA_LIMITS } from './media/limits.js'
@@ -676,6 +677,12 @@ export async function createApp(options: AppOptions): Promise<App> {
     viewer.setYtDlpAvailable(extractorAvailable)
     replyReader.setYtDlpAvailable(extractorAvailable)
     if (!extractorAvailable) logger.warn('social.extractor_off', { platform: 'yt-dlp', reason: 'binary_missing' })
+    if (!standby && config.social.check.enabled) {
+      const settings = { ...config.social, mirrors: socialMirrors }
+      const check = createSocialSchedule({ storage, settings, extractorAvailable, alerter, logger, redactor, now })
+      jobStarts.push(check.start)
+      closers.push(check.stop)
+    }
     const hostDataDir = config.gateway.hostDataDir === '' ? paths.root : config.gateway.hostDataDir
     // Social downloads keep user agent and referrer on the asset origin and carry no cookies.
     const compressVideo = createVideoCompressor()

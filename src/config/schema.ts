@@ -305,7 +305,9 @@ export const configSchema = z.strictObject({
       maxTextChars: z.number().int().min(1).default(1500),
       maxReplies: z.number().int().min(1).max(50).default(5),
       maxReplyChars: z.number().int().min(1).default(280),
-      ytDlpPath: z.string().min(1).default('yt-dlp')
+      ytDlpPath: z.string().min(1).default('yt-dlp'),
+      // The weekly social link check (docs/trd/reliability.md#social-link-check).
+      check: z.strictObject({ enabled: z.boolean().default(false) }).prefault({})
     })
     .prefault({}),
   // Report PDF renderer (docs/trd/research.md#the-renderer).

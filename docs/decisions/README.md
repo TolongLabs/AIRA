@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 186 records, in ID order.
+social readers. 187 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -267,6 +267,7 @@ social readers. 186 records, in ID order.
 | ADR-0268 | 2027-01-01 | [Give a Threads Page up to Five Seconds][ADR-0268]                                      | Accepted                                                      |
 | ADR-0269 | 2027-01-01 | [Let the Claiming Turn Answer an Earlier Message][ADR-0269]                             | Accepted                                                      |
 | ADR-0270 | 2027-01-01 | [Ship Codex and OpenCode Hooks as Files to Copy][ADR-0270]                              | Accepted                                                      |
+| ADR-0271 | 2027-01-01 | [Check Social Links on the Host, Not in CI][ADR-0271]                                   | Accepted                                                      |
 | ADR-0272 | 2027-01-01 | [Tell an Unreadable Post Page From a Missing Post][ADR-0272]                            | Accepted                                                      |
 | ADR-0273 | 2027-01-01 | [Read X Posts Through vxTwitter Second][ADR-0273]                                       | Accepted                                                      |
 | ADR-0274 | 2027-01-01 | [Read the Reddit Archive After a Rate Limit][ADR-0274]                                  | Accepted                                                      |
@@ -454,6 +455,7 @@ social readers. 186 records, in ID order.
 [ADR-0268]: 0268-give-a-threads-page-up-to-five-seconds.md
 [ADR-0269]: 0269-let-the-claiming-turn-answer-an-earlier-message.md
 [ADR-0270]: 0270-ship-codex-and-opencode-hooks-as-files-to-copy.md
+[ADR-0271]: 0271-check-social-links-on-the-host-not-in-ci.md
 [ADR-0272]: 0272-tell-an-unreadable-post-page-from-a-missing-post.md
 [ADR-0273]: 0273-read-x-posts-through-vxtwitter-second.md
 [ADR-0274]: 0274-read-the-reddit-archive-after-a-rate-limit.md

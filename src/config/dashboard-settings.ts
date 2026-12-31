@@ -120,7 +120,8 @@ const fields = {
     maxTextChars: 'value',
     maxReplies: 'value',
     maxReplyChars: 'value',
-    ytDlpPath: 'presence'
+    ytDlpPath: 'presence',
+    check: { enabled: 'value' }
   },
   render: {
     typstPath: 'presence',

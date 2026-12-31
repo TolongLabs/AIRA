@@ -20,6 +20,7 @@ export type AlertKind =
   | 'storage'
   | 'turn_interrupted'
   | 'social_layout'
+  | 'social_check'
 
 export interface Alerter {
   /** Raises one alert. Returns false when the same kind was raised less than minGapMs ago. */
@@ -68,7 +69,9 @@ export function createAlerter(options: {
                           ? 'storage_error'
                           : kind === 'agents_delivery_stuck' || kind === 'agents_adapter_silent'
                             ? 'transient'
-                            : kind
+                            : kind === 'social_check'
+                              ? 'tool_error'
+                              : kind
       options.storage?.tx((db) =>
         insertFailure(
           db,
