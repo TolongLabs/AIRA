@@ -734,3 +734,21 @@ describe('the other form from the session', () => {
     expect(h.of('message')).toEqual([])
   })
 })
+
+describe('the pair of an activation that did not finish', () => {
+  it('stays on a report by one form while both records name it', async () => {
+    const h = harness()
+    h.list()
+    h.gate.receive({ type: 'load', requestId: 'r', epoch: 3, kind: 'dm', address: PHONE, lid: LID })
+    ;(h.gate.inbound as (...args: unknown[]) => void)(
+      'notify',
+      { key: { remoteJid: LID, fromMe: false, id: 'one' }, messageTimestamp: NOW, message: { conversation: 'hi' } },
+      ACCOUNT,
+      records(pair(PHONE, LID))
+    )
+    await settle()
+    expect(h.of('report')).toEqual([expect.objectContaining({ address: LID, twin: PHONE })])
+    expect(h.of('report')[0]).not.toHaveProperty('conflict')
+    expect(h.of('message')).toEqual([])
+  })
+})
