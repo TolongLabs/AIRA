@@ -93,10 +93,19 @@ function isReportableFailure(attempt: ChainAttempt): boolean {
   return !SILENT_FALLBACK_READERS.has(attempt.readerId)
 }
 
+/** What a silent page reader learned from the page itself. It outranks the next reader's failure. */
+function pageFinding(outcome: Extract<ChainOutcome, { status: 'failed' }>): string | undefined {
+  return outcome.attempts.find(
+    (attempt) =>
+      attempt.reason === 'unrecognised_layout' ||
+      (attempt.readerId === 'instagram.page' && attempt.reason === 'missing_post')
+  )?.reason
+}
+
 /** The first reportable reason an attempt gave. Silent fallback readers stay internal so the next reader reports. */
 function reasonOf(outcome: Extract<ChainOutcome, { status: 'failed' }>): string {
-  // A silent page reader's finding outranks the next reader's failure.
-  if (outcome.attempts.some((attempt) => attempt.reason === 'unrecognised_layout')) return 'unrecognised_layout'
+  const finding = pageFinding(outcome)
+  if (finding) return finding
   const reason = outcome.attempts.find(isReportableFailure)?.reason
   return reason && reason !== 'age_restricted' ? reason : 'no_post_data'
 }
@@ -344,8 +353,7 @@ export class SocialPostViewer {
         ...(gate ? { reason: gate } : {})
       })
       if (outcome.status === 'failed') {
-        const layout = reasonOf(outcome) === 'unrecognised_layout'
-        const reason = gate ?? (controller.signal.aborted && !layout ? 'timeout' : reasonOf(outcome))
+        const reason = gate ?? (controller.signal.aborted && !pageFinding(outcome) ? 'timeout' : reasonOf(outcome))
         if (reason === 'age_restricted') this.setCached(cacheKey(resolved), { reason })
         this.logLookup(requested.platform, 'failed', outcome.attempts, reason)
         return {

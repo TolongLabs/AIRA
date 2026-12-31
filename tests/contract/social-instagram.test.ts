@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { causeFor } from '../../src/media/failure-cause.js'
 import { createLinkReader } from '../../src/media/link-intake.js'
@@ -720,5 +721,53 @@ describe('gated Instagram posts', () => {
       <meta property="og:title" content="Example User on Instagram: &quot;Other&quot;">
     </head>${gatedBlock('XIGPolarisImageMedia')}</html>`
     expect(parseInstagramPageResult(html, reelTarget, 1500)).toEqual({ status: 'gated' })
+  })
+})
+
+// The route object of real signed-out pages (1 Jan 2027), with the id replaced. The unavailable fixture is the page of
+// a made-up id. No second restricted Reel was found, so the restricted one is that page with the two field values the
+// restricted Reel of #698 gave.
+describe("Instagram's error route", () => {
+  const fixture = (name: string) =>
+    readFileSync(new URL(`../fixtures/social/instagram-${name}.html`, import.meta.url), 'utf8')
+  const target = parseSocialPostUrl('https://www.instagram.com/reel/AbCdEfGhIjK/')!
+  const other = parseSocialPostUrl('https://www.instagram.com/reel/Other000000/')!
+
+  it('reads a numeric restricted_age as an age restriction', () => {
+    expect(parseInstagramPageResult(fixture('restricted'), target, 1500)).toEqual({
+      status: 'gated',
+      reason: 'age_restricted'
+    })
+  })
+
+  it('reads an error route with both fields null as unavailable', () => {
+    expect(parseInstagramPageResult(fixture('unavailable'), target, 1500)).toEqual({ status: 'unavailable' })
+  })
+
+  it.each(['restricted', 'unavailable'])('ignores a %s route that names another post', (name) => {
+    expect(parseInstagramPageResult(fixture(name), other, 1500)).toEqual({ status: 'none' })
+  })
+
+  it('counts restricted_age only inside the error route', () => {
+    const elsewhere = `<script>{"restricted_age":13}</script><script type="application/json" data-sjs>${JSON.stringify({
+      url: '/reel/AbCdEfGhIjK/',
+      restricted_age: 13
+    })}</script>`
+    expect(parseInstagramPageResult(elsewhere, target, 1500)).toEqual({ status: 'none' })
+  })
+
+  it.each([
+    ['restricted', 'age_restricted', 0],
+    ['unavailable', 'missing_post', 1]
+  ])('records a %s Reel as %s', async (name, reason, extractions) => {
+    const runExtractor = vi.fn(async () => ({ reason: 'exit_1' }))
+    const viewer = buildViewer(settings, {
+      fetcher: vi.fn(async () => new Response(fixture(name))),
+      runExtractor,
+      lookup: async () => ['8.8.8.8'],
+      warn: vi.fn()
+    })
+    expect(await viewer.lookup(target)).toMatchObject({ status: 'failed', reason })
+    expect(runExtractor).toHaveBeenCalledTimes(extractions)
   })
 })

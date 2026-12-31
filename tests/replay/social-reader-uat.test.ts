@@ -368,6 +368,20 @@ describe('#581 Instagram reader consumers', () => {
     expect(download).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['restricted', 'age_restricted', age],
+    ['unavailable', 'missing_post', neutral]
+  ])("explains Instagram's %s error route once, with no age or deletion claim", async (name, reason, answer) => {
+    const fixture = readFileSync(join(import.meta.dirname, `../fixtures/social/instagram-${name}.html`), 'utf8')
+    page(fixture.replaceAll('AbCdEfGhIjK', code))
+    const service = await setup()
+    expect(await service.reply(reel)).toBe(answer)
+    expect(await service.offer(reel)).toEqual({ media: [], notice: answer })
+    expect(service.offers()).toMatchObject([{ reason }])
+    for (const prompt of service.prompts) expect(prompt).not.toMatch(/13|deleted/)
+    expect(download).not.toHaveBeenCalled()
+  })
+
   it('keeps a verified gated caption and never sends the cover', async () => {
     page(`<head><meta property="og:url" content="${reel}">
       <meta property="og:title" content="Fixture on Instagram: &quot;${caption}&quot;">

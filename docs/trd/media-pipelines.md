@@ -522,8 +522,12 @@ search results must respect host exclusions before retrieving or passing content
   post in the same Meta shape as Threads (`xig_polaris_media`); when the page holds no post (removed or refused), yt-dlp
   reads it. A gated post (`if_not_gated_logged_out` is null for the linked code) still shows its author and caption in
   the page's metadata. The reader takes only those two, never the cover, so the lookup is partial with media missing.
-  For a Reel, check the signed-out page's active error view even when the wrapper is missing. Accept only an
-  explicit age restriction for the requested post, including one in the data used to render its error screen.
+  For a Reel, first read Instagram's error route in the page data: `pageID` `httpErrorPage`, `page_type` `MEDIA` and
+  a route `url` that names the requested Reel. A numeric `restricted_age` there is an age restriction. With
+  `restricted_age` and `failure_reason` both `null`, the Reel is unavailable and records `missing_post`; yt-dlp still
+  runs, and its failure does not replace the reason. Then check the page's active error view, even when the wrapper is
+  missing. Accept only an explicit age restriction for the requested post, including one in the data used to render its
+  error screen.
   Inspect at most 4 MiB and 64 levels of the public error view. Read active, route-bound rendering data
   without running page scripts. Never infer a restriction from a route, a status, a caption, hidden
   translations, or a failed extractor. Stop media
