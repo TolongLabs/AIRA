@@ -170,8 +170,9 @@ AIRA can run its own WhatsApp connection, without a Hermes installation. Use a *
 AIRA, not your own. An installation uses either this runtime or [your own Hermes profile](#attach-hermes-deliberately),
 never both.
 
-> **WhatsApp Can Restrict Automated Accounts.** You can lose the number, so use one that you can do without. The
-> evidence so far uses a simulated WhatsApp: pairing with a real phone and live delivery are unverified.
+> **WhatsApp Can Restrict Automated Accounts.** You can lose the number, so use one that you can do without. Tested on
+> real WhatsApp with one account, one person and one group, text only: pairing, approval, a reply, revoke and a group
+> mention.
 
 1. Read the plan. It changes nothing in the installation:
 
