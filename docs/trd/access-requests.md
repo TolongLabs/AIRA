@@ -281,8 +281,10 @@ request.
   not listed, and `revoked` ones only with the reason `membership_unverified`, under **Approved Chats**. An empty
   section says so in one line, and a failed read is never shown as empty.
 - **Row:** the verified number first, then the name in quotation marks with the words "Name on WhatsApp", the first and
-  last message time, the expiry and the state. The page never shows message content, because none exists. It keeps
-  numbers and names out of the URL, the document title, storage, notifications and errors.
+  last message time, the expiry and the state. A chat without a verified or stored number also shows a reference, the
+  last six characters of its random request id, so that two such chats differ. The page never shows message content,
+  because none exists. It keeps numbers and names out of the URL, the document title, storage, notifications and
+  errors.
 - **Approve DM** opens the decision dialog as a review and writes nothing. The review names the number, offers the
   characters of [Starter Selection](site.md#starter-selection) with a preview, and says: "Only this private chat is
   approved. Nothing is sent, and earlier messages stay unanswered." Its **Approve DM** button sends the one decision.
@@ -308,14 +310,18 @@ request.
   nothing behind it can be used, so a list that moves puts no other decision under the pointer. Sending closes it.
 - **One Version:** the dialog belongs to the address, `nonce` and `policyRevision` that it was opened with. Once the
   list has brought others, its decision button is gone, and only **Review Again** takes the row as it is now, also when
-  the old values return. When the row no longer allows the decision, the dialog closes and the page says so.
-- **Settling Time:** the decision button is disabled for the first half second, and again after each change of what it
-  would send, so the second click of a double click never decides.
+  the old values return. When the row no longer allows the decision or the request expires, the dialog closes and the
+  page says so. While the list could not be read, the dialog says that and offers **Retry**.
+- **Settling Time:** the decision button is disabled for the first half second on a visible page, while the character
+  list is open, and for half a second after that list closed, after each change of what it would send and after the
+  page was hidden. So the second click of a double click never decides.
 - **Decisions:** every action uses the `nonce` and `policyRevision` of its dialog. A refusal is said in the row, and the
   page reads the list again. The character of a refused approval is still chosen when the owner opens the review again;
   after a character refusal it has to be chosen anew. The page never repeats a decision by itself, also not after a
   sign-in. A 5xx answer or a lost response is an unknown result: the row allows no action until a read that started
-  afterwards succeeds. An older read never replaces a newer one, and a refused read withdraws no newer one.
+  afterwards succeeds. An older read never replaces a newer one, and a read whose address was refused withdraws no
+  newer one. A refusal of the current owner credential always withdraws the page, whichever request met it: the
+  sign-in then reads the list again.
 
 ## Activation
 

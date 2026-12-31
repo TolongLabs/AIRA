@@ -66,12 +66,16 @@ export type RequestsEvent =
   /** The owner reviews the row again as it is now. The choice stays. */
   | { type: 'review' }
   | { type: 'close' }
+  | { type: 'expire'; now: number }
   | { type: 'choose'; choice: CoreCharacter }
   | { type: 'send'; seq: number; shown: Shown; now: number }
   | { type: 'answered'; id: string; seq: number; result: 'ok' | 'unknown' | { refused: string }; address?: boolean }
 
 /** The dialog as it was on screen when the owner clicked. */
-export type Shown = Pick<Decision, 'id' | 'action' | 'nonce' | 'policyRevision'>
+export type Shown = Pick<Decision, (typeof parts)[number]>
+
+/** All that a decision consists of. The core checks what is sent, and this page that it is what was on screen. */
+const parts = ['id', 'action', 'address', 'nonce', 'policyRevision', 'choice'] as const
 
 export const initial: RequestsState = {
   failed: false,
@@ -318,6 +322,11 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
     }
     case 'close':
       return state.dialog ? { ...state, dialog: undefined } : state
+    case 'expire': {
+      const row = state.dialog && rowOf(state.list, state.dialog.id)
+      if (!row || !expired(row, event.now)) return state
+      return { ...state, dialog: undefined, ...say(state, 'The request expired. Nothing was decided.') }
+    }
     case 'choose':
       if (state.dialog?.action !== 'approve') return state
       return { ...state, dialog: { ...state.dialog, choice: event.choice, refusal: undefined, rechoose: undefined } }
@@ -325,8 +334,7 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       const { dialog } = state
       const row = dialog && rowOf(state.list, dialog.id)
       if (!row || dialog.stale || !allowed(state, row, event.now).has(dialog.action)) return state
-      if ((['id', 'action', 'nonce', 'policyRevision'] as const).some((part) => event.shown[part] !== dialog[part]))
-        return state
+      if (parts.some((part) => event.shown[part] !== dialog[part])) return state
       const { id, action, choice } = dialog
       if (action === 'approve' && (!choice?.revision || dialog.rechoose)) return state
       return {
@@ -376,6 +384,13 @@ export function headingText(row: AccessRow): string {
   if (row.kind !== 'group') return numberText(row)
   const id = row.identity.address?.split('@')[0]
   return id ? `Group …${id.slice(-6)}` : 'Group No Longer Stored'
+}
+
+/** Tells rows apart that no number or group id names. It is the end of the request's random id. */
+export function referenceText(row: AccessRow): string | undefined {
+  const { address } = row.identity
+  const named = row.kind === 'group' ? address : address?.endsWith('@s.whatsapp.net')
+  return named ? undefined : row.requestId.slice(-6)
 }
 
 /** Untrusted text on one line, without the characters that reorder what surrounds them. */
