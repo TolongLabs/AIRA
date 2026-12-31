@@ -7,16 +7,15 @@ behavior, surfaces, type, and interaction rules so review and implementation sha
 
 ## Source of truth
 
-The Figma file above is the design authority and holds three pages: Rules, Design System,
-and Website. Rules states the principles and prohibitions behind every screen, Design System
-carries the reusable tokens, components, and states, and Website holds the owner dashboard
-and workflow states. The site starts directly on /overview. Where this file and Figma
-disagree, Figma wins.
+**The live dashboard is the current source.** Take colors, cards, controls and type from
+`site/src/dashboard/shell.css`, for new mockups and for code. This file holds the rules behind them. Where the Figma file
+differs from the live dashboard or from this file, Figma is out of date.
 
-The Website page is currently older than the live dashboard. Until
-[issue #619](https://github.com/TolongLabs/AIRA/issues/619) refreshes it, take colors, cards, controls and type
-from `site/src/dashboard/shell.css`, for both new mockups and code. New screens still need an approved Figma mockup
-first.
+The Figma file above holds three pages: Rules, Design System and Website. Its Website page still shows an older
+dashboard. When [issue #619](https://github.com/TolongLabs/AIRA/issues/619) has redrawn its screens, Figma becomes the
+authority again, and this section says so. From then on, a change to the look of the dashboard updates Figma too.
+
+New screens still need an approved Figma mockup first.
 
 ## Canvas and shell
 
@@ -164,7 +163,7 @@ The [official shadcn Field][shadcn-field] documentation defines the field, label
 and error composition used by every form. The [shadcnstudio bento grid][bento-grid] reference
 informs the shared-gutter card arrangements behind overview and diagnostics. The
 [ruucm/shadergradient][shadergradient] repository is the source for the optional gradient
-layer. Figma remains the visual authority; these references define component behavior behind
+layer. The live tokens remain the visual authority; these references define component behavior behind
 the visuals.
 
 [aira-figma]: https://www.figma.com/design/dKIeSHnu62q0MAIN8aNMk0/AIRA-Design-System
