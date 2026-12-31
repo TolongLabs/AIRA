@@ -585,6 +585,114 @@ it('decides once with a double click in the dialog, whatever lies behind it', as
   }
 }, 120_000)
 
+it('approves nothing with the second click on a character, chosen again or not', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  await press(page, button(row(page, PHONE), 'Approve DM'))
+  const approve = button(dialog(page), 'Approve DM')
+  const picker = dialog(page).getByRole('button', { name: /^Character, / })
+  for (let round = 0; round < 2; round++) {
+    if (round) await expect.poll(() => approve.isEnabled()).toBe(true)
+    await picker.click()
+    const option = dialog(page).getByRole('option', { name: /sample · uploaded/ })
+    await option.waitFor()
+    // The list pushes the button down while it is open, and it is no target there either.
+    expect(await approve.isDisabled()).toBe(true)
+    await option.click()
+    // Where the list ends, its button can lie under the pointer.
+    const box = (await approve.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await page.waitForTimeout(150)
+    expect(decisions(requests)).toEqual([])
+    expect(await dialog(page).count()).toBe(1)
+  }
+  await press(page, approve)
+  await expect.poll(() => states(core)[jid(PHONE)]).toBe('active')
+}, 120_000)
+
+it('counts only the time that the dialog was visible', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await press(page, button(row(page, PHONE), 'Decline'))
+  const confirm = button(dialog(page), 'Decline')
+  await expect.poll(() => confirm.isEnabled()).toBe(true)
+  const turn = (state: string) =>
+    page.evaluate(`
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${state}' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    `)
+  await turn('hidden')
+  await page.waitForTimeout(700)
+  await turn('visible')
+  expect(await confirm.isDisabled()).toBe(true)
+  await expect.poll(() => confirm.isEnabled()).toBe(true)
+}, 120_000)
+
+it('explains a waiting button inside the dialog, and closes it when the request expires', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await listen(page)
+  await press(page, button(row(page, PHONE), 'Decline'))
+  const confirm = button(dialog(page), 'Decline')
+  await expect.poll(() => confirm.isEnabled()).toBe(true)
+  await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 500, json: {} }))
+  await refocus(page)
+  await dialog(page)
+    .getByText(/requests could not be read/)
+    .waitFor()
+  expect(await confirm.isDisabled()).toBe(true)
+  await page.unroute('**/owner-api/core/access')
+  // The next list says that the request ends in a moment.
+  let expiresAt = ''
+  await page.route('**/owner-api/core/access', async (route) => {
+    const response = await route.fetch()
+    const list = (await response.json()) as { requests: { expiresAt: string }[] }
+    expiresAt ||= new Date(Date.now() + 2500).toISOString()
+    for (const each of list.requests) each.expiresAt = expiresAt
+    await route.fulfill({ response, json: list })
+  })
+  await button(dialog(page), 'Retry').click()
+  await expect.poll(() => confirm.isEnabled()).toBe(true)
+  await dialog(page).waitFor({ state: 'detached', timeout: 8000 })
+  await expect.poll(() => said(page)).toEqual(['The request expired. Nothing was decided.'])
+  await expect.poll(() => focusedText(page)).toBe('+' + PHONE)
+  expect(decisions(requests)).toEqual([])
+}, 120_000)
+
+it('tells two chats without a number apart, also in the words of the dialog', async () => {
+  const core = await site()
+  core.report({ address: LID + '@lid' })
+  core.report({ address: '12345678901234@lid' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  const rows = page.getByRole('article', { name: 'Number Not Verified', exact: true })
+  await expect.poll(() => rows.count()).toBe(2)
+  const seen = new Set<string>()
+  for (const index of [0, 1]) {
+    const reference = (await rows
+      .nth(index)
+      .getByText(/^Reference: /)
+      .textContent())!
+    seen.add(reference)
+    await press(page, button(rows.nth(index), 'Block'))
+    const described = (await page.evaluate(`(() => {
+      const id = document.querySelector('[role="dialog"]').getAttribute('aria-describedby')
+      return document.getElementById(id).textContent
+    })()`)) as string
+    expect(described).toContain(reference)
+    expect(described).toContain('Number Not Verified')
+    await press(page, button(dialog(page), 'Cancel'))
+  }
+  expect(seen.size).toBe(2)
+}, 120_000)
+
 it('keeps the list out of reach while a dialog is open, also when the list moves', async () => {
   const core = await site()
   for (const number of [PHONE, SECOND]) core.report({ address: jid(number), name: 'Sample' })
@@ -622,6 +730,13 @@ it('closes the dialog when another tab has decided, and leaves Escape to an open
   await page.keyboard.press('Escape')
   await dialog(page).getByRole('option').first().waitFor({ state: 'detached' })
   expect(await dialog(page).count()).toBe(1)
+  // Once the focus has left the list, Escape is the dialog's again.
+  await press(page, dialog(page).getByRole('button', { name: /^Character, / }))
+  await dialog(page).getByRole('option').first().waitFor()
+  await button(dialog(page), 'Cancel').focus()
+  await page.keyboard.press('Escape')
+  await dialog(page).waitFor({ state: 'detached' })
+  await press(page, button(row(page, PHONE), 'Approve DM'))
   const { requests: rows, policyRevision } = core.access.list()
   core.access.decline(rows[0]!.requestId, { nonce: rows[0]!.nonce, policyRevision })
   await refocus(page)
@@ -682,10 +797,13 @@ for (const first of ['refusal', 'read'] as const) {
     await expect.poll(() => asked).toBeGreaterThan(1)
     await page.waitForTimeout(300)
     const [one, two] = first === 'refusal' ? [decision, read] : [read, decision]
+    // An extra read of the late refusal could fail and withdraw what the sign-in brings.
+    const reads = asked
     one.release()
     await page.waitForTimeout(300)
     two.release()
     await page.waitForTimeout(700)
+    expect(asked).toBe(reads)
     await row(page, PHONE).waitFor({ timeout: 10_000 })
     expect(await page.getByRole('alert').count()).toBe(0)
     expect(await button(row(page, PHONE), 'Decline').isEnabled()).toBe(true)

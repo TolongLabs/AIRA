@@ -111,7 +111,8 @@ export function Picker({
   searchPlaceholder = 'type to filter…',
   className,
   ariaLabel,
-  disabled
+  disabled,
+  onOpenChange
 }: {
   options: PickerOption[]
   value?: string | null
@@ -122,6 +123,8 @@ export function Picker({
   className?: string
   ariaLabel?: string
   disabled?: boolean
+  /** The list is part of the page's flow, so what follows it moves whenever this is called. */
+  onOpenChange?: (open: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
@@ -147,6 +150,9 @@ export function Picker({
   useEffect(() => {
     if (disabled) setOpen(false)
   }, [disabled])
+
+  // Before the next click can land, so that nothing below the list is used where it no longer is.
+  useLayoutEffect(() => onOpenChange?.(open), [open, onOpenChange])
 
   /** The options a filter leaves. A list cut short still has a place for the highlighted option, and an unfiltered
    *  one for the option it keeps. */

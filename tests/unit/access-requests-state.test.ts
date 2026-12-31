@@ -12,6 +12,7 @@ import {
   type RequestsState,
   readIsOut,
   reduce,
+  referenceText,
   refusalText,
   type Shown,
   sections,
@@ -39,13 +40,16 @@ const row = (id: string, change: Partial<AccessRow> = {}): AccessRow => ({
 const list = (...requests: AccessRow[]): AccessList => ({ policyRevision: 'p1', requests })
 const pack = { id: 'sample', displayName: 'Sample', languages: ['en'], source: 'data' as const, revision: 'r1' }
 
+const other = { ...pack, id: 'other', displayName: 'Other' }
+const PHONE = '1234567890@s.whatsapp.net'
+
 const run = (state: RequestsState, ...events: RequestsEvent[]) => events.reduce(reduce, state)
 const loaded = (...rows: AccessRow[]) =>
   run(initial, { type: 'readStarted', seq: 1 }, { type: 'readDone', seq: 1, list: list(...rows) })
 const send = (action: AccessAction, seq: number, id = 'a', nonce = 'n1-' + id): RequestsEvent => ({
   type: 'send',
   seq,
-  shown: { id, action, nonce, policyRevision: 'p1' },
+  shown: { id, action, address: PHONE, nonce, policyRevision: 'p1', choice: action === 'approve' ? pack : undefined },
   now: NOW
 })
 /** The whole way of one decision: its dialog, a character where one is needed, and the button. */
@@ -153,7 +157,7 @@ describe('Requests page state', () => {
           { type: 'readStarted', seq: 2 },
           { type: 'readDone', seq: 2, list: { policyRevision, requests: [fresh] } }
         )
-        const click = { ...send(action, 3), shown: { id: 'a', action, nonce, policyRevision } } as RequestsEvent
+        const click = { ...send(action, 3), shown: { ...state.dialog, nonce, policyRevision } } as RequestsEvent
         expect(state.dialog?.stale).toBe(true)
         expect(confirmable(state, NOW, [pack])).toBe(false)
         expect(reduce(state, click)).toBe(state)
@@ -166,6 +170,38 @@ describe('Requests page state', () => {
         expect(reduce(state, click).cards.a?.sending).toBe(3)
       }
     }
+  })
+
+  it('sends only the character and the number that were on the screen', () => {
+    const open = run(loaded(row('a')), { type: 'open', id: 'a', action: 'approve' }, { type: 'choose', choice: pack })
+    for (const choice of [other, { ...pack, revision: 'r2' }]) {
+      const state = reduce(open, { type: 'choose', choice })
+      expect(reduce(state, send('approve', 3))).toBe(state)
+      const shown = { ...state.dialog! }
+      expect(reduce(state, { type: 'send', seq: 3, shown, now: NOW }).cards.a?.choice).toBe(choice)
+    }
+    const shown = { ...open.dialog!, address: '123456789012@s.whatsapp.net' }
+    expect(reduce(open, { type: 'send', seq: 3, shown, now: NOW })).toBe(open)
+  })
+
+  it('closes the dialog of a request that has expired, and says so', () => {
+    const state = run(loaded(row('a')), { type: 'open', id: 'a', action: 'decline' })
+    expect(reduce(state, { type: 'expire', now: NOW + day - 1 })).toBe(state)
+    const gone = reduce(state, { type: 'expire', now: NOW + day })
+    expect(gone.dialog).toBeUndefined()
+    expect(last(gone)).toBe('The request expired. Nothing was decided.')
+  })
+
+  it('tells chats without a number apart by a reference that gives nothing away', () => {
+    const unnamed = { name: null, address: null, verified: false }
+    const [one, two] = ['a_0123456789abcdef01234567', 'a_0123456789abcdef0189abcd'].map((id) =>
+      referenceText(row(id, { identity: unnamed, state: 'blocked' }))
+    )
+    expect([one, two]).toEqual(['234567', '89abcd'])
+    expect(referenceText(row('a_0123456789abcdef01234567', { kind: 'group', identity: unnamed }))).toBe('234567')
+    const lid = { name: 'Sample', address: '1234567890@lid', verified: false }
+    expect(referenceText(row('a_0123456789abcdef01234567', { identity: lid }))).toBe('234567')
+    expect(referenceText(row('a_0123456789abcdef01234567'))).toBeUndefined()
   })
 
   it('has one dialog, and sends for no other row', () => {
@@ -221,7 +257,7 @@ describe('Requests page state', () => {
     expect(reduce(state, send('approve', 3))).toBe(state)
     const policy = {
       ...send('approve', 3),
-      shown: { id: 'a', action: 'approve', nonce: 'n2', policyRevision: 'p0' }
+      shown: { id: 'a', action: 'approve', address: PHONE, nonce: 'n2', policyRevision: 'p0', choice: pack }
     } as RequestsEvent
     expect(reduce(state, policy)).toBe(state)
     expect(reduce(state, send('approve', 3, 'a', 'n2')).cards.a?.sending).toBe(3)
@@ -543,9 +579,17 @@ describe('Requests page under any order of events', () => {
             const before = step({ type: 'open', id, action })
             if (state === before) break
             const row = state.list!.requests.find((each) => each.requestId === id)!
-            opened = { id, action, nonce: row.nonce, policyRevision: 'p1' }
+            const choice = action === 'approve' ? pick([pack, other]) : undefined
+            opened = {
+              id,
+              action,
+              address: row.identity.address,
+              nonce: row.nonce,
+              policyRevision: 'p1',
+              ...(choice && { choice })
+            }
             refusals.delete(id)
-            step({ type: 'choose', choice: pack })
+            if (choice) step({ type: 'choose', choice })
             break
           }
           case 3: {
@@ -560,6 +604,7 @@ describe('Requests page under any order of events', () => {
             const shownRow = before.list!.requests.find((each) => each.requestId === shown.id)!
             expect(shown).toMatchObject(opened!)
             expect(shownRow.nonce).toBe(opened!.nonce)
+            expect(shown.choice).toBe(before.dialog!.choice)
             opened = undefined
             sent++
             // Never while a decision for this row is unanswered or unread.
@@ -604,8 +649,19 @@ describe('Requests page under any order of events', () => {
             applied = started
             refusals.clear()
             break
-          default:
+          default: {
+            // Another character, while a click on the button of the last one may be on its way.
+            const choice = pick([pack, other])
+            if (next() % 3 || state.dialog?.action !== 'approve') break
+            const late = state.dialog
+            step({ type: 'choose', choice })
+            opened = { ...opened!, choice }
+            if (choice === late.choice) break
+            const chosen = state
+            step({ type: 'send', seq: ++seq, shown: late, now: NOW })
+            expect(state).toBe(chosen)
             break
+          }
         }
         // Never an action on a row whose result is unknown or unread.
         for (const row of [...out.values(), ...unread.keys()])
@@ -720,8 +776,11 @@ describe('group rows', () => {
   })
 
   it('asks for a mention after the approval of a group, and a new message after that of a chat', () => {
-    const said = (each: AccessRow) =>
-      run(loaded(each), ...out('approve', 2), { type: 'answered', id: 'a', seq: 2, result: 'ok' }).said.at(-1)?.text
+    const said = (each: AccessRow) => {
+      const open = run(loaded(each), { type: 'open', id: 'a', action: 'approve' }, { type: 'choose', choice: pack })
+      const sent = reduce(open, { type: 'send', seq: 2, shown: open.dialog!, now: NOW })
+      return last(reduce(sent, { type: 'answered', id: 'a', seq: 2, result: 'ok' }))
+    }
     expect(said(group())).toBe('Approved. Ask a member to mention AIRA in a new message.')
     expect(said(row('a'))).toBe('Approved. Ask the contact to send a new message.')
   })

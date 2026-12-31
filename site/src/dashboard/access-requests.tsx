@@ -1,4 +1,14 @@
-import { type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Button, Empty, Picker, Section } from '@/components/ui'
 import type { AccessAction, AccessRow } from '@/lib/access-answers'
@@ -16,6 +26,7 @@ import {
   loaded,
   managedRuntime,
   readIsOut,
+  referenceText,
   reduce,
   refusalText,
   type RequestsEvent,
@@ -131,10 +142,13 @@ function useRequests() {
       // Only a 4xx says that nothing was decided.
       result = error instanceof CoreError && error.status < 500 ? { refused: error.code } : 'unknown'
     }
+    // Nothing was decided, and the page was withdrawn since. The sign-in reads the list, and one more read could only
+    // fail and withdraw it again.
+    const over = typeof result === 'object' && current.current.cards[id]?.void
     const again = readIsOut(current.current)
     dispatch({ type: 'answered', id, seq, result, address })
     // A withdrawn page reads again after the sign-in. This answer can overtake a read that a sign-in has sent already.
-    if (again || !current.current.denied) void read()
+    if (!over && (again || !current.current.denied)) void read()
   }
 
   function open(id: string, action: AccessAction) {
@@ -177,12 +191,14 @@ function CharacterChoice({
 }: {
   requests: Requests
   dialog: Decision
-  children: (characters?: CoreCharacter[]) => ReactNode
+  children: (characters: CoreCharacter[] | undefined, choosing: boolean) => ReactNode
 }) {
   const [tick, reload] = useRecheck()
   const read = useCoreRead(core.checkedCharacters, tick)
   const characters = read.data?.characters
   const chosen = dialog.choice
+  // The open list lies between the dialog's words and its buttons, and moves them when it closes.
+  const [choosing, setChoosing] = useState(false)
   const previewId = useId()
   return (
     <>
@@ -208,6 +224,7 @@ function CharacterChoice({
             }))}
             value={chosen?.id ?? null}
             placeholder={chosen ? personaLabel(chosen, 'standalone') : 'Choose a character'}
+            onOpenChange={setChoosing}
             onChange={(id) => {
               const choice = characters.find((pack) => pack.id === id)
               if (choice) requests.dispatch({ type: 'choose', choice })
@@ -238,7 +255,7 @@ function CharacterChoice({
       {chosen && !chosen.revision && (
         <p className="m-0 text-down">This character’s files could not be read in full, so it cannot be used.</p>
       )}
-      {children(characters)}
+      {children(characters, choosing)}
     </>
   )
 }
@@ -267,22 +284,55 @@ function effectOf({ action, choice }: Decision, group: boolean): string {
   return `Nothing is approved. ${group ? 'A new mention of AIRA' : 'A new message'} makes a new request.`
 }
 
+const useHidden = () =>
+  useSyncExternalStore(
+    (changed) => {
+      document.addEventListener('visibilitychange', changed)
+      return () => document.removeEventListener('visibilitychange', changed)
+    },
+    () => document.visibilityState === 'hidden'
+  )
+
 /**
- * The button that sends the decision. It is disabled until what it would send has stood on the screen for a while, so
- * that the second click of a double click never decides. A change of the decision makes it another button.
+ * The button that sends the decision. It is disabled until what it would send has stood on a visible screen for a
+ * while, so that the second click of a double click never decides. A change of the decision makes it another button.
  */
 function DecideButton({ blocked, onPress, children }: { blocked: boolean; onPress: () => void; children: ReactNode }) {
   const [ready, setReady] = useState(false)
+  const hidden = useHidden()
   useEffect(() => {
     setReady(false)
-    if (blocked) return
+    if (blocked || hidden) return
     const timer = window.setTimeout(() => setReady(true), SETTLE_MS)
     return () => window.clearTimeout(timer)
-  }, [blocked])
+  }, [blocked, hidden])
   return (
-    <button type="button" disabled={blocked || !ready} onClick={onPress}>
+    <button type="button" disabled={blocked || hidden || !ready} onClick={onPress}>
       {children}
     </button>
+  )
+}
+
+const unread = 'The requests could not be read. Nothing can be decided until they are.'
+
+/** What a row and its dialog say of a chat below its number. */
+function Identity({ row }: { row: AccessRow }) {
+  const name = displayName(row.identity.name)
+  const reference = referenceText(row)
+  return (
+    <>
+      {reference && <p className="m-0 font-mono">Reference: {reference}</p>}
+      <p className="m-0 [overflow-wrap:anywhere]">
+        <span className="text-muted">Name on WhatsApp: </span>
+        {name ? (
+          <>
+            “<bdi dir="auto">{name}</bdi>”
+          </>
+        ) : (
+          'Not given'
+        )}
+      </p>
+    </>
   )
 }
 
@@ -293,8 +343,17 @@ function DecisionDialog({ requests }: { requests: Requests }) {
   const { dialog } = state
   const row = dialog && state.list?.requests.find((each) => each.requestId === dialog.id)
   const group = row?.kind === 'group'
-  const name = row && displayName(row.identity.name)
-  const actions = (characters?: CoreCharacter[]) =>
+  const { dispatch } = requests
+  const expiresAt = row?.state === 'requested' ? row.expiresAt : null
+  useEffect(() => {
+    if (!expiresAt) return
+    // The list of the next half minute sets it again, so a far expiry needs no timer of its own.
+    const wait = Date.parse(expiresAt) - Date.now()
+    if (wait > 2 * REFRESH_MS) return
+    const timer = window.setTimeout(() => dispatch({ type: 'expire', now: Date.now() }), Math.max(0, wait) + 1)
+    return () => window.clearTimeout(timer)
+  }, [expiresAt, state.list, dispatch])
+  const actions = (characters?: CoreCharacter[], choosing = false) =>
     dialog &&
     row && (
       <>
@@ -303,6 +362,14 @@ function DecisionDialog({ requests }: { requests: Requests }) {
           <p className="m-0 text-down">
             This request changed since you opened it, or the review took too long. Check it, then review it again.
           </p>
+        )}
+        {state.failed && (
+          <div role="alert" className="flex flex-wrap items-center gap-3">
+            <p className="m-0 text-down">{unread}</p>
+            <Button size="sm" variant="outline" onClick={() => void requests.read()}>
+              Retry
+            </Button>
+          </div>
         )}
         <div className="dashboard-modal-actions">
           <Dialog.Close asChild>
@@ -315,7 +382,7 @@ function DecisionDialog({ requests }: { requests: Requests }) {
           ) : (
             <DecideButton
               key={JSON.stringify([dialog.nonce, dialog.policyRevision, dialog.choice?.id, dialog.choice?.revision])}
-              blocked={!confirmable(state, Date.now(), characters)}
+              blocked={choosing || !confirmable(state, Date.now(), characters)}
               onPress={() => void requests.decide(dialog)}
             >
               {labelOf(row, dialog.action)}
@@ -342,9 +409,10 @@ function DecisionDialog({ requests }: { requests: Requests }) {
             }}
             // The second click of a double click on the row's button would close the dialog again.
             onInteractOutside={(event) => event.preventDefault()}
-            // An open character list takes Escape for itself.
+            // An open character list that has the focus takes Escape for itself.
             onEscapeKeyDown={(event) => {
-              if (content.current?.querySelector('[aria-expanded="true"]')) event.preventDefault()
+              const list = content.current?.querySelector('[aria-expanded="true"]')?.parentElement
+              if (list?.contains(document.activeElement)) event.preventDefault()
             }}
           >
             {/* The title keeps the id that names the dialog, so the focus goes inside it. */}
@@ -353,20 +421,16 @@ function DecisionDialog({ requests }: { requests: Requests }) {
                 {questionOf(dialog, group)}
               </span>
             </Dialog.Title>
-            <div>
-              <p className="m-0 font-mono break-all">{headingText(row)}</p>
-              <p className="m-0 [overflow-wrap:anywhere]">
-                <span className="text-muted">Name on WhatsApp: </span>
-                {name ? (
-                  <>
-                    “<bdi dir="auto">{name}</bdi>”
-                  </>
-                ) : (
-                  'Not given'
-                )}
-              </p>
-            </div>
-            <Dialog.Description className="m-0 [overflow-wrap:anywhere]">{effectOf(dialog, group)}</Dialog.Description>
+            {/* The chat is part of the description, so that a screen reader names it with the question. */}
+            <Dialog.Description asChild>
+              <div className="flex flex-col gap-3">
+                <div>
+                  <p className="m-0 font-mono break-all">{headingText(row)}</p>
+                  <Identity row={row} />
+                </div>
+                <p className="m-0 [overflow-wrap:anywhere]">{effectOf(dialog, group)}</p>
+              </div>
+            </Dialog.Description>
             {dialog.action === 'approve' ? (
               <CharacterChoice requests={requests} dialog={dialog}>
                 {actions}
@@ -394,7 +458,6 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
   const now = Date.now()
   const can = allowed(requests.state, row, now)
   const actions = offered(row, now)
-  const name = displayName(row.identity.name)
   const group = row.kind === 'group'
   const facts = [
     [group ? 'First Seen' : 'First Message', time(row.firstSeen)],
@@ -412,16 +475,7 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
         <h3 id={titleId(id)} tabIndex={-1} className="m-0 font-mono text-[1.05rem] break-all">
           {headingText(row)}
         </h3>
-        <p className="m-0 [overflow-wrap:anywhere]">
-          <span className="text-muted">Name on WhatsApp: </span>
-          {name ? (
-            <>
-              “<bdi dir="auto">{name}</bdi>”
-            </>
-          ) : (
-            'Not given'
-          )}
-        </p>
+        <Identity row={row} />
         <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-[0.92rem]">
           {facts.map(([term, value]) => (
             <div key={term} className="contents">
@@ -502,7 +556,7 @@ function Managed() {
               ? state.address
                 ? 'The core refused the address of this page. Open the dashboard with aira dashboard, then retry.'
                 : 'The owner credential was refused. Sign in to see the requests.'
-              : 'The requests could not be read. Nothing can be decided until they are.'}
+              : unread}
           </p>
           <Button size="sm" variant="outline" onClick={() => void requests.read()}>
             Retry
