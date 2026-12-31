@@ -426,9 +426,10 @@ identity write and any other work, the core requires all of the following in one
 A repeat of an accepted id returns the stored result of the first turn under the replay rules of
 [Standalone Typed Delivery](system.md#standalone-typed-delivery). It never starts a second turn. An id first seen
 before activation is refused for the life of its mark, also after a restart. Marks live for fourteen days, at most
-2 000 per scope. The mark of a join, and in a private chat that of a message whose report ended an approval or an
-activation, are apart.
-When a scope is full, new traffic is refused until marks expire; an old mark is never dropped early.
+2 000 per scope. The mark of a join, and that of a message or a group notice whose report ended an approval or an
+activation, are apart. When a scope is full, new traffic is refused until marks expire; an old mark is never dropped
+early. Two records that are joined keep all their marks, so the joined scope can hold more than 2 000 and refuse new
+turns as `marks_full` until enough of them expire. This is accepted.
 
 A managed chat has no Hermes route and no attached profile. Its turns use the same pipeline and the same private
 delivery ledger as the typed route, under a route id that the core derives from the binding, so an unlink or another

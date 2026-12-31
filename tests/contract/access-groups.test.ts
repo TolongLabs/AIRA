@@ -403,3 +403,20 @@ describe('a superseded or ended group decision', () => {
     }
   })
 })
+
+describe('the mark of a notice that ended an approval', () => {
+  const taken = 'SELECT count(*) AS n FROM access_seen WHERE sent_at <> 0'
+
+  it.each(['removed', 'unverified', 'join'] as const)('takes no room of a full group: %s', async (name) => {
+    const h = await approved({ limits: { marks: 2 } })
+    h.ask()
+    h.ask()
+    const before = h.rows(taken)
+    h.event(name, { mid: 'ends' })
+    expect(h.access.grants()).toEqual([])
+    expect(h.rows(taken)).toEqual(before)
+    // Its repeat finds the mark and reopens nothing.
+    h.advance(11_000)
+    expect(h.event(name, { mid: 'ends' })).toBe('ignored')
+  })
+})
