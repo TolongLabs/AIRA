@@ -563,7 +563,8 @@ once.
 Once a revocation has taken effect, waiting calls and the listener end, also when a later write fails. The unfinished
 cleanup is retried by the minute sweep, and is owed again after a restart. It is owed only once the route's row is gone,
 so a later route is never its target. A disconnect whose receipt could not be written is finished by the sweep after the
-cleanup, so that the adapter's own retry can still finish both.
+cleanup, so that the adapter's own retry can still finish both. The activation file notes that receipt, so it is also
+finished after a restart. A note that cannot be written is kept only until the core stops.
 
 1. A route authorizes only while its receipt, the activation file `hermes-agents-activation.json` and the single row of
    `agent_route` all name it. Only a `connect` writes the row. The activation file is outside the backed-up trees, so a
