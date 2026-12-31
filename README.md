@@ -356,7 +356,7 @@ No host Node.js, Bun, model key, Hermes or registry login is needed for setup.
 ### Quick Setup
 
 ```sh
-git clone --branch v1.8.0 https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.9.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
