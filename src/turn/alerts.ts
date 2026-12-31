@@ -19,6 +19,7 @@ export type AlertKind =
   | 'deploy_health'
   | 'storage'
   | 'turn_interrupted'
+  | 'social_layout'
 
 export interface Alerter {
   /** Raises one alert. Returns false when the same kind was raised less than minGapMs ago. */
@@ -35,34 +36,39 @@ export function createAlerter(options: {
   send?: (kind: AlertKind, detail: Record<string, unknown>) => void
   now?: () => Date
 }): Alerter {
-  const last = new Map<AlertKind, number>()
+  const last = new Map<string, number>()
   const now = options.now ?? (() => new Date())
   return {
     raise(kind, detail) {
       const at = now().getTime()
-      const previous = last.get(kind)
+      // One platform's or link type's unreadable page must not hide another's.
+      const layout = kind === 'social_layout'
+      const key = layout ? `${kind}:${detail['platform']}:${detail['linkType']}` : kind
+      const previous = last.get(key)
       if (previous !== undefined && at - previous < options.minGapMs) return false
-      last.set(kind, at)
+      last.set(key, at)
       const failureKind: FailureKind =
-        kind === 'spend'
-          ? 'budget'
-          : kind === 'model_auth'
-            ? 'auth'
-            : kind === 'storage'
-              ? 'storage_error'
-              : kind === 'pack_invalid' || kind === 'deploy_health'
-                ? 'config_invalid'
-                : kind === 'breaker_open'
-                  ? 'rate_limit'
-                  : kind === 'agents_key_reuse' || kind === 'agents_keys_reset'
-                    ? 'auth'
-                    : kind === 'agents_neutral_line'
-                      ? 'binding_invalid'
-                      : kind === 'agents_spool_overdue'
-                        ? 'storage_error'
-                        : kind === 'agents_delivery_stuck' || kind === 'agents_adapter_silent'
-                          ? 'transient'
-                          : kind
+        kind === 'social_layout'
+          ? 'media_unreadable'
+          : kind === 'spend'
+            ? 'budget'
+            : kind === 'model_auth'
+              ? 'auth'
+              : kind === 'storage'
+                ? 'storage_error'
+                : kind === 'pack_invalid' || kind === 'deploy_health'
+                  ? 'config_invalid'
+                  : kind === 'breaker_open'
+                    ? 'rate_limit'
+                    : kind === 'agents_key_reuse' || kind === 'agents_keys_reset'
+                      ? 'auth'
+                      : kind === 'agents_neutral_line'
+                        ? 'binding_invalid'
+                        : kind === 'agents_spool_overdue'
+                          ? 'storage_error'
+                          : kind === 'agents_delivery_stuck' || kind === 'agents_adapter_silent'
+                            ? 'transient'
+                            : kind
       options.storage?.tx((db) =>
         insertFailure(
           db,
@@ -82,9 +88,11 @@ export function createAlerter(options: {
         .error('alert', { kind, ...detail })
       try {
         if (options.deliveryFile)
-          appendFileSync(options.deliveryFile, JSON.stringify({ kind, time: new Date(at).toISOString() }) + '\n', {
-            mode: 0o600
-          })
+          appendFileSync(
+            options.deliveryFile,
+            JSON.stringify({ kind, time: new Date(at).toISOString(), ...(layout ? detail : {}) }) + '\n',
+            { mode: 0o600 }
+          )
         options.send?.(kind, detail)
       } catch (error) {
         options.logger.error('alert.send_failed', { kind, error })

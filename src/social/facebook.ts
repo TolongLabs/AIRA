@@ -119,7 +119,8 @@ export function parseFacebookPage(
   html: string,
   target: SocialPostTarget,
   maxTextChars: number,
-  videoIds?: Set<string>
+  videoIds?: Set<string>,
+  onVideoPost?: () => void
 ): SocialPost | null {
   const found = stories(html)
   const photoLink = target.lookupKey.startsWith('facebook:photo:')
@@ -148,7 +149,10 @@ export function parseFacebookPage(
           imageUrl(object(item.image).uri)
       )
   )
-  if (photos.length === 0 && videoCount > 0) return null
+  if (photos.length === 0 && videoCount > 0) {
+    onVideoPost?.()
+    return null
+  }
 
   const message = object(
     object(object(object(object(object(object(story.comet_sections).content).story).comet_sections).message).story)

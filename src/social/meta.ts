@@ -80,6 +80,19 @@ export function walkPageData(html: string, visit: (value: JsonObject) => void): 
   }
 }
 
+const POST_ID_KEYS = ['id', 'code', 'shortcode', 'video_id']
+
+/**
+ * True when the page data holds the post: two or more objects carry its id. A page for a made-up id can hold one.
+ */
+export function pageHoldsPost(html: string, id: string): boolean {
+  let count = 0
+  walkPageData(html, (value) => {
+    if (POST_ID_KEYS.some((key) => value[key] === id)) count += 1
+  })
+  return count >= 2
+}
+
 export function firstCandidate(media: JsonObject): string | null {
   return imageUrl(object(array(object(media.image_versions2).candidates)[0]).url)
 }

@@ -1573,7 +1573,7 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     env.viewer.lookup.mockImplementation(async (target, _signal, observe) => {
       // A share the reader resolved to a photo.
       observe?.({ attempts: [], ...(target.needsRedirect ? { linkType: 'photo' as const } : {}) })
-      return { status: 'failed', platform: target.platform, reason: 'http_404' }
+      return { status: 'failed', platform: target.platform, reason: 'unrecognised_layout' }
     })
     // The notice turn takes the inbound row, whether or not it gives text.
     const notice = vi.fn(async (request: { mid: string }) => {
@@ -1599,13 +1599,13 @@ describe('transient failures and download reasons (ADR-0212)', () => {
       env.storage.read((db) =>
         db
           .prepare(
-            `SELECT link_type, turn_id FROM social_lookup JOIN job_run ON job_run.id = job_run_id ORDER BY job_run_id`
+            `SELECT link_type, turn_id, reason FROM social_lookup JOIN job_run ON job_run.id = job_run_id ORDER BY job_run_id`
           )
           .all()
       )
     ).toEqual([
-      { link_type: 'photo', turn_id: 'turn-m-1' },
-      { link_type: 'short', turn_id: 'turn-m-2' }
+      { link_type: 'photo', turn_id: 'turn-m-1', reason: 'unrecognised_layout' },
+      { link_type: 'short', turn_id: 'turn-m-2', reason: 'unrecognised_layout' }
     ])
   })
 

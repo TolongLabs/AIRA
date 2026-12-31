@@ -12,7 +12,7 @@ import {
 } from './readers.js'
 import { resolveShareLink } from './share.js'
 import type { GateReason, PostField, SocialLookupTrace, SocialPost, SocialPostLookup } from './types.js'
-import { linkTypeOf, type SocialPlatform, type SocialPostTarget } from './urls.js'
+import { linkTypeOf, type SocialLinkType, type SocialPlatform, type SocialPostTarget } from './urls.js'
 import { runYtDlp } from './yt-dlp.js'
 
 export interface SocialPostSettings {
@@ -34,6 +34,8 @@ export interface SocialPostViewerDependencies {
   runExtractor?: typeof runYtDlp
   now?: () => number
   warn?: (platform: SocialPlatform, reason: string) => void
+  /** A post page held the post and AIRA could not read it. */
+  onUnrecognisedLayout?: (detail: { platform: SocialPlatform; linkType: SocialLinkType; reader: string }) => void
 }
 
 type ReadResult =
@@ -71,7 +73,8 @@ const FIXED_REASONS: ReadonlySet<string> = new Set([
   'unsupported',
   'unsupported_url',
   'age_restricted',
-  'gated'
+  'gated',
+  'unrecognised_layout'
 ])
 
 function safeReason(reason: string | undefined): string | undefined {
@@ -92,6 +95,8 @@ function isReportableFailure(attempt: ChainAttempt): boolean {
 
 /** The first reportable reason an attempt gave. Silent fallback readers stay internal so the next reader reports. */
 function reasonOf(outcome: Extract<ChainOutcome, { status: 'failed' }>): string {
+  // A silent page reader's finding outranks the next reader's failure.
+  if (outcome.attempts.some((attempt) => attempt.reason === 'unrecognised_layout')) return 'unrecognised_layout'
   const reason = outcome.attempts.find(isReportableFailure)?.reason
   return reason && reason !== 'age_restricted' ? reason : 'no_post_data'
 }
@@ -133,6 +138,7 @@ export class SocialPostViewer {
   private readonly now: () => number
   private readonly logger: Logger
   private readonly warn: (platform: SocialPlatform, reason: string) => void
+  private readonly onUnrecognisedLayout: SocialPostViewerDependencies['onUnrecognisedLayout']
 
   constructor(
     private readonly settings: SocialPostSettings,
@@ -144,6 +150,7 @@ export class SocialPostViewer {
     this.now = dependencies.now ?? Date.now
     const logger = dependencies.logger ?? createLogger({ level: 'warn', module: 'social' })
     this.logger = logger
+    this.onUnrecognisedLayout = dependencies.onUnrecognisedLayout
     this.warn =
       dependencies.warn ??
       ((platform, reason) =>
@@ -200,6 +207,17 @@ export class SocialPostViewer {
   private reportFailure(platform: SocialPlatform, reason: string, canonicalUrl?: string): SocialPostLookup {
     this.warn(platform, reason)
     return failure(platform, reason, canonicalUrl)
+  }
+
+  private reportLayout(platform: SocialPlatform, linkType: SocialLinkType, attempts: readonly ChainAttempt[]): void {
+    const attempt = attempts.find((item) => item.reason === 'unrecognised_layout')
+    if (!attempt) return
+    try {
+      this.onUnrecognisedLayout?.({ platform, linkType, reader: attempt.readerId })
+    } catch {
+      // A failed alert write never fails the lookup.
+      this.logger.warn('social.alert_failed', { platform })
+    }
   }
 
   private logLookup(
@@ -317,14 +335,17 @@ export class SocialPostViewer {
           : undefined
       // A gated post shows its caption only, so its media is missing even when the caption completes the chain.
       if (gate && outcome.status !== 'failed' && !outcome.missing.includes('media')) outcome.missing.push('media')
+      const linkType = linkTypeOf(resolved)
+      this.reportLayout(resolved.platform, linkType, outcome.attempts)
       observe?.({
         ...resolution,
-        linkType: linkTypeOf(resolved),
+        linkType,
         attempts: outcome.attempts,
         ...(gate ? { reason: gate } : {})
       })
       if (outcome.status === 'failed') {
-        const reason = gate ?? (controller.signal.aborted ? 'timeout' : reasonOf(outcome))
+        const layout = reasonOf(outcome) === 'unrecognised_layout'
+        const reason = gate ?? (controller.signal.aborted && !layout ? 'timeout' : reasonOf(outcome))
         if (reason === 'age_restricted') this.setCached(cacheKey(resolved), { reason })
         this.logLookup(requested.platform, 'failed', outcome.attempts, reason)
         return {
