@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { loadSocialCases, parseSocialCases, runSocialCheck, type SocialCase } from '../../src/live/social.js'
 import type { SocialPost, SocialPostLookup } from '../../src/social/types.js'
@@ -135,4 +136,11 @@ it('ships a valid case list with a made-up post for each page platform', () => {
   const madeUp = cases.filter((c) => c.expect === 'unavailable').map((c) => c.platform)
   expect([...new Set(madeUp)].sort()).toEqual(['facebook', 'instagram', 'lemon8', 'threads'])
   expect(cases.filter((c) => ['rednote', 'douyin', 'linkedin'].includes(c.platform) && !c.paid)).toEqual([])
+})
+
+it('puts the case list in the image', () => {
+  expect(readFileSync('.dockerignore', 'utf8')).toMatch(/^!live\/social\.yml$/m)
+  expect(readFileSync('deploy/Dockerfile', 'utf8')).toContain(
+    'COPY --from=build /repo/live/social.yml ./live/social.yml'
+  )
 })
