@@ -168,8 +168,8 @@ export function renderHelp(dmOnly = false): string {
 }
 
 export interface ListInput {
-  /** Snapshot order determines numbers and letters. */
-  sessions: readonly SessionRow[]
+  /** Snapshot order determines numbers and letters. A null holds the number of a session that is not shown. */
+  sessions: readonly (SessionRow | null)[]
   now: Date
   page?: number
   groupId?: string
@@ -227,10 +227,12 @@ export function renderList(input: ListInput): string {
 function layout(input: ListInput, split: boolean): string {
   const { sessions, now, page = 1, groupId, groups = [], missed = [], empty = [] } = input
   const group = groupId !== undefined
-  const rows = sessions.flatMap((row) => {
+  const slots = sessions.flatMap((row) => {
+    if (!row) return [null]
     const name = group ? row.shares.find((s) => s.chatId === groupId)?.shownName : row.name
     return name === undefined ? [] : [{ row, name: plain(name), label: state(row, now, !split) }]
   })
+  const rows = slots.filter((slot) => slot !== null)
   const updates = missed.length
     ? section(
         'Updates You Missed',
@@ -244,7 +246,7 @@ function layout(input: ListInput, split: boolean): string {
     return [title + 'Open Your Agent And Ask It To Check In With AIRA', updates].filter(Boolean).join('\n\n')
   }
   const start = (page - 1) * 20
-  const pages = Math.ceil(rows.length / 20)
+  const pages = Math.ceil(slots.length / 20)
   if (!Number.isInteger(page) || page < 1 || page > pages) return renderSlash({ kind: 'invalid' })
   const needs = rows.filter((row) => row.label === statuses.question).length
   const parts = [group ? '*Your Sessions Here*' : '*Your Agents*' + (needs ? ` · ${needs} Needs You` : '')]
@@ -258,7 +260,9 @@ function layout(input: ListInput, split: boolean): string {
   }
   let example: string | undefined
   let firstAvailable: string | undefined
-  for (const [index, { row, name, label }] of rows.slice(start, start + 20).entries()) {
+  for (const [index, slot] of slots.slice(start, start + 20).entries()) {
+    if (!slot) continue
+    const { row, name, label } = slot
     const number = start + index + 1
     const title = group ? '' : `${code(row.machine)} · ${apps[row.app]}`
     // A later page keeps its stored numbers, so they can be out of order here after a fresh check-in.

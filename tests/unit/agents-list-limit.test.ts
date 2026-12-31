@@ -20,7 +20,8 @@ function oldState(row: SessionRow, now: Date) {
 }
 const tree = (rows: string[]) => rows.map((r, i) => (i === rows.length - 1 ? '└ ' : '├ ') + r).join('\n')
 
-type Input = Parameters<typeof renderList>[0]
+// The earlier list knew no empty slot.
+type Input = Omit<Parameters<typeof renderList>[0], 'sessions'> & { sessions: readonly SessionRow[] }
 function oldList({ sessions, now, page = 1, groupId, groups = [], missed = [] }: Input) {
   const group = groupId !== undefined
   const rows = sessions.flatMap((row) => {
