@@ -474,6 +474,7 @@ export function createRequestStore(context: AccessContext) {
       // The gate closes on every notice, a redelivered one too. An approval it no longer serves ends here as well.
       if (input.event === 'mention' || !open || scope.state === 'requested') return 'ignored'
       end(scope)
+      markApart(db, scope.id, midHash)
       return 'stored'
     }
 
@@ -511,7 +512,8 @@ export function createRequestStore(context: AccessContext) {
       // Revoked first: the grant ends also when an entry for this block is there already.
       if (scope && open) {
         chats.push(...context.revokeScope(db, scope, 'core'))
-        mark(db, scope.id, midHash, input.sentAt)
+        if (scope.state !== 'requested') markApart(db, scope.id, midHash)
+        else mark(db, scope.id, midHash, input.sentAt)
       }
       const listed = db
         .prepare("SELECT 1 FROM access_scope WHERE block_id = ? AND link_key = ? AND state = 'blocked'")
@@ -545,7 +547,7 @@ export function createRequestStore(context: AccessContext) {
     if (scope) db.prepare('UPDATE access_scope SET nonce = NULL, nonce_expires_at = NULL WHERE id = ?').run(scope.id)
     // `scope` still holds the state from before the revocation, so only a request that waited skips the limits.
     if (!mayRequest(db, link, at, scope, midHash)) {
-      if (ended) mark(db, scope.id, midHash, input.sentAt)
+      if (ended) markApart(db, scope.id, midHash)
       return 'dropped'
     }
 
@@ -561,7 +563,9 @@ export function createRequestStore(context: AccessContext) {
     }
     db.prepare('UPDATE access_scope SET membership = membership + 1 WHERE id = ?').run(id)
     if (scope?.state !== 'requested') recordChange(db, id, 'requested', 'sender', context.scopeById(db, id)!.epoch, at)
-    return markWithin(db, id, midHash, input.sentAt) ? 'stored' : 'dropped'
+    if (!ended) return markWithin(db, id, midHash, input.sentAt) ? 'stored' : 'dropped'
+    markApart(db, id, midHash)
+    return 'stored'
   }
 
   /** A report from the gate. It never answers the sender and never throws for what the sender controls. */
