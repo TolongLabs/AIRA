@@ -247,7 +247,10 @@ describe('a pair that the session contradicts', () => {
   it('takes back a request that could be approved', async () => {
     const h = harness()
     h.report({ twin: LID })
-    h.report({ twin: LID, conflict: true })
+    expect(h.report({ twin: LID, conflict: true })).toBe('stored')
+    expect(h.rows('SELECT * FROM access_seen')).toHaveLength(2)
+    // Told once.
+    expect(h.report({ twin: LID, conflict: true })).toBe('dropped')
     await expect(h.approve()).rejects.toMatchObject({ code: 'ambiguous_identity' })
   })
 
