@@ -59,13 +59,13 @@ export interface AccessRequest {
 
 const isOpen = (state: ScopeRow['state']) => state === 'requested' || state === 'activating' || state === 'active'
 
-/** The `sent_at` of the mark of a join. No message has it. */
-const JOINED = 0
+/** The `sent_at` of a mark that takes no room: of a join, or of the message that ended an approval. */
+const APART = 0
 
-/** The marks of messages. The one of a join takes no room from them. */
+/** The marks that fill a scope. A join happens once for a record, and each ended approval was the owner's. */
 export function markCount(db: Db, scopeId: string): number {
   return db
-    .prepare(`SELECT count(*) FROM access_seen WHERE scope_id = ? AND sent_at <> ${JOINED}`)
+    .prepare(`SELECT count(*) FROM access_seen WHERE scope_id = ? AND sent_at <> ${APART}`)
     .pluck()
     .get(scopeId) as number
 }
@@ -208,7 +208,7 @@ export function createRequestStore(context: AccessContext) {
     const midHash = keyedHash(key, 'mid', input.mid)
     // Apart from the mark of the message, which would refuse it under a grant.
     const joinHash = keyedHash(key, 'join', input.mid)
-    for (const id of revoked) mark(db, id, midHash, input.sentAt)
+    for (const id of revoked) mark(db, id, midHash, APART)
     const owner: BlockOwner = { key, installationId: binding.installationId, kind: input.kind }
     let scope = phoneKey ? (byPhone ?? lidOnly) : (lidOnly ?? paired[0])
     // An expired request lost its address, so a later block can miss a form that only the hashes of the scope still know.
@@ -224,8 +224,9 @@ export function createRequestStore(context: AccessContext) {
     )
     // The one event that names both forms of two records is judged at once: a later one might not name both.
     const joins = Boolean(phoneKey && lidKey && byPhone && lidOnly && !contradiction)
-    // Likewise the first event that shows a single record its other form. It teaches it once.
-    const learns = Boolean(phoneKey && lidKey && !contradiction && (byPhone ? !byPhone.lid_key : lidOnly))
+    // Likewise the first event that shows a record a form it does not hold, also one that an expiry deleted. It is
+    // stored below, so it teaches once.
+    const learns = Boolean(phoneKey && lidKey && !contradiction && (!scope?.lid || scope.ambiguity === 'lid_only'))
     const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
     if (!block && !teaches && !joins && !learns && recent && isOpen(scope!.state)) return 'dropped'
 
@@ -234,7 +235,7 @@ export function createRequestStore(context: AccessContext) {
         merge(db, byPhone, lidOnly)
         if (!block) carry(db, byPhone, lidOnly, phone!, at)
         // A repeat of this report is no new message, whatever becomes of the scope meanwhile.
-        mark(db, byPhone.id, joinHash, JOINED)
+        mark(db, byPhone.id, joinHash, APART)
       } else {
         db.prepare('UPDATE access_scope SET binding_key = ?, address = ?, ambiguity = ? WHERE id = ?').run(
           phoneKey,
@@ -274,8 +275,7 @@ export function createRequestStore(context: AccessContext) {
       if (scope && isOpen(scope.state) && scope.state !== 'requested') {
         chats.push(...context.revokeScope(db, scope, 'core'))
         scope.state = 'revoked'
-        // The mark of a join does the same, and takes no room.
-        if (!joins) mark(db, scope.id, midHash, input.sentAt)
+        mark(db, scope.id, midHash, APART)
       }
       // One entry for each block, whichever form of the address this event named.
       const listed = db
@@ -322,22 +322,26 @@ export function createRequestStore(context: AccessContext) {
       })
     }
 
+    const seen = (...hashes: string[]) =>
+      scope !== undefined &&
+      hashes.some((each) =>
+        db.prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash = ?').get(scope.id, each)
+      )
+    // The join itself has just left its mark.
+    const repeated = !joins && seen(joinHash)
     if (scope && isOpen(scope.state)) {
-      db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(iso, scope.id)
       if (phone && scope.ambiguity === 'lid_only') {
         db.prepare('UPDATE access_scope SET address = ?, ambiguity = NULL, nonce = NULL WHERE id = ?').run(
           phone.value,
           scope.id
         )
       }
+      // A repeat is no new contact, whatever it still showed of the address.
+      if (repeated) return 'ignored'
+      db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(iso, scope.id)
     } else {
-      const marked =
-        scope !== undefined &&
-        db
-          .prepare('SELECT 1 FROM access_seen WHERE scope_id = ? AND mid_hash IN (?, ?)')
-          .get(scope.id, midHash, joins ? midHash : joinHash) !== undefined
-      // A message that was seen reopens nothing: its report is a repeat. The join itself has just left its mark.
-      if (marked) return 'ignored'
+      // A message that was seen reopens nothing: its report is a repeat.
+      if (repeated || seen(midHash)) return 'ignored'
       if (!mayRequest(db, link, at, scope, midHash)) return 'dropped'
       if (scope) {
         db.prepare(
