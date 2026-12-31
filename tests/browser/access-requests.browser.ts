@@ -647,6 +647,8 @@ it('explains a waiting button inside the dialog, and closes it when the request 
   await dialog(page)
     .getByText(/requests could not be read/)
     .waitFor()
+  // Said and offered once, not behind the dialog as well.
+  expect(await page.locator('main [role="alert"], [role="dialog"] [role="alert"]').count()).toBe(1)
   expect(await confirm.isDisabled()).toBe(true)
   await page.unroute('**/owner-api/core/access')
   // The next list says that the request ends in a moment.
@@ -663,6 +665,29 @@ it('explains a waiting button inside the dialog, and closes it when the request 
   await dialog(page).waitFor({ state: 'detached', timeout: 8000 })
   await expect.poll(() => said(page)).toEqual(['The request expired. Nothing was decided.'])
   await expect.poll(() => focusedText(page)).toBe('+' + PHONE)
+  expect(decisions(requests)).toEqual([])
+}, 120_000)
+
+it('closes the dialog of a request that expires while no read succeeds', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page, requests } = await open(core, 'chats/requests', true)
+  await page.route('**/owner-api/core/access', async (route) => {
+    const response = await route.fetch()
+    if (response.status() !== 200) return route.fulfill({ response })
+    const list = (await response.json()) as { requests: { expiresAt: string }[] }
+    for (const each of list.requests) each.expiresAt = new Date(Date.now() + 90_000).toISOString()
+    await route.fulfill({ response, json: list })
+  })
+  await signIn(page, core)
+  await press(page, button(row(page, PHONE), 'Decline'))
+  await dialog(page).waitFor()
+  await page.unroute('**/owner-api/core/access')
+  await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 500, json: {} }))
+  await listen(page)
+  await page.clock.fastForward(95_000)
+  await dialog(page).waitFor({ state: 'detached', timeout: 5000 })
+  await expect.poll(() => said(page)).toEqual(['The request expired. Nothing was decided.'])
   expect(decisions(requests)).toEqual([])
 }, 120_000)
 

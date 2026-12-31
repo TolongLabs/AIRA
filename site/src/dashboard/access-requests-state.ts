@@ -303,7 +303,8 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
       const card = state.cards[event.id]
       const last = event.action === 'approve' && card?.refusal ? card : undefined
       return {
-        ...(card?.refusal ? put(state, event.id, undefined) : state),
+        // The refusal moves into the review, and stays in the row while another dialog is only looked at.
+        ...(last ? put(state, event.id, undefined) : state),
         dialog: {
           id: event.id,
           action: event.action,
