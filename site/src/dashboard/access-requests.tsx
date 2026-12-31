@@ -1,29 +1,20 @@
-import {
-  type ComponentProps,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState
-} from 'react'
+import { type ReactNode, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
 import { Button, Empty, Picker, Section } from '@/components/ui'
 import type { AccessAction, AccessRow } from '@/lib/access-answers'
 import { personaChoices, personaLabel } from '@/lib/chat-view-model'
-import { core, CoreError } from '@/lib/core'
+import { core, type CoreCharacter, CoreError } from '@/lib/core'
 import {
   allowed,
-  type Card,
   confirmable,
   countText,
+  type Decision,
   displayName,
   expired,
   headingText,
   initial,
   loaded,
   managedRuntime,
-  overtaken,
   readIsOut,
   reduce,
   refusalText,
@@ -34,7 +25,6 @@ import {
 } from './access-requests-state'
 import { isAddressRefused, isDenied } from './card-state'
 import { InstallationContext } from './context'
-import { createClickGuard } from './click-guard'
 import { useCoreRead, useRecheck } from './core-read'
 import { credentialFeed } from './credential'
 import { Loading } from './loading'
@@ -48,7 +38,9 @@ const REFRESH_MS = 30_000
 const TOP = 'access-requests'
 const titleId = (id: string) => `access-${id}-title`
 const buttonId = (id: string, action: AccessAction) => `access-${id}-${action}`
-const panelFocusId = (id: string) => `access-${id}-panel`
+const DIALOG = 'access-decision'
+/** The usual double-click interval. */
+const SETTLE_MS = 500
 
 const labels: Record<AccessAction, string> = {
   approve: 'Approve DM',
@@ -58,31 +50,12 @@ const labels: Record<AccessAction, string> = {
   revoke: 'Revoke'
 }
 
-/** Every button of a row, where it stands in the window. */
-const placed = () =>
-  [...document.querySelectorAll(`#${TOP} [data-row-button]`)].map((button) => {
-    const { x, y } = button.getBoundingClientRect()
-    return { button, x, y }
-  })
-
-/** How far the page and everything around it is scrolled, and how far it could be. */
-function scrolling() {
-  const view = { left: 0, top: 0, limits: '' }
-  for (let element = document.getElementById(TOP); element; element = element.parentElement) {
-    view.left += element.scrollLeft
-    view.top += element.scrollTop
-    view.limits += `${element.scrollWidth - element.clientWidth} ${element.scrollHeight - element.clientHeight},`
-  }
-  return view
-}
-
 function useRequests() {
   const current = useRef(initial)
   const [state, setState] = useState<RequestsState>(initial)
   const sequence = useRef(0)
-  const [guard] = useState(() => createClickGuard())
-  /** The element the next render focuses. */
-  const focusNext = useRef<string>(undefined)
+  /** Where the focus goes when the dialog closes: the first of these that can take it. */
+  const back = useRef<string[]>([])
   /** The row that held focus, in case the next render takes its control away. */
   const focusedRow = useRef<string>(undefined)
 
@@ -96,26 +69,14 @@ function useRequests() {
     return next
   }, [])
 
-  const look = useCallback(
-    (jumped = false) => guard.look(placed(), { ...scrolling(), jumped, listed: current.current.list !== undefined }),
-    [guard]
-  )
-
   useLayoutEffect(() => {
-    const wanted = focusNext.current
     const row = focusedRow.current
-    focusNext.current = undefined
     focusedRow.current = undefined
-    if (wanted) {
-      document.getElementById(wanted)?.focus()
-      // Focus can scroll the page under a pointer that stands still.
-      return look(true)
-    }
     const active = document.activeElement
     if (!row || (active && active !== document.body && !active.matches(':disabled'))) return
     const target = document.getElementById(titleId(row)) ?? document.getElementById(TOP)
     target?.focus({ preventScroll: true })
-  }, [look, state])
+  }, [state])
 
   const read = useCallback(async () => {
     const seq = ++sequence.current
@@ -153,67 +114,50 @@ function useRequests() {
     }
   }, [dispatch, read])
 
-  // After every render, after every scroll, and when only a part of the page changed its size.
-  useLayoutEffect(() => look())
-  useEffect(() => {
-    const again = () => look()
-    const observer = new ResizeObserver(again)
-    observer.observe(document.getElementById(TOP)!)
-    document.addEventListener('scroll', again, { capture: true, passive: true })
-    return () => {
-      observer.disconnect()
-      document.removeEventListener('scroll', again, { capture: true })
-    }
-  }, [look])
-
-  /** Whether a click may act. It can come before any event of the scroll or the change of the page that led to it. */
-  function aimed(click: { currentTarget: object; detail: number }): boolean {
-    look()
-    return guard.allows(click.currentTarget, click.detail)
-  }
-
-  /** One owner decision, on the row as this render shows it. It is never sent again by this page. */
-  async function decide(row: AccessRow, action: AccessAction) {
-    const id = row.requestId
+  /** One owner decision, as the dialog on the screen shows it. It is never sent again by this page. */
+  async function decide(dialog: Decision) {
+    const { id, action, nonce, policyRevision } = dialog
     const seq = ++sequence.current
-    const shown = { nonce: row.nonce, policyRevision: state.list!.policyRevision }
-    const card = dispatch({ type: 'send', id, action, seq, shown, now: Date.now() }).cards[id]
+    const card = dispatch({ type: 'send', seq, shown: dialog, now: Date.now() }).cards[id]
     if (card?.sending !== seq) return
-    focusNext.current = titleId(id)
-    const body =
-      action === 'approve' ? { ...shown, character: card.choice!.id, characterRevision: card.choice!.revision! } : shown
+    back.current = [titleId(id), TOP]
+    const choice = action === 'approve' && { character: card.choice!.id, characterRevision: card.choice!.revision! }
     let result: 'ok' | 'unknown' | { refused: string } = 'ok'
-    let again: boolean
+    let address = false
     try {
-      await core.decideAccess(id, action, body)
-      again = readIsOut(current.current)
+      await core.decideAccess(id, action, { nonce, policyRevision, ...choice })
     } catch (error) {
-      again = readIsOut(current.current)
-      // A 401 withdraws the page through the credential feed, unless another sign-in has replaced that credential.
-      if (isAddressRefused(error)) dispatch({ type: 'refused', address: true })
+      address = isAddressRefused(error)
       // Only a 4xx says that nothing was decided.
       result = error instanceof CoreError && error.status < 500 ? { refused: error.code } : 'unknown'
     }
-    dispatch({ type: 'answered', id, seq, result })
-    // A withdrawn page reads again after the sign-in. This answer overtakes a read that another sign-in has sent already.
+    const again = readIsOut(current.current)
+    dispatch({ type: 'answered', id, seq, result, address })
+    // A withdrawn page reads again after the sign-in. This answer can overtake a read that a sign-in has sent already.
     if (again || !current.current.denied) void read()
   }
 
-  function open(id: string, action: 'approve' | 'block' | 'revoke') {
-    if (dispatch({ type: 'open', id, action }).cards[id]?.open) focusNext.current = panelFocusId(id)
+  function open(id: string, action: AccessAction) {
+    if (dispatch({ type: 'open', id, action }).dialog) back.current = [buttonId(id, action), titleId(id), TOP]
   }
 
-  function review(id: string) {
-    focusNext.current = panelFocusId(id)
-    dispatch({ type: 'review', id })
+  function review() {
+    // Its button goes, and the focus stays in the dialog.
+    document.getElementById(DIALOG)?.focus()
+    dispatch({ type: 'review' })
   }
 
-  function close(id: string, action: AccessAction) {
-    focusNext.current = buttonId(id, action)
-    dispatch({ type: 'close', id })
+  function restoreFocus() {
+    const active = document.activeElement
+    if (active && active !== document.body) return
+    for (const id of back.current) {
+      const target = document.getElementById(id)
+      target?.focus()
+      if (target && document.activeElement === target) return
+    }
   }
 
-  return { state, dispatch, read, decide, open, review, close, aimed }
+  return { state, dispatch, read, decide, open, review, restoreFocus }
 }
 
 type Requests = ReturnType<typeof useRequests>
@@ -225,28 +169,21 @@ function time(iso: string) {
 const labelOf = (row: AccessRow, action: AccessAction) =>
   action === 'approve' && row.kind === 'group' ? 'Approve Mentions' : labels[action]
 
-/** A button that sends a decision is another one for each version of its row, so that a held key never crosses over. */
-const versionKey = ({ state }: Requests, row: AccessRow) => `${row.nonce} ${state.list?.policyRevision}`
-
-/** A button of a row: a pointer has to find it where it has been for a moment. */
-function RowButton({
+/** The characters and preview of one review. `children` gets the list that was read. */
+function CharacterChoice({
   requests,
-  onPress,
-  ...props
-}: Omit<ComponentProps<typeof Button>, 'onClick'> & { requests: Requests; onPress: () => void }) {
-  return <Button {...props} data-row-button="" onClick={(click) => requests.aimed(click) && onPress()} />
-}
-
-/** The characters and preview of one review, with its one approval button. */
-function CharacterChoice({ requests, row, card }: { requests: Requests; row: AccessRow; card: Card }) {
+  dialog,
+  children
+}: {
+  requests: Requests
+  dialog: Decision
+  children: (characters?: CoreCharacter[]) => ReactNode
+}) {
   const [tick, reload] = useRecheck()
   const read = useCoreRead(core.checkedCharacters, tick)
   const characters = read.data?.characters
-  const chosen = card.choice
+  const chosen = dialog.choice
   const previewId = useId()
-  const staleId = useId()
-  const busy = card.sending !== undefined
-  const stale = overtaken(requests.state, row)
   return (
     <>
       {read.error !== undefined && (
@@ -271,10 +208,9 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
             }))}
             value={chosen?.id ?? null}
             placeholder={chosen ? personaLabel(chosen, 'standalone') : 'Choose a character'}
-            disabled={busy || card.waiting !== undefined}
             onChange={(id) => {
               const choice = characters.find((pack) => pack.id === id)
-              if (choice) requests.dispatch({ type: 'choose', id: row.requestId, choice })
+              if (choice) requests.dispatch({ type: 'choose', choice })
             }}
           />
         </div>
@@ -302,113 +238,146 @@ function CharacterChoice({ requests, row, card }: { requests: Requests; row: Acc
       {chosen && !chosen.revision && (
         <p className="m-0 text-down">This character’s files could not be read in full, so it cannot be used.</p>
       )}
-      {stale && (
-        <p id={staleId} className="m-0 text-down">
-          This request changed since you opened this review, or the review took too long. Check the row, then review it
-          again.
-        </p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {/* Another button for each version, so that a key held on the one never presses the next. */}
-        {stale ? (
-          <RowButton
-            key="review"
-            requests={requests}
-            size="sm"
-            variant="primary"
-            aria-describedby={`${titleId(row.requestId)} ${staleId}`}
-            onPress={() => requests.review(row.requestId)}
-          >
-            Review Again
-          </RowButton>
-        ) : (
-          <RowButton
-            key={`${card.nonce} ${card.policyRevision}`}
-            requests={requests}
-            size="sm"
-            variant="primary"
-            aria-describedby={titleId(row.requestId)}
-            disabled={!confirmable(requests.state, row, Date.now(), characters)}
-            onPress={() => void requests.decide(row, 'approve')}
-          >
-            {labelOf(row, 'approve')}
-          </RowButton>
-        )}
-        <RowButton
-          requests={requests}
-          size="sm"
-          variant="outline"
-          disabled={busy}
-          onPress={() => requests.close(row.requestId, 'approve')}
-        >
-          Cancel
-        </RowButton>
-      </div>
+      {children(characters)}
     </>
   )
 }
 
-/** The review or the confirmation inside a row. */
-function Panel({ requests, row, card }: { requests: Requests; row: AccessRow; card: Card }) {
-  const heading = useId()
-  const id = row.requestId
-  if (card.action === 'approve') {
-    const group = row.kind === 'group'
-    const speaker = card.choice ? card.choice.displayName : 'The character you choose'
-    return (
-      <div role="group" aria-labelledby={heading} className="flex flex-col gap-3 border-t border-line pt-3">
-        <h4 id={heading} className="m-0 text-[1rem] font-semibold">
-          <span id={panelFocusId(id)} tabIndex={-1}>
-            {group ? 'Approve Mentions in This Group' : 'Approve This Private Chat'}
-          </span>
-        </h4>
-        <p className="m-0 font-mono break-all">{headingText(row)}</p>
-        <p className="m-0 [overflow-wrap:anywhere]">
-          {group
-            ? `${speaker} will answer in this group. Every current and future member can ask by mentioning AIRA. ` +
-              'Everyone in the group can read the replies. No private chat is approved. Nothing is sent now, and ' +
-              'earlier messages stay unanswered.'
-            : 'Only this private chat is approved. Nothing is sent, and earlier messages stay unanswered.'}
-        </p>
-        <CharacterChoice key={card.refusal ?? ''} requests={requests} row={row} card={card} />
-      </div>
-    )
-  }
-  const block = card.action === 'block'
+function questionOf({ action }: Decision, group: boolean): string {
+  const chat = group ? 'Group' : 'Chat'
+  if (action === 'approve') return group ? 'Approve Mentions in This Group' : 'Approve This Private Chat'
+  if (action === 'revoke') return 'Revoke This Approval?'
+  if (action === 'block') return `Block This ${group ? 'Group' : 'Number'}?`
+  return `${labels[action]} This ${chat}?`
+}
+
+function effectOf({ action, choice }: Decision, group: boolean): string {
+  if (action === 'approve')
+    return group
+      ? `${choice?.displayName ?? 'The character you choose'} will answer in this group. Every current and future ` +
+          'member can ask by mentioning AIRA. Everyone in the group can read the replies. No private chat is ' +
+          'approved. Nothing is sent now, and earlier messages stay unanswered.'
+      : 'Only this private chat is approved. Nothing is sent, and earlier messages stay unanswered.'
+  if (action === 'decline')
+    return group
+      ? 'AIRA stays silent in this group for 24 hours and does not leave it.'
+      : 'Requests from this chat are paused for 24 hours.'
+  if (action === 'block') return 'The block lasts until you lift it, also after a new link.'
+  if (action === 'revoke') return 'New replies stop. One reply that was already on its way can still arrive.'
+  return `Nothing is approved. ${group ? 'A new mention of AIRA' : 'A new message'} makes a new request.`
+}
+
+/**
+ * The button that sends the decision. It is disabled until what it would send has stood on the screen for a while, so
+ * that the second click of a double click never decides. A change of the decision makes it another button.
+ */
+function DecideButton({ blocked, onPress, children }: { blocked: boolean; onPress: () => void; children: ReactNode }) {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    setReady(false)
+    if (blocked) return
+    const timer = window.setTimeout(() => setReady(true), SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [blocked])
   return (
-    <div role="group" aria-labelledby={heading} className="flex flex-col gap-3 border-t border-line pt-3">
-      <h4 id={heading} className="m-0 text-[1rem] font-semibold">
-        {block ? (row.kind === 'group' ? 'Block This Group?' : 'Block This Number?') : 'Revoke This Approval?'}
-      </h4>
-      <p className="m-0">
-        {block
-          ? 'The block lasts until you lift it, also after a new link.'
-          : 'New replies stop. One reply that was already on its way can still arrive.'}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <RowButton
-          key={versionKey(requests, row)}
-          requests={requests}
-          size="sm"
-          variant="danger"
-          aria-describedby={titleId(id)}
-          disabled={!confirmable(requests.state, row, Date.now())}
-          onPress={() => void requests.decide(row, card.action)}
-        >
-          {labels[card.action]}
-        </RowButton>
-        <RowButton
-          requests={requests}
-          id={panelFocusId(id)}
-          size="sm"
-          variant="outline"
-          disabled={card.sending !== undefined}
-          onPress={() => requests.close(id, card.action)}
-        >
-          Cancel
-        </RowButton>
-      </div>
-    </div>
+    <button type="button" disabled={blocked || !ready} onClick={onPress}>
+      {children}
+    </button>
+  )
+}
+
+/** The one dialog of the page, where every decision is reviewed and sent. */
+function DecisionDialog({ requests }: { requests: Requests }) {
+  const { state } = requests
+  const content = useRef<HTMLDivElement>(null)
+  const { dialog } = state
+  const row = dialog && state.list?.requests.find((each) => each.requestId === dialog.id)
+  const group = row?.kind === 'group'
+  const name = row && displayName(row.identity.name)
+  const actions = (characters?: CoreCharacter[]) =>
+    dialog &&
+    row && (
+      <>
+        {dialog.refusal && <p className="m-0 text-down">{refusalText(dialog.refusal)}</p>}
+        {dialog.stale && (
+          <p className="m-0 text-down">
+            This request changed since you opened it, or the review took too long. Check it, then review it again.
+          </p>
+        )}
+        <div className="dashboard-modal-actions">
+          <Dialog.Close asChild>
+            <button type="button">Cancel</button>
+          </Dialog.Close>
+          {dialog.stale ? (
+            <button type="button" onClick={requests.review}>
+              Review Again
+            </button>
+          ) : (
+            <DecideButton
+              key={JSON.stringify([dialog.nonce, dialog.policyRevision, dialog.choice?.id, dialog.choice?.revision])}
+              blocked={!confirmable(state, Date.now(), characters)}
+              onPress={() => void requests.decide(dialog)}
+            >
+              {labelOf(row, dialog.action)}
+            </DecideButton>
+          )}
+        </div>
+      </>
+    )
+  return (
+    <Dialog.Root open={Boolean(dialog && row)} onOpenChange={(open) => !open && requests.dispatch({ type: 'close' })}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dashboard-modal-scrim" />
+        {dialog && row && (
+          <Dialog.Content
+            ref={content}
+            className="dashboard-modal"
+            onOpenAutoFocus={(event) => {
+              event.preventDefault()
+              document.getElementById(DIALOG)?.focus()
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              requests.restoreFocus()
+            }}
+            // The second click of a double click on the row's button would close the dialog again.
+            onInteractOutside={(event) => event.preventDefault()}
+            // An open character list takes Escape for itself.
+            onEscapeKeyDown={(event) => {
+              if (content.current?.querySelector('[aria-expanded="true"]')) event.preventDefault()
+            }}
+          >
+            {/* The title keeps the id that names the dialog, so the focus goes inside it. */}
+            <Dialog.Title>
+              <span id={DIALOG} tabIndex={-1}>
+                {questionOf(dialog, group)}
+              </span>
+            </Dialog.Title>
+            <div>
+              <p className="m-0 font-mono break-all">{headingText(row)}</p>
+              <p className="m-0 [overflow-wrap:anywhere]">
+                <span className="text-muted">Name on WhatsApp: </span>
+                {name ? (
+                  <>
+                    “<bdi dir="auto">{name}</bdi>”
+                  </>
+                ) : (
+                  'Not given'
+                )}
+              </p>
+            </div>
+            <Dialog.Description className="m-0 [overflow-wrap:anywhere]">{effectOf(dialog, group)}</Dialog.Description>
+            {dialog.action === 'approve' ? (
+              <CharacterChoice requests={requests} dialog={dialog}>
+                {actions}
+              </CharacterChoice>
+            ) : (
+              actions()
+            )}
+          </Dialog.Content>
+        )}
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }
 
@@ -485,45 +454,23 @@ function Row({ requests, row }: { requests: Requests; row: AccessRow }) {
             Earlier messages stay unanswered.
           </p>
         )}
-        {card?.open ? (
-          <Panel requests={requests} row={row} card={card} />
-        ) : (
-          actions.length > 0 && (
-            <>
-              <div className="flex flex-wrap gap-2">
-                {actions.map((action) => (
-                  <RowButton
-                    key={action === 'decline' || action === 'unblock' ? action + versionKey(requests, row) : action}
-                    requests={requests}
-                    id={buttonId(id, action)}
-                    size="sm"
-                    variant={action === 'approve' ? 'primary' : action === 'revoke' ? 'danger' : 'outline'}
-                    aria-describedby={titleId(id)}
-                    disabled={!can.has(action)}
-                    onPress={() =>
-                      action === 'decline' || action === 'unblock'
-                        ? void requests.decide(row, action)
-                        : requests.open(id, action)
-                    }
-                  >
-                    {labelOf(row, action)}
-                  </RowButton>
-                ))}
-              </div>
-              {actions.includes('decline') && (
-                <p className="m-0 text-[0.85rem] text-muted">
-                  {group
-                    ? 'Decline keeps AIRA silent in this group for 24 hours and does not leave it.'
-                    : 'Decline pauses requests from this chat for 24 hours.'}
-                </p>
-              )}
-              {actions.includes('unblock') && (
-                <p className="m-0 text-[0.85rem] text-muted">
-                  Unblock approves nothing. {group ? 'A new mention of AIRA' : 'A new message'} makes a new request.
-                </p>
-              )}
-            </>
-          )
+        {actions.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {actions.map((action) => (
+              <Button
+                key={action}
+                id={buttonId(id, action)}
+                size="sm"
+                variant={action === 'approve' ? 'primary' : action === 'revoke' ? 'danger' : 'outline'}
+                aria-haspopup="dialog"
+                aria-describedby={titleId(id)}
+                disabled={!can.has(action)}
+                onClick={() => requests.open(id, action)}
+              >
+                {labelOf(row, action)}
+              </Button>
+            ))}
+          </div>
         )}
       </article>
     </li>
@@ -540,8 +487,10 @@ function Managed() {
           Chat Directory
         </a>
       </WorkspaceTools>
-      {/* One node for each result, so that equal ones and ones that arrive together are all announced. */}
-      <p role="status" aria-atomic="false" className="sr-only">
+      <DecisionDialog requests={requests} />
+      {/* One node for each result, so that equal ones and ones that arrive together are all announced. `aria-live` keeps
+          the region readable behind an open dialog. */}
+      <p role="status" aria-live="polite" aria-atomic="false" className="sr-only">
         {state.said.map(({ n, text }) => (
           <span key={n}>{text}</span>
         ))}

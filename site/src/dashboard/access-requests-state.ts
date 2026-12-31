@@ -4,29 +4,38 @@ import { CoreError, type CoreCharacter, type CoreHealth, reasonText } from '../l
 /* Every visible state and enabled action of the Requests page derives from this reducer
    (docs/trd/access-requests.md#requests-page). Reads and decisions share one sequence of numbers. */
 
+/** What this page knows of a row beyond the list. */
 export interface Card {
   action: AccessAction
   /** Of the request that a decision went out for: the row can be gone before its answer. */
   kind?: AccessRow['kind']
-  /** The review or the confirmation is open. */
-  open?: boolean
-  /** The number, and the version of the request, the review was opened for. */
-  address?: string | null
-  nonce?: string
-  policyRevision?: string
-  /** The list has brought another version since. Only a new review clears it, also when the old version returns. */
-  stale?: boolean
-  choice?: CoreCharacter
   /** The number of the decision that is out. */
   sending?: number
   /** Answered, and no read that started afterwards has succeeded. */
   waiting?: 'done' | 'refused' | 'unknown'
   refusal?: string
+  /** The character of a refused approval, for the next review. */
+  choice?: CoreCharacter
   rechoose?: boolean
   /** Approved on this page. */
   approved?: boolean
   /** The credential was refused while the decision was out: its answer restores nothing. */
   void?: boolean
+}
+
+/** The one place a decision is sent from. It belongs to the version of the request that it was opened with. */
+export interface Decision {
+  id: string
+  action: AccessAction
+  address: string | null
+  nonce: string
+  policyRevision: string
+  /** The list has brought another version since. Only a new review clears it, also when the old version returns. */
+  stale?: boolean
+  choice?: CoreCharacter
+  /** Why the last approval was refused, until a character is chosen again where that is needed. */
+  refusal?: string
+  rechoose?: boolean
 }
 
 export interface RequestsState {
@@ -41,6 +50,8 @@ export interface RequestsState {
   /** No read up to this number counts any more. */
   floor: number
   cards: Record<string, Card>
+  /** The open dialog. There is never more than one. */
+  dialog?: Decision
   /** The results for a screen reader, each its own entry, so that two at once are both announced. */
   said: { n: number; text: string }[]
   spoken: number
@@ -51,21 +62,16 @@ export type RequestsEvent =
   | { type: 'readDone'; seq: number; list: AccessList }
   | { type: 'readFailed'; seq: number; denied: boolean; address?: boolean }
   | { type: 'refused'; address?: boolean }
-  | { type: 'open'; id: string; action: 'approve' | 'block' | 'revoke' }
+  | { type: 'open'; id: string; action: AccessAction }
   /** The owner reviews the row again as it is now. The choice stays. */
-  | { type: 'review'; id: string }
-  | { type: 'close'; id: string }
-  | { type: 'choose'; id: string; choice: CoreCharacter }
-  | {
-      type: 'send'
-      id: string
-      action: AccessAction
-      seq: number
-      /** The row as it was on screen when the owner clicked. */
-      shown: { nonce: string; policyRevision: string }
-      now: number
-    }
-  | { type: 'answered'; id: string; seq: number; result: 'ok' | 'unknown' | { refused: string } }
+  | { type: 'review' }
+  | { type: 'close' }
+  | { type: 'choose'; choice: CoreCharacter }
+  | { type: 'send'; seq: number; shown: Shown; now: number }
+  | { type: 'answered'; id: string; seq: number; result: 'ok' | 'unknown' | { refused: string }; address?: boolean }
+
+/** The dialog as it was on screen when the owner clicked. */
+export type Shown = Pick<Decision, 'id' | 'action' | 'nonce' | 'policyRevision'>
 
 export const initial: RequestsState = {
   failed: false,
@@ -83,10 +89,8 @@ export function expired(row: AccessRow, now: number): boolean {
   return row.state === 'requested' && row.expiresAt !== null && Date.parse(row.expiresAt) <= now
 }
 
-export function allowed(state: RequestsState, row: AccessRow, now: number): ReadonlySet<AccessAction> {
-  const card = state.cards[row.requestId]
-  if (!state.list || state.failed || card?.sending !== undefined || card?.waiting) return none
-  if (expired(row, now)) return none
+/** What the state of a row allows, whatever this page waits for. */
+function possible(row: AccessRow): ReadonlySet<AccessAction> {
   if (row.state === 'requested')
     return new Set<AccessAction>(
       row.identity.verified && !row.unavailable ? ['approve', 'decline', 'block'] : ['decline', 'block']
@@ -96,78 +100,71 @@ export function allowed(state: RequestsState, row: AccessRow, now: number): Read
   return none
 }
 
+export function allowed(state: RequestsState, row: AccessRow, now: number): ReadonlySet<AccessAction> {
+  const card = state.cards[row.requestId]
+  if (!state.list || state.failed || card?.sending !== undefined || card?.waiting) return none
+  return expired(row, now) ? none : possible(row)
+}
+
 /** Whether a review's character is still the one that is loaded. */
 export function loaded(choice: CoreCharacter, characters: readonly CoreCharacter[]): boolean {
   return characters.some((pack) => pack.id === choice.id && pack.revision === choice.revision)
 }
 
-/** What a review belongs to: the row and the policy as the list shows them. */
+/** What a dialog belongs to: the row and the policy as the list shows them. */
 const versionOf = (row: AccessRow, policyRevision: string) => ({
   address: row.identity.address,
   nonce: row.nonce,
   policyRevision
 })
 
-/** The open approval review belongs to an earlier version of the request, such as an earlier group membership. */
-export const overtaken = (state: RequestsState, row: AccessRow): boolean =>
-  state.cards[row.requestId]?.open === true && state.cards[row.requestId]!.stale === true
-
-const reviewed = (state: RequestsState, row: AccessRow) => {
-  const card = state.cards[row.requestId]
-  return Boolean(card?.choice?.revision) && !card!.rechoose && !overtaken(state, row)
-}
+const rowOf = (list: AccessList | undefined, id: string) => list?.requests.find((row) => row.requestId === id)
 
 /** A read is on its way that an answer to a decision would overtake. */
 export const readIsOut = (state: RequestsState): boolean => state.started > state.floor
 
-/** Whether the button of the open review or confirmation may send. */
-export function confirmable(
-  state: RequestsState,
-  row: AccessRow,
-  now: number,
-  characters?: readonly CoreCharacter[]
-): boolean {
-  const card = state.cards[row.requestId]
-  if (!card?.open || !allowed(state, row, now).has(card.action)) return false
-  if (card.action !== 'approve') return true
-  return reviewed(state, row) && loaded(card.choice!, characters ?? [])
+/** Whether the decision button of the dialog may send. */
+export function confirmable(state: RequestsState, now: number, characters?: readonly CoreCharacter[]): boolean {
+  const { dialog } = state
+  const row = dialog && rowOf(state.list, dialog.id)
+  if (!row || dialog.stale || !allowed(state, row, now).has(dialog.action)) return false
+  if (dialog.action !== 'approve') return true
+  return Boolean(dialog.choice?.revision) && !dialog.rechoose && loaded(dialog.choice!, characters ?? [])
 }
 
-const fits = (action: AccessAction, row: AccessRow) =>
-  !(action === 'approve' && row.unavailable) && row.state === (action === 'revoke' ? 'active' : 'requested')
-
 /** What a card becomes once a read that started after everything it waited for has arrived. */
-function settle(card: Card, row: AccessRow | undefined, policyRevision: string): Card | undefined {
-  if (card.sending !== undefined) return card.action === 'approve' && row?.unavailable ? { ...card, open: false } : card
+function settle(card: Card, row: AccessRow | undefined): Card | undefined {
+  if (card.sending !== undefined) return card
   if (!row) return undefined
   // An approval that was sent from here and reads as landed, whether or not its answer arrived.
   if (card.approved || (card.action === 'approve' && (card.waiting === 'done' || card.waiting === 'unknown')))
     return row.state === 'active' || row.state === 'activating' ? { action: 'approve', approved: true } : undefined
-  if (card.waiting === 'done' || card.waiting === 'unknown') return undefined
-  const open = card.open === true && fits(card.action, row)
-  if (!open && !card.refusal) return undefined
-  const version = versionOf(row, policyRevision)
-  // The owner was told of the refusal and decides again on the row that this read brought.
-  if (card.waiting === 'refused') return { ...card, ...version, stale: undefined, waiting: undefined, open }
-  const changed = (['address', 'nonce', 'policyRevision'] as const).some((part) => card[part] !== version[part])
-  return { ...card, stale: card.stale || (card.action === 'approve' && changed) || undefined, waiting: undefined, open }
+  return card.refusal ? { ...card, waiting: undefined } : undefined
+}
+
+/** The dialog after a new list: as it was, overtaken, or gone with the decision it was for. */
+function followed(dialog: Decision, list: AccessList): Decision | undefined {
+  const row = rowOf(list, dialog.id)
+  if (!row || !possible(row).has(dialog.action)) return undefined
+  const version = versionOf(row, list.policyRevision)
+  const changed = (['address', 'nonce', 'policyRevision'] as const).some((part) => dialog[part] !== version[part])
+  return changed && !dialog.stale ? { ...dialog, stale: true } : dialog
 }
 
 function settled(cards: Record<string, Card>, list: AccessList): Record<string, Card> {
   const next: Record<string, Card> = {}
   for (const [id, card] of Object.entries(cards)) {
-    const kept = settle(
-      card,
-      list.requests.find((row) => row.requestId === id),
-      list.policyRevision
-    )
+    const kept = settle(card, rowOf(list, id))
     if (kept) next[id] = kept
   }
   return next
 }
 
-/** A refused credential: every number and name goes, and only the locks of decisions that are out stay. */
-function withdrawn(state: RequestsState, address = false): RequestsState {
+/**
+ * A refused credential or address: every number and name goes, and only the locks of decisions that are out stay. No
+ * read up to `upTo` counts any more.
+ */
+function withdrawn(state: RequestsState, address = false, upTo = state.started): RequestsState {
   const cards: Record<string, Card> = {}
   for (const [id, card] of Object.entries(state.cards))
     if (card.sending !== undefined) cards[id] = { action: card.action, sending: card.sending, void: true }
@@ -176,7 +173,7 @@ function withdrawn(state: RequestsState, address = false): RequestsState {
     denied: true,
     address,
     started: state.started,
-    floor: state.started,
+    floor: Math.max(state.floor, upTo),
     cards,
     // The news name nobody, and the page may not have drawn them yet.
     said: state.said,
@@ -246,93 +243,96 @@ export function reduce(state: RequestsState, event: RequestsEvent): RequestsStat
   switch (event.type) {
     case 'readStarted':
       return { ...state, started: Math.max(state.started, event.seq) }
-    case 'readDone':
+    case 'readDone': {
       if (event.seq <= state.floor) return state
-      {
-        const cards = settled(state.cards, event.list)
-        const late = Object.entries(cards).some(([id, card]) => card.open && card.stale && !state.cards[id]!.stale)
-        const next = {
-          ...state,
-          list: event.list,
-          failed: false,
-          denied: false,
-          address: false,
-          floor: event.seq,
-          cards
-        }
-        return late ? { ...next, ...say(state, 'The request changed. Review it again before you approve it.') } : next
+      const dialog = state.dialog && followed(state.dialog, event.list)
+      const next = {
+        ...state,
+        list: event.list,
+        failed: false,
+        denied: false,
+        address: false,
+        floor: event.seq,
+        cards: settled(state.cards, event.list),
+        dialog
       }
+      if (dialog === state.dialog) return next
+      const what = dialog ? 'Review it again before you decide.' : 'Nothing was decided.'
+      return { ...next, ...say(state, 'The request changed. ' + what) }
+    }
     case 'readFailed':
       if (event.seq <= state.floor) return state
-      return event.denied ? withdrawn(state, event.address) : { ...state, failed: true, floor: event.seq }
+      // A read that started later may have another credential, and still counts.
+      if (event.denied) return withdrawn(state, event.address, event.seq)
+      return { ...state, failed: true, floor: event.seq }
     case 'refused':
       return withdrawn(state, event.address)
     case 'answered': {
       const card = state.cards[event.id]
       if (card?.sending !== event.seq) return state
+      const refused = typeof event.result === 'object' ? event.result.refused : undefined
+      // Nothing was decided, and the page was withdrawn since: what a later sign-in has read stays.
+      if (refused !== undefined && card.void)
+        return { ...put(state, event.id, undefined), ...say(state, refusalText(refused)) }
+      if (refused !== undefined && event.address)
+        return { ...put(withdrawn(state, true), event.id, undefined), ...say(state, refusalText(refused)) }
       // Every read already on its way may show the row as it was before the answer.
       const answered = { ...state, floor: Math.max(state.floor, state.started) }
-      const { action, open, choice } = card
-      if (card.void) {
-        const next = put(answered, event.id, { action, waiting: 'unknown' })
-        return typeof event.result === 'object' ? { ...next, ...say(state, refusalText(event.result.refused)) } : next
-      }
+      const { action, choice } = card
+      if (card.void) return put(answered, event.id, { action, waiting: 'unknown' })
       if (event.result === 'ok')
         return { ...put(answered, event.id, { action, waiting: 'done' }), ...say(state, doneText(card)) }
-      if (event.result === 'unknown')
+      if (refused === undefined)
         return {
           ...put(answered, event.id, { action, waiting: 'unknown' }),
           ...say(state, 'The result is not confirmed.')
         }
-      const code = event.result.refused
+      const rechoose = characterRefusals.includes(refused)
       return {
-        ...put(answered, event.id, {
-          action,
-          open,
-          choice,
-          waiting: 'refused',
-          refusal: code,
-          rechoose: characterRefusals.includes(code)
-        }),
-        ...say(state, refusalText(code))
+        ...put(answered, event.id, { action, choice, waiting: 'refused', refusal: refused, rechoose }),
+        ...say(state, refusalText(refused))
       }
     }
-    default:
-      break
-  }
-  const row = state.list?.requests.find((candidate) => candidate.requestId === event.id)
-  const card = state.cards[event.id]
-  switch (event.type) {
-    case 'open':
-      if (!row || card?.open || !allowed(state, row, Number.NEGATIVE_INFINITY).has(event.action)) return state
-      return put(state, event.id, {
-        action: event.action,
-        open: true,
-        ...versionOf(row, state.list!.policyRevision)
-      })
-    case 'review':
-      if (!row || !overtaken(state, row)) return state
-      return put(state, event.id, { ...card!, ...versionOf(row, state.list!.policyRevision), stale: undefined })
-    case 'close':
-      if (!card?.open) return state
-      return put(state, event.id, card.sending !== undefined || card.waiting ? { ...card, open: false } : undefined)
-    case 'choose':
-      if (!row || !card?.open || !allowed(state, row, Number.NEGATIVE_INFINITY).has(card.action)) return state
-      return put(state, event.id, { ...card, choice: event.choice, refusal: undefined, rechoose: false })
-    case 'send': {
-      if (!row || !allowed(state, row, event.now).has(event.action)) return state
-      const direct = event.action === 'decline' || event.action === 'unblock'
-      if (direct ? card?.open : !card?.open || card.action !== event.action) return state
-      if (event.action === 'approve') {
-        const { nonce, policyRevision } = event.shown
-        if (!reviewed(state, row) || nonce !== card!.nonce || policyRevision !== card!.policyRevision) return state
+    case 'open': {
+      const row = rowOf(state.list, event.id)
+      if (!row || state.dialog || !allowed(state, row, Number.NEGATIVE_INFINITY).has(event.action)) return state
+      const card = state.cards[event.id]
+      const last = event.action === 'approve' && card?.refusal ? card : undefined
+      return {
+        ...(card?.refusal ? put(state, event.id, undefined) : state),
+        dialog: {
+          id: event.id,
+          action: event.action,
+          ...versionOf(row, state.list!.policyRevision),
+          ...(last && { choice: last.choice, refusal: last.refusal, rechoose: last.rechoose })
+        }
       }
-      return put(state, event.id, {
-        action: event.action,
-        kind: row.kind,
-        sending: event.seq,
-        ...(direct ? {} : { open: true, choice: card!.choice })
-      })
+    }
+    case 'review': {
+      const row = state.dialog?.stale && rowOf(state.list, state.dialog.id)
+      if (!row) return state
+      return {
+        ...state,
+        dialog: { ...state.dialog!, ...versionOf(row, state.list!.policyRevision), stale: undefined }
+      }
+    }
+    case 'close':
+      return state.dialog ? { ...state, dialog: undefined } : state
+    case 'choose':
+      if (state.dialog?.action !== 'approve') return state
+      return { ...state, dialog: { ...state.dialog, choice: event.choice, refusal: undefined, rechoose: undefined } }
+    case 'send': {
+      const { dialog } = state
+      const row = dialog && rowOf(state.list, dialog.id)
+      if (!row || dialog.stale || !allowed(state, row, event.now).has(dialog.action)) return state
+      if ((['id', 'action', 'nonce', 'policyRevision'] as const).some((part) => event.shown[part] !== dialog[part]))
+        return state
+      const { id, action, choice } = dialog
+      if (action === 'approve' && (!choice?.revision || dialog.rechoose)) return state
+      return {
+        ...put(state, id, { action, kind: row.kind, sending: event.seq, ...(choice && { choice }) }),
+        dialog: undefined
+      }
     }
   }
 }
