@@ -469,7 +469,8 @@ deployment channel; `aira update` does not override it.
 
 Save the `backupId` that a successful `aira update --json` prints; the plain output omits it, and a second run does not
 repeat it. If the image was already current, no backup was made and there is no `backupId`. Use the saved ID to verify a
-separate restored copy. The destination must be new, private and outside the live installation:
+separate restored copy. The destination must be new, private and outside the live installation. Its parent folder must
+exist and belong to the installation owner:
 
 ```sh
 aira restore --backup-id BACKUP_ID --destination "$HOME/aira-recovery-copy"
