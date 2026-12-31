@@ -240,7 +240,7 @@ function settle(state: EditorState, id: number, now: number): EditorState {
   if (!applied && !next.lastFailure && !operation.recovering) return state
   const done = { ...state, operation: null }
   if (next.lastFailure)
-    return announce(done, id, 'Activation failed. The previous applied revision is unchanged.', true, true)
+    return announce(done, id, 'Activation failed. The previous applied revision is unchanged.', true, !applied)
   if (!applied) return done
   return announce(done, id, next.configuration === 'configured' ? 'Model revision applied.' : 'Setup still required.')
 }
