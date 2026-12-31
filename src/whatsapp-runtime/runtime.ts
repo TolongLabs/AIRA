@@ -186,9 +186,10 @@ export function createRuntime(options: RuntimeOptions) {
   /** The bridge ran into something it cannot continue from. */
   function abandon(current: Running, reason: LinkReason): void {
     if (running !== current) return
-    // The account report carries this one: the core decides which account is wrong.
+    // The account report carries this one: the core decides which account is wrong. No key holds the run back: the
+    // unanswered report does, and a core that forgets it in a restart and asks again gets a new bridge.
     if (reason === 'wrong_account') {
-      finished = { ...current, phase: 'idle' }
+      finished = { ...current, key: '', phase: 'idle' }
       options.log('bridge.failed', reason)
     } else fail(current, reason)
     void stopBridge()
