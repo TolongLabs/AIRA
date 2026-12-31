@@ -536,10 +536,11 @@ search results must respect host exclusions before retrieving or passing content
   a feed with no video is returned without calling yt-dlp. A Facebook post link is read from its logged-out page:
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
   no post, or the post is a video, yt-dlp reads it. A photo link with no matching story is read from the page's
-  objects whose id equals the linked id: the largest `image` of its `Photo`, the caption, the date, and the actor
-  whose id equals the photo's owner. A `pfbid` link names its story by the page's own canonical numeric
-  post id, accepted only when the story's actor id also equals the link's numeric owner id. A page whose canonical address is
-  a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not tried. A page's head tags (Instagram
+  objects whose id equals the linked id: the largest `image` of its `Photo`, the caption, the date, and the
+  photo owner's name, or else the name of the actor whose id equals the owner's. A `pfbid` link names its story by the
+  page's own canonical numeric post id, accepted only when the story's actor id also equals the link's numeric owner id.
+  A page whose canonical address is a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not
+  tried. A page's head tags (Instagram
   `og:` metadata, the Facebook canonical link) are read from the head a browser would build, parsed by parse5
   ([ADR-0217](../decisions/0217-read-page-heads-with-a-standard-html-parser.md)). For an official group permalink,
   T0 keeps the group and post identity after resolving a share. A video with a different ID is deliverable only when the

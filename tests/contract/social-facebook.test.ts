@@ -150,8 +150,21 @@ describe('parseFacebookPage on a photo page', () => {
     expect(parseFacebookPage(video, linked, 1500)).toBeNull()
   })
 
+  it("names the photo's owner when the page lists no actors", () => {
+    const page = html.replaceAll('"actors":', '"other":')
+    expect(page).not.toBe(html)
+    expect(parseFacebookPage(page, linked, 1500)?.authorName).toBe('Fixture Museum')
+  })
+
+  it("names the owner's actor when the owner has no name", () => {
+    const page = html.replace('"name": "Fixture Museum", "id": "100000000000009" }', '"id": "100000000000009" }')
+    expect(page).not.toBe(html)
+    expect(parseFacebookPage(page, linked, 1500)?.authorName).toBe('Fixture Museum')
+  })
+
   it('does not name an actor who is not the owner', () => {
-    const page = html.replace(/("actors": \[\s*\{\s*"__typename": "User",\s*"id": )"\d+"/g, '$1"5"')
+    const unnamed = html.replace('"name": "Fixture Museum", "id": "100000000000009" }', '"id": "100000000000009" }')
+    const page = unnamed.replace(/("actors": \[\s*\{\s*"__typename": "User",\s*"id": )"\d+"/g, '$1"5"')
     expect(page).not.toBe(html)
     expect(parseFacebookPage(page, linked, 1500)?.authorName).toBe('')
   })
