@@ -76,14 +76,14 @@ Contents:
 | Approve a Chat  | `milestones.chat`                                         | Sends a private message from another phone and lets AIRA answer it    |
 | Check the Reply | `milestones.reply` is `sent`, then `state` is `complete`  | Sends a new message, then says whether the reply arrived              |
 
-- **Choose a Model** explains the choices before it opens the page: Anthropic, or a service with an
-  OpenAI-compatible address. For each it says that messages go to that provider and that the provider bills them, and
-  that the owner sets a spend limit with the provider, on the provider's own site. The model page takes the model ID,
-  for an OpenAI-compatible service the API endpoint, then the key, and the token prices, then saves and applies. The
-  command names them in that order, because a new endpoint clears the key. While the applied prices are empty and the
-  provider reports no cost, the monthly cap counts a call as free, so the command names the prices before the apply.
-  The command names these
-  fields, and no control that the page does not have. It recommends the first, names no price and stores no choice.
+- **Choose a Model** explains the choices before it opens the page: Anthropic, or a service with an OpenAI-compatible
+  address. For each it says that messages go to that provider and that the provider bills them, and that the owner sets
+  a spend limit with the provider, on the provider's own site. The model page takes the model ID, for an
+  OpenAI-compatible service the API endpoint, then the key, and the token prices, then saves and applies. The command
+  names them in that order, because a new endpoint clears the key. While the applied prices are empty and the provider
+  reports no cost, the monthly cap counts a call as free, so the command names the prices before the apply. The command
+  names these fields, and no control that the page does not have. It recommends the first, names no price and stores no
+  choice.
 - **Link WhatsApp** is done without the managed runtime when an attached Hermes profile is connected. With an attached
   but disconnected profile the command prepares nothing. It sends the owner to System, Service Health, where Hermes
   Route shows the complete `aira attach-hermes` commands. The runtime plan names the directory, the image, the bridge
@@ -165,7 +165,9 @@ Docker can run a container without its published ports after a start that failed
 inspection of the running container shows that a port is missing; a lookup that fails is `service_unavailable`. A
 repeated setup cannot repair that container. The command then ends with `repair_required`, exit 4, and prints the one
 Docker command that recreates it from the installation's own files; the data stays. A setup that leaves such a container
-keeps its own code, and the command prints the same remedy.
+keeps its own code, and the command prints the same remedy. The recreate command was tried on Docker 29.1.3 with a
+stand-in container, not with AIRA's image: after a start on a taken port the next start ran without its ports, and the
+command restored both.
 
 ## Synthetic Journey
 
@@ -176,7 +178,7 @@ dashboard in a browser. The model provider, the WhatsApp transport and the sende
 leaves the host. So the command line alone, under test, takes the bridge files and packages from a local copy
 (`AIRA_BRIDGE_FIXTURE`) with a fake WhatsApp library in it, and installs an image built from the checkout instead of
 pulling a release. Docker, both containers, the core, the runtime, the pinned bridge and the dashboard are real. The
-journey is not part of `bun run test`.
+journey is not part of `bun run test`, and CI does not run it: it needs the local bridge copy and the base image.
 
 Every Docker call of the journey and of its CLI runs goes to one local daemon, resolved once and reached over a Unix
 socket. The base image must already be on that daemon. A list or a log that cannot be read fails the journey; it is
