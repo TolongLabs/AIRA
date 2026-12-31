@@ -240,6 +240,7 @@ const isNumber = (value: unknown) => typeof value === 'number' && Number.isFinit
 const isTexts = (value: unknown) => Array.isArray(value) && value.every(isText)
 const flag = (preset: boolean): SettingRule => ({ valid: isFlag, preset })
 const count = (preset: number): SettingRule => ({ valid: isNumber, preset })
+const isFilled = (value: unknown) => isRecord(value) && Object.keys(value).length > 0
 const either = (preset: string, ...values: string[]): SettingRule => ({
   valid: (value) => oneOf(value, values),
   preset
@@ -251,13 +252,13 @@ export const CHAT_SETTINGS: Record<string, SettingRule> = {
   language: { valid: isText, preset: 'auto' },
   freeResponse: flag(false),
   allowedSenders: { valid: (value) => value === 'all' || isTexts(value), preset: 'all' },
-  model: { valid: (value) => value === 'inherit' || isRecord(value), preset: 'inherit' },
+  model: { valid: (value) => value === 'inherit' || isFilled(value), preset: 'inherit' },
   replyLength: either('auto', 'auto', 'short', 'default', 'long'),
   expressions: flag(true),
   quietHours: {
     valid: (value) => isRecord(value) && isText(value.start) && isText(value.end) && isText(value.timeZone)
   },
-  muted: { valid: (value) => value === false || isRecord(value), preset: false },
+  muted: { valid: (value) => value === false || isFilled(value), preset: false },
   'features.proactive': flag(false),
   'features.memory': flag(true),
   'features.context': flag(true),

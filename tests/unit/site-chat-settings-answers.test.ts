@@ -60,6 +60,8 @@ describe('chat settings answers', () => {
     ['quietHours', { level: 'chat', value: { start: '01:00' } }],
     ['context.maxMessages', { level: 'chat', value: '40' }],
     ['muted', { level: 'chat', value: true }],
+    ['muted', { level: 'chat', value: {} }],
+    ['model', { level: 'chat', value: {} }],
     ['replyLength', { level: 'chat', value: 'huge' }],
     ['nameCall.names', { level: 'chat', value: 'one' }],
     ['social.platforms.youtube', { level: 'chat', value: 'yes' }]

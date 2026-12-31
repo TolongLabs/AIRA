@@ -1869,3 +1869,123 @@ it('lets the sender editor follow its draft applied from the page', async () => 
     await at.close()
   }
 }, 120_000)
+
+/** Opens the Character picker while the characters read of a Reload is still held. */
+async function pickerWithHeldReload(at: Fixture) {
+  const { page, block } = at
+  await page.goto(at.settings + '#access')
+  await block.getByRole('button', { name: /^Character, / }).waitFor()
+  await page.route(CHATS, (route) => route.fulfill(down))
+  await renameChatOnly(page, 'Fixture Chat', 'Fixture Renamed')
+  await block.getByText('could not refresh', { exact: false }).waitFor()
+  await page.unroute(CHATS)
+  const held = gate()
+  await page.route('**/owner-api/core/characters', async (route) => {
+    await held.opened
+    await route.continue()
+  })
+  await block.getByRole('button', { name: 'Reload', exact: true }).click()
+  await block.getByRole('button', { name: /^Character, / }).click()
+  return held
+}
+
+it('clears the filter when a reload leaves too few options for the search field', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    for (let i = 0; i < 9; i++) addPack(at.root, 'pack' + i)
+    const held = await pickerWithHeldReload(at)
+    const filter = page.getByLabel('filter the list')
+    await filter.fill('pack8')
+    await expect.poll(() => page.getByRole('option').count()).toBe(1)
+    for (let i = 3; i < 9; i++) rmSync(join(at.root, 'characters', 'pack' + i), { recursive: true })
+    held.open()
+    await filter.waitFor({ state: 'hidden' })
+    await expect.poll(() => page.getByRole('option').count(), { timeout: 8_000 }).toBe(4)
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('keeps the hovered option listed when a reload inserts options before the cut', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    for (let i = 0; i < 49; i++) addPack(at.root, 'pack' + String(i).padStart(2, '0'))
+    const held = await pickerWithHeldReload(at)
+    const hovered = page.getByRole('option').filter({ hasText: 'pack47 · ' })
+    await hovered.hover()
+    await expect.poll(() => hovered.getAttribute('data-active')).toBe('true')
+    addPack(at.root, 'aaa')
+    addPack(at.root, 'aab')
+    held.open()
+    await page.getByRole('option').filter({ hasText: 'aab · ' }).waitFor()
+    expect(await hovered.count()).toBe(1)
+    expect(await hovered.getAttribute('data-active')).toBe('true')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('refuses a direct choice on an active chat once the chosen pack changed', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const radio = page.getByRole('radio', { name: /sample$/ })
+    await radio.waitFor()
+    const card = join(at.root, 'characters', 'sample', 'card.yml')
+    writeFileSync(card, readFileSync(card, 'utf8') + '# edited elsewhere\n')
+    await radio.click()
+    await page.getByText('That character changed since you chose it', { exact: false }).waitFor({ timeout: 8_000 })
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+it('writes no character for a chat that a fresh read no longer lists', async () => {
+  const at = await standalone()
+  try {
+    const { page } = at
+    addPack(at.root, 'sample')
+    const character = answering(at)
+    await page.goto(at.settings + '#character')
+    const radio = page.getByRole('radio', { name: /sample$/ })
+    await radio.waitFor()
+    await page.route(CHATS, (route) => route.fulfill({ status: 200, json: { chats: [] } }))
+    await radio.click()
+    await page.getByText('That chat is no longer listed, so nothing was changed.').waitFor({ timeout: 8_000 })
+    expect(character()).toBe('"example"')
+  } finally {
+    await at.close()
+  }
+}, 120_000)
+
+for (const action of ['Assign Persona', 'Activate'] as const)
+  it(`counts a bulk ${action} with an unreadable answer as not confirmed`, async () => {
+    const at = await standalone()
+    try {
+      const { page } = at
+      setSetting(at.app.storage, { level: 'global', scope: '', key: 'character', value: 'example', actor: 'fixture' })
+      await page.goto(at.origin + '/app/preview/chats')
+      const row = page.getByRole('checkbox', { name: 'Select Fixture Chat', exact: true })
+      await row.check()
+      await page.getByRole('button', { name: action, exact: true }).click()
+      if (action === 'Assign Persona') {
+        await page.getByRole('combobox', { name: 'Persona to assign' }).click()
+        await page.getByRole('option', { name: STARTER, exact: true }).click()
+      }
+      await page.route(action === 'Activate' ? STATUS : SETTINGS, async (route) => {
+        await route.fetch()
+        await route.fulfill(truncated)
+      })
+      await page.getByRole('button', { name: 'Confirm ' + action, exact: true }).click()
+      await page.getByText(action + ': 0 succeeded, 1 not confirmed', { exact: false }).waitFor({ timeout: 8_000 })
+      expect(await row.isChecked()).toBe(true)
+    } finally {
+      await at.close()
+    }
+  }, 120_000)

@@ -23,9 +23,9 @@ export interface CharacterPage {
 
 /** `kept`: a clear of a gated chat, which writes nothing. `refused`: the preview did not take the pack. `changed`:
  *  the pack is no longer the one the draft chose. `taken`: the draft's status read showed another session's activation
- *  over the preview. */
+ *  over the preview. `gone`: a successful read no longer lists the chat. */
 export type CharacterOutcome =
-  | { name: 'written' | 'unwritten' | 'staged' | 'kept' | 'refused' | 'changed' | 'overtaken' | 'taken' }
+  | { name: 'written' | 'unwritten' | 'staged' | 'kept' | 'refused' | 'changed' | 'overtaken' | 'taken' | 'gone' }
   /** `unsent`: a clear whose status read failed, so nothing was sent. */
   | { name: 'failed'; error: unknown; unsent?: boolean }
 
@@ -45,7 +45,8 @@ export async function characterAction(page: CharacterPage, id: string | null): P
     try {
       const { n, chat } = await page.reread()
       if (page.overtaken(action)) return { name: 'overtaken' }
-      if (chat) page.seen(n, chat)
+      if (!chat) return { name: 'gone' }
+      page.seen(n, chat)
     } catch (error) {
       return page.overtaken(action) ? { name: 'overtaken' } : { name: 'failed', error, unsent: id === null }
     }
