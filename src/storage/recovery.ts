@@ -30,7 +30,9 @@ export function interruptRunningTurns(storage: Storage, now: () => Date = () => 
     const at = isoNow(now)
     db.prepare(
       `UPDATE inbound_message SET state='dropped',closed_at=?
-      WHERE state='received' AND turn_id IN (SELECT turn_id FROM turn WHERE state='running' AND source='agents')`
+      WHERE state='received' AND (turn_id IN (SELECT turn_id FROM turn WHERE state='running' AND source='agents')
+        OR (chat_id,mid) IN (SELECT chat_id,mid FROM session_message WHERE role='user'
+          AND turn_id IN (SELECT turn_id FROM turn WHERE state='running' AND source='agents')))`
     ).run(at)
     db.prepare(
       "UPDATE turn SET state='declined',outcome='declined',ended_at=? WHERE state='running' AND source='agents'"

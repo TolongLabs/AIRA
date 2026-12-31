@@ -43,14 +43,14 @@ export function storeUserMessage(
  * stays unclaimed, for the next turn.
  */
 /**
- * Claims the chat's unanswered user messages for a turn, up to and including the message `upToMid` when it is
- * stored. A message after it waits for its own turn, so a command is never answered inside another turn.
+ * Claims the chat's unanswered user messages for a turn, up to and including the latest stored message of
+ * `upToMid`, one id or the ids of a batch. A message after it waits for its own turn, so a command is never answered inside another turn.
  */
 export function claimPending(
   db: Db,
   chatId: string,
   turnId: string,
-  upToMid?: string,
+  upToMid?: string | readonly string[],
   excludePortable = false
 ): number {
   const last =
@@ -58,8 +58,11 @@ export function claimPending(
       ? undefined
       : (
           db
-            .prepare(`SELECT max(id) AS id FROM session_message WHERE chat_id = ? AND role = 'user' AND mid = ?`)
-            .get(chatId, upToMid) as { id: number | null }
+            .prepare(
+              `SELECT max(id) AS id FROM session_message
+               WHERE chat_id = ? AND role = 'user' AND mid IN (SELECT value FROM json_each(?))`
+            )
+            .get(chatId, JSON.stringify([upToMid].flat())) as { id: number | null }
         ).id
   return db
     .prepare(
