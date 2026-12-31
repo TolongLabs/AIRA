@@ -91,8 +91,12 @@ export async function journalFiles(
   return files as Journal['files']
 }
 
+/** Journals that name, in memory, a core that answered while the save of its name failed. */
+const unsaved = new WeakSet<Journal>()
+
 export async function writeJournal(installDir: string, journal: Journal): Promise<void> {
   await writeAtomic(journalPath(installDir), JSON.stringify(journal), 0o600)
+  unsaved.delete(journal)
 }
 
 /** Writes a change first and only then keeps it in memory, so that a save that failed is made again. */
@@ -194,9 +198,16 @@ type LiveCore = Pick<Core, 'id' | 'imageId'>
 export const isNewLive = (journal: Journal, core: LiveCore) =>
   !journal.live || (core.id !== journal.live && core.imageId === journal.liveImage)
 
-/** Saves a core that just answered as the live one, before anything else is read or written. */
+/**
+ * Names a core that just answered as the live one, and saves that before anything else is read or written. Memory names
+ * it also when the save fails, so that nothing in this run takes an older one. The next call saves it again.
+ */
 export async function recordLive(installDir: string, journal: Journal, core: LiveCore): Promise<void> {
-  if (isNewLive(journal, core)) await saveJournal(installDir, journal, { live: core.id, liveImage: core.imageId })
+  if (isNewLive(journal, core)) {
+    Object.assign(journal, { live: core.id, liveImage: core.imageId })
+    unsaved.add(journal)
+  }
+  if (unsaved.has(journal)) await writeJournal(installDir, journal)
 }
 
 /** Not recorded, and it runs or has run. One that was only created holds nothing: an interrupted create leaves it. */
@@ -393,7 +404,7 @@ export async function settle(
   let followed = ''
   let said = ''
   let reconciled = false
-  let unsaved = false
+  let told = false
   /** The one container, in one life, that every look since `since` saw running. */
   let streak: { life: string; since: number } | undefined
   const answered = new Set<string>()
@@ -417,13 +428,11 @@ export async function settle(
     // The files already follow a new core only when this look reconciled them.
     if (reconciled && core.imageId === journal.targetImageId && core.id !== journal.previous.container)
       journal.phase = 'committed'
-    unsaved = await writeJournal(installDir, journal).then(
-      () => false,
-      async () => {
-        if (!unsaved) await ops.alert('The deploy journal could not be marked committed')
-        return true
-      }
-    )
+    unsaved.add(journal)
+    await writeJournal(installDir, journal).catch(async () => {
+      if (!told) await ops.alert('The deploy journal could not be marked committed')
+      told = true
+    })
   }
   while (true) {
     try {
@@ -442,7 +451,8 @@ export async function settle(
       if (streak?.life !== life(core)) streak = { life: life(core), since: ops.now().getTime() }
       if (await answers(core)) {
         answered.add(life(core))
-        if (unsaved || isNewLive(journal, core)) await commit(core)
+        // A save that failed, here or before this call, is made again.
+        if (isNewLive(journal, core) || (unsaved.has(journal) && core.id === journal.live)) await commit(core)
       }
     }
     const now = ops.now().getTime()

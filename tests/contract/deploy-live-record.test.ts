@@ -103,3 +103,50 @@ describe('the journal names the core that answered', () => {
     expect(await live(fake)).toBe(id)
   })
 })
+
+describe('a core that answered while its save failed', () => {
+  it('is named before the recovery of a provisioning gives up', async () => {
+    const fake = createFake({ state: 'absent', dbBytes: 0 })
+    await fake.dieAt(`start:${TARGET}`)
+    const { id } = fake.world.cores[0]!
+    await fake.ops.start(id)
+    disk.failures = 1
+    const { containers } = fake.ops
+    let exited = false
+    fake.ops.containers = async (ms) => {
+      if (!exited && disk.failures < 1) {
+        exited = true
+        fake.world.cores[0]!.status = 'exited'
+      }
+      return containers(ms)
+    }
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    expect(await live(fake)).toBe(id)
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(fake.world.cores).toMatchObject([{ id, status: 'running' }])
+  })
+
+  // Four faults (issue 653): the journal names a gone container, the save fails once, the core exits before another
+  // answer, and Docker cannot create.
+  it.each(['switch', 'provision'] as const)('is restarted, never removed, in a %s', async (kind) => {
+    const { fake, id } = await replaced(kind)
+    disk.failures = 1
+    const { containers } = fake.ops
+    let exited = false
+    fake.ops.containers = async (ms) => {
+      if (!exited && disk.failures < 1) {
+        exited = true
+        fake.world.cores[0]!.status = 'exited'
+      }
+      return containers(ms)
+    }
+    fake.ops.create = async () => {
+      throw new Error('compose failed')
+    }
+    const result = await fake.run()
+    expect(exited).toBe(true)
+    expect(fake.world.cores).toMatchObject([{ id, status: 'running' }])
+    expect(result).toMatchObject({ action: 'recovered' })
+    expect(JSON.parse(disk.removed.at(-1)!)).toMatchObject({ live: id })
+  })
+})
