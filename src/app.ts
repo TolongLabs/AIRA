@@ -667,7 +667,10 @@ export async function createApp(options: AppOptions): Promise<App> {
       }
     }
     const socialMirrors = { ...config.social.mirrors, ...(apifyToken ? { apifyToken } : {}) }
-    const viewer = new SocialPostViewer({ ...config.social, mirrors: socialMirrors }, { logger })
+    const viewer = new SocialPostViewer(
+      { ...config.social, mirrors: socialMirrors },
+      { logger, onUnrecognisedLayout: (detail) => alerter.raise('social_layout', detail) }
+    )
     const replyReader = new ReplyReader(config.social, { logger, youtubeApiKey: () => env['YOUTUBE_API_KEY'] })
     const extractorAvailable = await isYtDlpAvailable(config.social.ytDlpPath)
     viewer.setYtDlpAvailable(extractorAvailable)

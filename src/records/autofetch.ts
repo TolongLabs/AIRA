@@ -29,6 +29,7 @@ const REASONS = new Set([
   'missing_post',
   'identity_mismatch',
   'no_post_data',
+  'unrecognised_layout',
   'invalid_json',
   'invalid_did',
   'empty_output',

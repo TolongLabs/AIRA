@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 183 records, in ID order.
+social readers. 184 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -267,6 +267,7 @@ social readers. 183 records, in ID order.
 | ADR-0268 | 2027-01-01 | [Give a Threads Page up to Five Seconds][ADR-0268]                                      | Accepted                                                      |
 | ADR-0269 | 2027-01-01 | [Let the Claiming Turn Answer an Earlier Message][ADR-0269]                             | Accepted                                                      |
 | ADR-0270 | 2027-01-01 | [Ship Codex and OpenCode Hooks as Files to Copy][ADR-0270]                              | Accepted                                                      |
+| ADR-0272 | 2027-01-01 | [Tell an Unreadable Post Page From a Missing Post][ADR-0272]                            | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -451,6 +452,7 @@ social readers. 183 records, in ID order.
 [ADR-0268]: 0268-give-a-threads-page-up-to-five-seconds.md
 [ADR-0269]: 0269-let-the-claiming-turn-answer-an-earlier-message.md
 [ADR-0270]: 0270-ship-codex-and-opencode-hooks-as-files-to-copy.md
+[ADR-0272]: 0272-tell-an-unreadable-post-page-from-a-missing-post.md
 
 ## Data
 

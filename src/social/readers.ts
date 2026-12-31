@@ -4,7 +4,7 @@ import { isFacebookPrivateGroupPage, parseFacebookPage } from './facebook.js'
 import { type Lookup, publicAddress } from './fetch.js'
 import { parseInstagramPageResult } from './instagram.js'
 import { parseLemon8Page } from './lemon8.js'
-import { fetchPostPage, META_PAGE_HEADERS } from './meta.js'
+import { fetchPostPage, META_PAGE_HEADERS, pageHoldsPost } from './meta.js'
 import { createMirrorReader, createTikTokApifyReader, type MirrorPlatform } from './mirror-readers.js'
 import {
   object,
@@ -439,8 +439,9 @@ function threadsPageReader(env: ReaderEnv): SocialReader {
       const fetched = await fetchThreadsPage(ctx.fetcher, target, ctx.signal)
       if ('reason' in fetched) return { ok: false, reason: fetched.reason }
       if (!fetched.response.ok) return { ok: false, reason: `http_${fetched.response.status}` }
-      const page = parseThreadsPage(await fetched.response.text(), fetched.page, ctx.maxTextChars)
-      return page ? { ok: true, post: page.post } : { ok: false, reason: 'no_post_data' }
+      const html = await fetched.response.text()
+      const page = parseThreadsPage(html, fetched.page, ctx.maxTextChars)
+      return page ? { ok: true, post: page.post } : { ok: false, reason: noPostReason(html, fetched.page) }
     }
   }
 }
@@ -490,6 +491,11 @@ function blueskyApiReader(env: ReaderEnv): SocialReader {
   }
 }
 
+/** Why a page gave no post: a page that holds the post is one AIRA could not read. */
+function noPostReason(html: string, page: SocialPostTarget): string {
+  return pageHoldsPost(html, page.id) ? 'unrecognised_layout' : 'no_post_data'
+}
+
 /** Instagram's logged-out page, which carries the photo posts yt-dlp refuses. */
 function instagramPageReader(env: ReaderEnv, onGated: () => void): SocialReader {
   return {
@@ -505,7 +511,8 @@ function instagramPageReader(env: ReaderEnv, onGated: () => void): SocialReader 
           await response.body?.cancel()
           return { ok: false, reason: `http_${response.status}` }
         }
-        const result = parseInstagramPageResult(await response.text(), target, ctx.maxTextChars)
+        const html = await response.text()
+        const result = parseInstagramPageResult(html, target, ctx.maxTextChars)
         if (!response.ok && !(result.status === 'gated' && result.reason === 'age_restricted')) {
           return { ok: false, reason: `http_${response.status}` }
         }
@@ -515,7 +522,7 @@ function instagramPageReader(env: ReaderEnv, onGated: () => void): SocialReader 
           const reason = result.reason ?? 'gated'
           return result.post ? { ok: true, post: result.post, reason } : { ok: false, reason }
         }
-        return { ok: false, reason: 'no_post_data' }
+        return { ok: false, reason: noPostReason(html, target) }
       } catch {
         return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'network_error' }
       }
@@ -540,14 +547,20 @@ function facebookPageReader(env: ReaderEnv, videoIds: Set<string>, onGated: () =
           return { ok: false, reason: `http_${fetched.response.status}` }
         }
         const html = await fetched.response.text()
+        let videoPost = false
         const post = parseFacebookPage(
           html,
           fetched.page,
           ctx.maxTextChars,
-          fetched.page.canonicalUrl === target.canonicalUrl ? videoIds : undefined
+          fetched.page.canonicalUrl === target.canonicalUrl ? videoIds : undefined,
+          () => {
+            videoPost = true
+          }
         )
         if (post) return { ok: true, post }
-        if (!isFacebookPrivateGroupPage(html)) return { ok: false, reason: 'no_post_data' }
+        if (!isFacebookPrivateGroupPage(html)) {
+          return { ok: false, reason: videoPost ? 'no_post_data' : noPostReason(html, fetched.page) }
+        }
         onGated()
         return { ok: false, reason: 'gated' }
       } catch {

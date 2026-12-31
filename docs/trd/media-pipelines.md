@@ -532,7 +532,13 @@ search results must respect host exclusions before retrieving or passing content
   links or retry for restricted media.
   [ADR-0236](../decisions/0236-bound-social-reads-by-evidence.md) records the timing and access decisions.
   There is no third Instagram reader: a paid scraper also answered `restricted_page` for the gated post
-  ([ADR-0213](../decisions/0213-fill-post-reading-gaps-from-first-party-pages.md)). Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
+  ([ADR-0213](../decisions/0213-fill-post-reading-gaps-from-first-party-pages.md)). A Threads, Instagram or
+  Facebook page reader that gets no post from a page whose data has two or more objects with the post's id records
+  `unrecognised_layout`, not `no_post_data`: AIRA could not read a post the page holds. The id is matched on `id`,
+  `code`, `shortcode` or `video_id`. A gate or an age restriction wins over it, and so does a Facebook video post,
+  which the page reader leaves to yt-dlp. A later reader that fails does not replace the reason. It raises the
+  [`social_layout` alert](reliability.md#operator-alerts)
+  ([ADR-0272](../decisions/0272-tell-an-unreadable-post-page-from-a-missing-post.md)). Reddit is read through its RSS feed first: a refused feed (403 or 429) is reported, and
   a feed with no video is returned without calling yt-dlp. A Facebook post link is read from its logged-out page:
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
   no post, or the post is a video, yt-dlp reads it. A photo link with no matching story is read from the page's
