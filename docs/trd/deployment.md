@@ -416,11 +416,13 @@ browser never sends ([Owner Sign-In](#owner-sign-in)). The CLI reads the token f
 standalone probes, not a new authorization mechanism. Legacy owner credentials remain under their existing
 authority. The complete host-command contract is extended here before implementing the installer.
 
-Before a command sends the owner token to a local port, Docker must list the project with exactly this
-installation's `compose.yml`. A copied installation carries the original's project name, so the name proves nothing.
-Without that proof the command sends nothing and ends with `service_unverified`, which names that file. An extra
-Compose file, such as `compose.override.yml`, or a moved folder fails the proof too; `aira status` shows the service as
-unhealthy. A stopped service keeps its `service_stopped` error.
+Before a command sends the owner token to a local port, Docker must list the project with exactly this installation's
+`compose.yml`. A copied installation carries the original's project name, so the name proves nothing. Without that proof
+the command sends nothing and ends with `service_unverified`, which names that file. An extra Compose file, such as
+`compose.override.yml`, or a moved folder fails the proof too. Only when Docker lists this installation's file beside
+another one, the recovery is a command that recreates the container without the other. A copy and a moved folder look
+the same and keep the old data path, so the recovery names only `--home` and moving it back. Meanwhile `aira status`
+shows the service as unhealthy. A stopped service keeps its `service_stopped` error.
 
 ### Install Discovery and Host State
 

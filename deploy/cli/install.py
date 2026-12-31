@@ -445,19 +445,25 @@ def _project(home, manifest, strict=False):
     return manifest.project if manifest else name
 
 
-def unproven_home(home):
+def unproven_home(home, project):
     """The message and recovery when Docker does not list the project with exactly this home's Compose file."""
-    return (f"The Compose project must list exactly {home / 'compose.yml'}.",
-            "docker compose ls --all shows what it lists. For a copy, select the original with --home. After an extra "
-            "Compose file such as compose.override.yml, or a moved folder, recreate the containers from this folder's "
-            "compose.yml alone, or move the folder back.")
+    ours = str(home / "compose.yml")
+    files = next((p["ConfigFiles"] for p in compose.projects(True) if p["Name"] == project), "").split(",")
+    message = f"The Compose project must list exactly {ours}."
+    others = [name for name in files if name != ours]
+    if others and ours in files:
+        return message, (f"It also lists {', '.join(others)}. To leave that out, with everything it adds, recreate "
+                         "AIRA's container with this command. The data folder stays.\n" + recreate_command(home, project))
+    # A copy and a moved folder look the same. Both keep the old data path, so a new container is no way out of either.
+    return message, ("docker compose ls --all shows what it lists. If this folder is a copy, select the original with "
+                     "--home. If you moved it, move it back.")
 
 
 def prove_home(home, manifest, project):
     """Before the owner token goes to a local port: Docker must show that the project runs from this home's Compose
     file. A RunError when Docker cannot say."""
     if _project(home, manifest, strict=True) != project:
-        message, recovery = unproven_home(home)
+        message, recovery = unproven_home(home, project)
         raise operational_error("service_unverified", message, "discover", recovery)
 
 
@@ -631,7 +637,7 @@ def port_free(port):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", port))
         return True
-    except OSError:
+    except (OSError, OverflowError):  # A saved port that was edited by hand can be out of range.
         return False
 
 
@@ -916,13 +922,16 @@ def _fresh(home, manifest, opts, checks, warnings, operation_id, reviewed=None):
     return _commit(home, manifest, verified, checks, warnings, opts, operation_id)
 
 
+def recreate_command(home, project):
+    return shlex.join(compose.compose_base(home, project)
+                      + ["up", "-d", "--force-recreate", "--pull", "never", "aira"])
+
+
 def recreate_recovery(home, project):
     """The one repair of a container whose published ports are lost or wrong. The data stays."""
-    command = shlex.join(compose.compose_base(home, project)
-                         + ["up", "-d", "--force-recreate", "--pull", "never", "aira"])
     return ("Your data stays. Free the ports of AIRA and recreate its container with the command below, then run "
             "aira start.\n"
-            + command)
+            + recreate_command(home, project))
 
 
 def _reviewed_container(home, project, reviewed):
@@ -1020,7 +1029,7 @@ def run_setup(opts, reviewed=None):
                 reviewed.identity(home, manifest)
             elif manifest and _foreign_project(home, manifest):
                 # Stage "plan": not even a health check goes to the original.
-                message, recovery = unproven_home(home)
+                message, recovery = unproven_home(home, manifest.project)
                 raise conflict_error("service_unverified", message, stage="plan", recovery=recovery)
             if manifest and manifest.mode == "standalone" and os.path.lexists(home / "update.json"):
                 raise conflict_error("repair_required", "An unfinished update needs recovery.",
