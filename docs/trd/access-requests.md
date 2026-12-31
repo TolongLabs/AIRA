@@ -203,9 +203,10 @@ active chat.
 When a LID had a scope of its own, the two become the scope of the phone, with the marks and the history of both. A
 block, a grant and an activation of the phone stand. Otherwise a decline of either one keeps running until its later
 end, and without one a request that waits keeps waiting. Two that wait become one, from the earlier first message to the
-later expiry. Joining makes no new request, so neither a limit nor the ten second rule drops it. The report that joined
-them leaves a mark of its own, which says nothing about its message: a repeat of the report reopens nothing for
-fourteen days, also when the scope has no room for other marks.
+later expiry. Joining makes no new request, so neither a limit nor the ten second rule drops it. The ten second rule
+also drops no report that shows a request its other form for the first time. The report that joined them leaves a mark
+of its own, which says nothing about its message: a repeat of the report reopens nothing for fourteen days, also when
+the scope has no room for other marks.
 
 A new form for an open grant is judged before the grant is used again. A block on either form revokes it. Otherwise the
 core joins the form, raises the epoch of an active grant, which the next list holds, and cancels its running turn. The
