@@ -560,7 +560,7 @@ The core decides the bubbles. The gateway only delivers them.
 
 | Key                            | Default             | Effect                                                                                                                                                        |
 | ------------------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt.maxSystemTokens`       | 8000                | Ceiling enforced by the size test                                                                                                                             |
+| `prompt.maxSystemTokens`       | 8000                | Ceiling enforced by the size test. At least 800, what the fixed rules need                                                                                    |
 | `judge.mood`                   | `on`                | Allows the judge to override the rule mood                                                                                                                    |
 | `judge.moodMinProbability`     | 0.3                 | Threshold for the override                                                                                                                                    |
 | `judge.timeoutMs`              | 1500                | Judge wait per turn, in ms                                                                                                                                    |

@@ -757,7 +757,7 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `llm.turnDeadlineMs`                                                                 | config.yml   | 45000                                     | [Reliability](trd/reliability.md)       |
 | `alerts.minGapMs`                                                                    | config.yml   | 900000                                    | [Reliability](trd/reliability.md)       |
 | `shutdown.graceMs`                                                                   | config.yml   | 20000                                     | [Reliability](trd/reliability.md)       |
-| `prompt.maxSystemTokens`                                                             | config.yml   | 8000                                      | [Prompt Engine](trd/prompt-engine.md)   |
+| `prompt.maxSystemTokens`                                                             | config.yml   | 8000, at least 800                        | [Prompt Engine](trd/prompt-engine.md)   |
 | `judge.mood`                                                                         | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)   |
 | `judge.moodMinProbability`                                                           | config.yml   | 0.3                                       | [Prompt Engine](trd/prompt-engine.md)   |
 | `judge.timeoutMs`                                                                    | config.yml   | not stated                                | undocumented                            |
