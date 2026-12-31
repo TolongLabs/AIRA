@@ -115,8 +115,10 @@ export function createRequestStore(context: AccessContext) {
   /** One event named both forms, so the LID-only request is the phone request. */
   function merge(db: Db, into: ScopeRow, from: ScopeRow): void {
     db.prepare(
-      `INSERT OR IGNORE INTO access_seen
-       SELECT ?, mid_hash, sent_at, accepted, expires_at FROM access_seen WHERE scope_id = ?`
+      `INSERT INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at)
+       SELECT ?, mid_hash, sent_at, accepted, expires_at FROM access_seen WHERE scope_id = ?
+       ON CONFLICT DO UPDATE SET accepted = max(accepted, excluded.accepted),
+         expires_at = max(expires_at, excluded.expires_at)`
     ).run(into.id, from.id)
     db.prepare('DELETE FROM access_seen WHERE scope_id = ?').run(from.id)
     db.prepare('UPDATE access_change SET scope_id = ? WHERE scope_id = ?').run(into.id, from.id)
@@ -128,13 +130,22 @@ export function createRequestStore(context: AccessContext) {
    * A grant, a running activation and a block stand above both, and a running decline above a request.
    */
   function carry(db: Db, into: ScopeRow, from: ScopeRow, phone: Address, at: Date): void {
+    if (into.state === 'active' || into.state === 'activating') return
+    if (into.state === 'requested' && from.state === 'requested') {
+      // One request with the time of both, so that neither message waits shorter than it would have alone.
+      db.prepare(
+        `UPDATE access_scope SET first_seen = min(first_seen, ?), last_seen = max(last_seen, ?),
+           expires_at = max(expires_at, ?), name = coalesce(name, ?) WHERE id = ?`
+      ).run(from.first_seen, from.last_seen, from.expires_at, from.name, into.id)
+      return
+    }
     const runs = (row: ScopeRow) => row.state === 'declined' && row.declined_until! > at.toISOString()
     const declined = runs(from) && !(runs(into) && into.declined_until! >= from.declined_until!)
-    const waits = from.state === 'requested' && into.state !== 'requested' && !runs(into)
-    if (into.state === 'active' || into.state === 'activating' || !(declined || waits)) return
+    const waits = from.state === 'requested' && !runs(into)
+    if (!declined && !waits) return
     db.prepare(
-      `UPDATE access_scope SET state = ?, declined_until = ?, first_seen = ?, last_seen = ?, expires_at = ?, address = ?,
-         name = coalesce(?, name), reason = NULL, character = NULL, chat_id = NULL, block_id = NULL
+      `UPDATE access_scope SET state = ?, declined_until = ?, first_seen = ?, last_seen = max(last_seen, ?),
+         expires_at = ?, address = ?, name = ?, reason = NULL, character = NULL, chat_id = NULL, block_id = NULL
        WHERE id = ?`
     ).run(
       from.state,
@@ -199,8 +210,10 @@ export function createRequestStore(context: AccessContext) {
     const teaches = Boolean(
       lid && !contradiction && byPhone && !byPhone.lid && (byPhone.state === 'active' || byPhone.state === 'activating')
     )
+    // The one event that names both forms of two records is judged at once: a later one might not name both.
+    const joins = Boolean(phoneKey && lidKey && byPhone && lidOnly && !contradiction)
     const recent = scope && at.getTime() - Date.parse(scope.last_seen) < limits.reportEveryMs
-    if (!block && !teaches && recent && isOpen(scope!.state)) return 'dropped'
+    if (!block && !teaches && !joins && recent && isOpen(scope!.state)) return 'dropped'
 
     if (phoneKey && lidKey && lidOnly && !(contradiction && byPhone)) {
       if (byPhone) {
@@ -223,7 +236,12 @@ export function createRequestStore(context: AccessContext) {
       db.prepare('UPDATE access_scope SET lid_key = ?, lid = ? WHERE id = ?').run(lidKey, lid.value, scope.id)
     }
 
-    if (!block && scope?.state === 'declined' && scope.declined_until! > iso) return 'ignored'
+    // A repeat of the report that joined two records is no new message, whatever the owner decides meanwhile.
+    const ignored = (): ReportOutcome => {
+      if (joins) mark(db, scope!.id, midHash, input.sentAt)
+      return 'ignored'
+    }
+    if (!block && scope?.state === 'declined' && scope.declined_until! > iso) return ignored()
 
     // A LID alone never replaces a stored phone. Without any phone the scope cannot be approved.
     const address = phone?.value ?? scope?.address ?? lid!.value
@@ -251,14 +269,14 @@ export function createRequestStore(context: AccessContext) {
       const listed = db
         .prepare("SELECT 1 FROM access_scope WHERE block_id = ? AND link_key = ? AND state = 'blocked'")
         .get(blockId, link)
-      if (listed) return 'ignored'
+      if (listed) return ignored()
       scopeId ??= newScope()
       db.prepare(
         `UPDATE access_scope SET state = 'blocked', block_id = ?, declined_until = NULL, nonce = NULL,
            nonce_expires_at = NULL, expires_at = ? WHERE id = ?`
       ).run(blockId, expires, scopeId)
       recordChange(db, scopeId, 'blocked', 'core', scope?.epoch ?? 0, at)
-      return 'ignored'
+      return ignored()
     }
 
     // The next list holds the new epoch, which is what lets the runtime use the grant again. An activation was
