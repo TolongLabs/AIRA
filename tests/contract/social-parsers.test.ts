@@ -263,6 +263,37 @@ describe('social post parsers', () => {
     expect(post.video).toMatchObject({ url: 'https://media.example/muxed.mp4', bytes: 200, hasAudio: true })
   })
 
+  it('reads a YouTube video the same from selected fields as from the full output', () => {
+    const youtube = parseSocialPostUrl('https://youtu.be/abcdefghijk')!
+    const selected = {
+      id: 'abcdefghijk',
+      extractor_key: 'Youtube',
+      webpage_url: 'https://www.youtube.com/watch?v=abcdefghijk',
+      title: 'An invented talk',
+      description: 'About nothing real.',
+      channel: 'Fixture Museum',
+      uploader_id: '@fixturemuseum',
+      upload_date: '20261220',
+      duration: 459,
+      thumbnail: 'https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg',
+      formats: [{ url: 'https://media.example/muxed.mp4', ext: 'mp4', protocol: 'https', vcodec: 'h264' }],
+      is_live: false,
+      live_status: 'not_live'
+    }
+    const full = { ...selected, _type: 'video', automatic_captions: { en: [] }, thumbnails: [] }
+    const post = parseYtDlpMetadata(selected, youtube, 1500)
+
+    expect(post).toEqual(parseYtDlpMetadata(full, youtube, 1500))
+    expect(post).toMatchObject({
+      durationSec: 459,
+      text: 'An invented talk — About nothing real.',
+      authorName: 'Fixture Museum',
+      createdAt: '2026-12-20',
+      imageUrl: selected.thumbnail,
+      video: { url: 'https://media.example/muxed.mp4' }
+    })
+  })
+
   it('keeps approximate yt-dlp sizes and unknown audio status', () => {
     const youtube = parseSocialPostUrl('https://youtu.be/abcdefghijk')!
     const post = parseYtDlpMetadata(

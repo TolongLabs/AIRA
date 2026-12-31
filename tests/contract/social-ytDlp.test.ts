@@ -1,10 +1,17 @@
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parseYtDlpMetadata } from '../../src/social/parsers.js'
-import type { SocialPostTarget } from '../../src/social/urls.js'
-import { buildYtDlpArgs, isYtDlpAvailable, MAX_YTDLP_STDOUT_BYTES, runYtDlp } from '../../src/social/yt-dlp.js'
+import { parseSocialPostUrl, type SocialPostTarget } from '../../src/social/urls.js'
+import { createSocialPostViewer } from '../../src/social/viewer.js'
+import {
+  buildYtDlpArgs,
+  isYtDlpAvailable,
+  MAX_YTDLP_STDOUT_BYTES,
+  runYtDlp,
+  YOUTUBE_FIELDS
+} from '../../src/social/yt-dlp.js'
 
 const tempDirs: string[] = []
 
@@ -135,5 +142,45 @@ describe('buildYtDlpArgs extra arguments', () => {
     const withComments = buildYtDlpArgs('https://www.instagram.com/p/abc/', 6000, ['--write-comments'])
 
     expect(withComments).toEqual([...plain.slice(0, -1), '--write-comments', 'https://www.instagram.com/p/abc/'])
+  })
+})
+
+describe('selected YouTube fields', () => {
+  const url = target.extractorUrl
+
+  it('prints only the fields AIRA reads in place of the full output', () => {
+    const args = buildYtDlpArgs(url, 6000, [], YOUTUBE_FIELDS)
+    expect(args.slice(-4)).toEqual(['--print', YOUTUBE_FIELDS, '--skip-download', url])
+    expect(args).not.toContain('--dump-json')
+    expect(YOUTUBE_FIELDS).not.toContain('captions')
+  })
+
+  it('keeps the 8 MiB cap on selected output', async () => {
+    const binary = await fakeBinary("require('node:fs').writeSync(1, 'x'.repeat(8 * 1024 * 1024 + 1))")
+
+    await expect(runYtDlp(binary, url, 1000, [], YOUTUBE_FIELDS)).resolves.toEqual({ reason: 'output_too_large' })
+  })
+
+  it.each([
+    ['https://youtu.be/abcdefghijk', [[], YOUTUBE_FIELDS]],
+    ['https://www.facebook.com/reel/1234567890', []],
+    ['https://www.bilibili.com/video/BV1xx411c7mD', []],
+    ['https://www.tiktok.com/@poster_one/video/1234567890', []],
+    ['https://www.instagram.com/p/DPost00001/', []],
+    ['https://www.reddit.com/comments/abc123/', []]
+  ])('asks for fields only for YouTube: %s', async (address, extra) => {
+    const runExtractor = vi.fn(async () => ({ reason: 'exit_1' }))
+    const viewer = createSocialPostViewer(
+      { timeoutMs: 1000, maxTextChars: 1500, cacheTtlMs: 0, maxCacheEntries: 1, ytDlpPath: 'yt-dlp' },
+      {
+        fetcher: vi.fn(async () => new Response('', { status: 404 })),
+        runExtractor,
+        lookup: async () => ['8.8.8.8'],
+        warn: vi.fn()
+      }
+    )
+    const linked = parseSocialPostUrl(address)!
+    await viewer.lookup(linked)
+    expect(runExtractor.mock.calls).toEqual([['yt-dlp', linked.extractorUrl, expect.any(Number), ...extra]])
   })
 })

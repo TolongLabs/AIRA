@@ -5,7 +5,17 @@ import { join } from 'node:path'
 
 export const MAX_YTDLP_STDOUT_BYTES = 8 * 1024 * 1024
 
-export function buildYtDlpArgs(url: string, timeoutMs: number, extraArgs: readonly string[] = []): string[] {
+/** What AIRA reads of a YouTube video. The full output's caption tracks can pass the stdout cap. */
+export const YOUTUBE_FIELDS =
+  '%(.{id,extractor_key,webpage_url,title,description,uploader,uploader_id,channel,channel_id,upload_date,' +
+  'thumbnail,comment_count,duration,formats,is_live,live_status})j'
+
+export function buildYtDlpArgs(
+  url: string,
+  timeoutMs: number,
+  extraArgs: readonly string[] = [],
+  fields?: string
+): string[] {
   return [
     '--ignore-config',
     '--no-plugin-dirs',
@@ -20,7 +30,7 @@ export function buildYtDlpArgs(url: string, timeoutMs: number, extraArgs: readon
     '0',
     '--js-runtimes',
     'node',
-    '--dump-json',
+    ...(fields ? ['--print', fields] : ['--dump-json']),
     '--skip-download',
     ...extraArgs,
     url
@@ -41,12 +51,13 @@ export async function runYtDlp(
   binaryPath: string,
   url: string,
   timeoutMs: number,
-  extraArgs: readonly string[] = []
+  extraArgs: readonly string[] = [],
+  fields?: string
 ): Promise<{ metadata: unknown } | { reason: string }> {
   const home = await mkdtemp(join(tmpdir(), 'aira-social-'))
   try {
     return await new Promise((resolve) => {
-      const child = spawn(binaryPath, buildYtDlpArgs(url, timeoutMs, extraArgs), {
+      const child = spawn(binaryPath, buildYtDlpArgs(url, timeoutMs, extraArgs, fields), {
         cwd: home,
         env: isolatedEnvironment(home),
         shell: false,

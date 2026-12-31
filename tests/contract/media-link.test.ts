@@ -16,7 +16,7 @@ import {
   type LinkTarget,
   segmentFailureCause
 } from '../../src/media/link-intake.js'
-import { formatClock, mergeLinkReadings } from '../../src/media/link-segments.js'
+import { formatClock, mergeLinkReadings, planLinkSegments } from '../../src/media/link-segments.js'
 import { createTurnMedia, mediaPromptText } from '../../src/media/turn-media.js'
 import { ModelError } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
@@ -283,6 +283,21 @@ describe('segmentFailureCause', () => {
     expect(segmentFailureCause(failed({ failureKind: 'refusal' }))).toBe('refusal')
     expect(segmentFailureCause(failed({ failureKind: 'transient' }))).toBe('model_error')
     expect(segmentFailureCause(failed())).toBe('model_error')
+  })
+})
+
+describe('planLinkSegments', () => {
+  it('plans a 459 s video to its end, not one segment of unknown length', () => {
+    const plan = planLinkSegments({
+      durationSec: 459,
+      startSec: 0,
+      maxLinkVideoSeconds: 600,
+      firstSegmentSeconds: 60,
+      segmentSeconds: 180,
+      maxSegments: 4
+    })
+    expect(plan.unknownLength).toBe(false)
+    expect(plan.segments.at(-1)?.endSec).toBe(459)
   })
 })
 
