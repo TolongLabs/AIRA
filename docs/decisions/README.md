@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 180 records, in ID order.
+social readers. 181 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -264,6 +264,7 @@ social readers. 180 records, in ID order.
 | ADR-0264 | 2026-12-30 | [Offer an Optional Claude Code Plugin With Shell Hooks][ADR-0264]                       | Accepted                                                      |
 | ADR-0266 | 2026-12-31 | [Take a Person's Other Address From the Session][ADR-0266]                              | Accepted                                                      |
 | ADR-0267 | 2027-01-01 | [Leave Out Claude Thinking After Its Prefix Changed][ADR-0267]                          | Accepted                                                      |
+| ADR-0270 | 2027-01-01 | [Ship Codex and OpenCode Hooks as Files to Copy][ADR-0270]                              | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -445,6 +446,7 @@ social readers. 180 records, in ID order.
 [ADR-0257]: 0257-keep-unknown-whatsapp-chats-silent-until-approved.md
 [ADR-0258]: 0258-answer-approved-groups-only-when-mentioned.md
 [ADR-0267]: 0267-leave-out-claude-thinking-after-its-prefix-changed.md
+[ADR-0270]: 0270-ship-codex-and-opencode-hooks-as-files-to-copy.md
 
 ## Data
 

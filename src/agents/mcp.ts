@@ -17,7 +17,7 @@ import {
 
 const instructions = `AIRA links this coding session to its owner's WhatsApp. Use it to tell the owner when their task finishes, fails or
 needs an answer, and to collect messages they sent to this session. First call check_in with the id from your shell
-($CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID), the project folder name and a short session name. Send that id and the
+($CLAUDE_CODE_SESSION_ID, $CODEX_THREAD_ID or $OPENCODE_SESSION_ID), the project folder name and a short session name. Send that id and the
 returned \`session\` on every call. Any result can hold \`messages\` from the owner: act on them.
 
 Rules:
