@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 178 records, in ID order.
+social readers. 179 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -262,6 +262,7 @@ social readers. 178 records, in ID order.
 | ADR-0260 | 2026-12-30 | [Offer Unquoted Answers and Free Replies to Notices][ADR-0260]                          | Accepted                                                      |
 | ADR-0261 | 2026-12-30 | [Let an Ended Session Leave Without a Login][ADR-0261]                                  | Accepted                                                      |
 | ADR-0264 | 2026-12-30 | [Offer an Optional Claude Code Plugin With Shell Hooks][ADR-0264]                       | Accepted                                                      |
+| ADR-0266 | 2026-12-31 | [Take a Person's Other Address From the Session][ADR-0266]                              | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -314,6 +315,7 @@ social readers. 178 records, in ID order.
 [ADR-0260]: 0260-offer-unquoted-answers-and-free-notice-replies.md
 [ADR-0261]: 0261-let-an-ended-session-leave-without-a-login.md
 [ADR-0264]: 0264-offer-an-optional-claude-code-plugin-with-shell-hooks.md
+[ADR-0266]: 0266-take-a-persons-other-address-from-the-session.md
 [ADR-0181]: 0181-recover-malformed-api-replies.md
 [ADR-0180]: 0180-fetch-only-verified-youtube-shorts.md
 [ADR-0001]: 0001-build-the-core-as-a-typescript-service-on-node-24.md

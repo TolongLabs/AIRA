@@ -171,6 +171,13 @@ export async function accessFlow(
     pushName: 'Fixture'
   })
 
+  /** WhatsApp told the library that these two are one person: the records it keeps in the session. */
+  const known = (phone: string, lid: string) => {
+    const [pn, id] = [phone, lid].map((each) => each.split('@')[0]!)
+    writeFileSync(join(session, `lid-mapping-${pn}.json`), JSON.stringify(id))
+    writeFileSync(join(session, `lid-mapping-${id}_reverse.json`), JSON.stringify(pn))
+  }
+
   const sent = (): Sent[] => {
     const path = join(control, 'sent.log')
     return existsSync(path)
@@ -281,6 +288,7 @@ export async function accessFlow(
     online,
     emit,
     message,
+    known,
     sent,
     rows,
     run: (sql: string) => core.app.storage.tx((db) => db.exec(sql)),

@@ -8,7 +8,7 @@ import { tmpDir } from '../../support/tmp.js'
 const FIXTURES = 'tests/fixtures/whatsapp-runtime'
 
 const ANCHOR = '      if (!msg.message) continue;\n'
-const LINE = '      globalThis.airaGate(type, msg, sock.user);\n'
+const LINE = '      globalThis.airaGate(type, msg, sock.user, sock.authState);\n'
 
 /** A copy of the real gate whose registry reviews the stand-in bridge instead of the pinned one. */
 export function fakeGate(source: string) {
@@ -32,6 +32,7 @@ export function fakeBundle() {
   const dir = tmpDir('aira-wa-bundle-')
   cpSync(join(FIXTURES, 'fake-bridge.mjs'), join(dir, 'bridge.js'))
   cpSync(join(FIXTURES, 'creds.mjs'), join(dir, 'creds.mjs'))
+  cpSync(join(FIXTURES, 'number-records.mjs'), join(dir, 'number-records.mjs'))
   writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n')
   const qrcode = join(dir, 'node_modules', 'qrcode-terminal', 'vendor', 'QRCode')
   mkdirSync(qrcode, { recursive: true })

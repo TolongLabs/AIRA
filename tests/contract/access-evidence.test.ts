@@ -235,3 +235,26 @@ it('approves a revoked person again, in the same chat and without the old epoch'
   expect(chat).toBeTruthy()
   expect(h.access.grants()[0]!.epoch).toBeGreaterThan(before)
 })
+
+describe('a pair that the session contradicts', () => {
+  it('makes a request that cannot be approved', async () => {
+    const h = harness()
+    expect(h.report({ twin: LID, conflict: true })).toBe('stored')
+    expect(h.rows('SELECT ambiguity FROM access_scope')).toEqual([{ ambiguity: 'contradiction' }])
+    await expect(h.approve()).rejects.toMatchObject({ code: 'ambiguous_identity' })
+  })
+
+  it('takes back a request that could be approved', async () => {
+    const h = harness()
+    h.report({ twin: LID })
+    h.report({ twin: LID, conflict: true })
+    await expect(h.approve()).rejects.toMatchObject({ code: 'ambiguous_identity' })
+  })
+
+  it('ends an open grant', async () => {
+    const h = await opened()
+    expect(h.report({ twin: LID, conflict: true })).toBe('stored')
+    expect(h.access.grants()).toEqual([])
+    expect(h.cancelled).toEqual([h.chatId])
+  })
+})

@@ -69,10 +69,30 @@ push name. It checks in this order:
    link preview and every other field stay behind.
 6. Otherwise, if the scope has no open grant, report the metadata to the runtime for the core.
 
-The report of a direct chat holds the address kind, the conversation address, its phone or LID twin when WhatsApp
-supplied one, the message id, the server timestamp, and a push name cut to 80 characters. It holds no text, caption,
-media, quote or mention. Group traffic follows [Group Requests](#group-requests) instead of steps 1 to 5. A gate
-without a current grant list, or with one older than ten seconds, drops everything and reports nothing.
+**The Other Form:** WhatsApp often names a person by one form only. Before steps 4 to 6 the gate therefore reads the
+session's own number records, which the pinned library keeps from what WhatsApp told it: one from the phone to the LID
+and one from the LID to the phone. The inserted line hands the gate the library's key store for this. The gate reads
+both records from the store itself, never through the library's lookup functions: those fill one direction from the
+other, and one of them asks WhatsApp's servers. No contact can write a record: the library takes such pairs only from
+WhatsApp's server and the account's own devices.
+
+- **One form in the event:** the other form counts only when both records exist and name each other. Then the event is
+  judged and reported as if it had named both. With one record, none, or two that disagree, the event keeps its one
+  form.
+- **Both forms in the event:** the event is WhatsApp's own statement and needs no record. A record that names another
+  number or LID for either form is a **conflict**: the report says so with `conflict`, the core treats it as a
+  contradiction, and it is evidence against every grant that the event names.
+- **No answer:** a lookup that fails, or has no answer within one second, counts as no record. It opens nothing.
+- **Order:** events are judged in the order they arrived, each after its own lookup, against the grants at that moment.
+  A notice of a group is never delayed, and a mention of that group that still waits for its lookup is dropped.
+
+For a mention in a group the same lookup finds the other form of the sender. There a conflict leaves the sender with
+the one form that the message came by.
+
+The report of a direct chat holds the address kind, the conversation address, its phone or LID twin when the event or
+the session's records supplied one, the message id, the server timestamp, and a push name cut to 80 characters. It holds
+no text, caption, media, quote or mention. Group traffic follows [Group Requests](#group-requests) instead of these
+steps. A gate without a current grant list, or with one older than ten seconds, drops everything and reports nothing.
 
 The runtime and the gate talk over Node's process channel. Each message has exactly these fields. The runtime sends
 the full list every second. `address` in a grant or a load is the phone address of a person or the group address, `lid`
@@ -80,17 +100,17 @@ is the person's LID or null, and `kind` is `dm` or `group`. For a group, `lid` i
 `serverTime` are whole seconds; `clock` and `localAt` are milliseconds of the runtime's clock. `text` is at most
 32 768 characters, the gateway's limit for one turn.
 
-| Direction | `type`    | Fields                                                                               |
-| --------- | --------- | ------------------------------------------------------------------------------------ |
-| To gate   | `grants`  | `seq`, `grants` of `kind`, `address`, `lid`, `epoch`, `cutoff`                       |
-| To gate   | `load`    | `requestId`, `epoch`, `kind`, `address`, `lid`                                       |
-| To gate   | `open`    | `requestId`, `epoch`, `cutoff`                                                       |
-| From gate | `report`  | `kind` `dm`, `address`, `mid`, `sentAt`, optional `twin`, `name`, `closes`           |
-| From gate | `report`  | `kind` `group`, `address`, `event` (`join`, `mention` or `removed`), `mid`, `sentAt` |
-| From gate | `message` | `kind`, `chat`, `sender`, optional `twin`, `mid`, `sentAt`, `epoch`, `text`          |
-| From gate | `seen`    | `serverTime`, `localAt`, at most one a second                                        |
-| From gate | `loaded`  | `requestId`, `epoch`, `clock`, `seen` (`serverTime`, `localAt`) or null              |
-| From gate | `opened`  | `requestId`, `epoch`                                                                 |
+| Direction | `type`    | Fields                                                                                 |
+| --------- | --------- | -------------------------------------------------------------------------------------- |
+| To gate   | `grants`  | `seq`, `grants` of `kind`, `address`, `lid`, `epoch`, `cutoff`                         |
+| To gate   | `load`    | `requestId`, `epoch`, `kind`, `address`, `lid`                                         |
+| To gate   | `open`    | `requestId`, `epoch`, `cutoff`                                                         |
+| From gate | `report`  | `kind` `dm`, `address`, `mid`, `sentAt`, optional `twin`, `conflict`, `name`, `closes` |
+| From gate | `report`  | `kind` `group`, `address`, `event` (`join`, `mention` or `removed`), `mid`, `sentAt`   |
+| From gate | `message` | `kind`, `chat`, `sender`, optional `twin`, `mid`, `sentAt`, `epoch`, `text`            |
+| From gate | `seen`    | `serverTime`, `localAt`, at most one a second                                          |
+| From gate | `loaded`  | `requestId`, `epoch`, `clock`, `seen` (`serverTime`, `localAt`) or null                |
+| From gate | `opened`  | `requestId`, `epoch`                                                                   |
 
 `twin` of a message exists only for a group and holds the sender's other form. A list with a `seq` that is not higher
 than the last one changes nothing. A message of any other shape closes the gate until the next valid list. A closed
@@ -191,8 +211,10 @@ These tables hold this state. Their columns are defined in the migration, and no
 The binding key is a keyed hash of the installation id, the linked account, the generation of the binding, the kind
 (`dm` or `group`) and the canonical address. The canonical address of a group is its group address. A group has one
 scope for each binding, which counts its [membership generations](#group-requests). The canonical address of a person
-is the phone address. A LID joins it only when WhatsApp supplied both forms in one event. A LID without a phone, or a
-pair that contradicts an earlier pair, marks the scope `ambiguous`. An ambiguous scope can be declined or blocked,
+is the phone address. A LID joins it only when WhatsApp supplied both forms: in one event, or in two records of the
+session that name each other, as [Bridge Gate](#bridge-gate) defines. A LID without a phone, a pair that contradicts an
+earlier pair, or a pair reported with `conflict` marks the scope `ambiguous`. A request that knows only the LID becomes
+one for the phone with the person's next message that supplies both. An ambiguous scope can be declined or blocked,
 never approved. Contradicting evidence on an open grant revokes it.
 
 A scope is **intact** while its stored phone address and LID are the ones that its keyed hashes were made from, and,

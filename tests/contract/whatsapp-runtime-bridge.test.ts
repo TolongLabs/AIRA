@@ -44,6 +44,7 @@ function prepare(fake = 'fake-baileys.mjs') {
   mkdirSync(baileys)
   cpSync(join('tests/fixtures/whatsapp-runtime', fake), join(baileys, 'index.js'))
   cpSync('tests/fixtures/whatsapp-runtime/creds.mjs', join(baileys, 'creds.mjs'))
+  cpSync('tests/fixtures/whatsapp-runtime/number-records.mjs', join(baileys, 'number-records.mjs'))
   writeFileSync(join(baileys, 'package.json'), '{"name":"@whiskeysockets/baileys","type":"module","main":"index.js"}\n')
   const home = tmpDir('aira-wa-home-')
   const session = join(home, 'session')

@@ -59,6 +59,7 @@ async function start() {
   rmSync(baileys, { recursive: true, force: true })
   mkdirSync(join(baileys, 'inbox'), { recursive: true })
   cpSync('tests/fixtures/whatsapp-runtime/gate-baileys.mjs', join(baileys, 'index.js'))
+  cpSync('tests/fixtures/whatsapp-runtime/number-records.mjs', join(baileys, 'number-records.mjs'))
   writeFileSync(join(baileys, 'package.json'), '{"name":"@whiskeysockets/baileys","type":"module","main":"index.js"}\n')
 
   const session = tmpDir('aira-gate-session-')
@@ -108,6 +109,7 @@ async function start() {
 
   return {
     child,
+    session,
     received,
     list,
     barrier,
@@ -220,6 +222,72 @@ describe.skipIf(!fixture)('pinned bridge with the gate (set AIRA_BRIDGE_FIXTURE 
     await bridge.barrier()
     expect(bridge.of('message')).toHaveLength(1)
     await bridge.noMarker()
+  }, 60_000)
+
+  it('names a person by both forms once the session knows them', async () => {
+    const bridge = await start()
+    bridge.list()
+    await bridge.barrier()
+    await bridge.emit([message(LID, text)])
+    writeFileSync(join(bridge.session, 'lid-mapping-1234567.json'), '"12345678"')
+    writeFileSync(join(bridge.session, 'lid-mapping-12345678_reverse.json'), '"1234567"')
+    await bridge.emit([message(LID, text)])
+    await until(() => expect(bridge.of('report')).toHaveLength(2))
+    expect(bridge.of('report')[0]).not.toHaveProperty('twin')
+    expect(bridge.of('report')[1]).toMatchObject({ address: LID, twin: PHONE })
+    await bridge.closed()
+    await bridge.noMarker()
+  }, 60_000)
+
+  it('reads what the pinned library itself stored, from the socket that it returns', async () => {
+    // The real library, which only tries a closed local port.
+    const session = tmpDir('aira-gate-session-')
+    const script = `
+      import { makeWASocket, useMultiFileAuthState } from '@whiskeysockets/baileys'
+      import pino from 'pino'
+      import { createGate } from ${JSON.stringify(GATE)}
+      const { state } = await useMultiFileAuthState(process.argv[1])
+      const logger = pino({ level: 'silent' })
+      const sock = makeWASocket({ auth: state, logger, version: [2, 0, 0], waWebSocketUrl: 'ws://127.0.0.1:9' })
+      sock.ev.on('connection.update', () => {})
+      const sent = []
+      const gate = createGate({ send: (m) => sent.push(m), monotonic: () => performance.now(), wall: () => Date.now() })
+      gate.receive({ type: 'grants', seq: 1, grants: [] })
+      const account = { id: '12345678901:3@s.whatsapp.net' }
+      const say = async (id, remoteJid) => {
+        gate.inbound('notify', { key: { remoteJid, fromMe: false, id }, messageTimestamp: 1800000000,
+          message: { conversation: 'x' } }, account, sock.authState)
+        await new Promise((done) => setTimeout(done, 100))
+      }
+      const store = sock.signalRepository.lidMapping
+      await say('before', '${LID}')
+      await store.storeLIDPNMappings([{ lid: '${LID}', pn: '${PHONE}' }])
+      await say('after', '${LID}')
+      // The phone moved to another LID. The library still answers with it for the first one.
+      await store.storeLIDPNMappings([{ lid: '123456789@lid', pn: '${PHONE}' }])
+      gate.receive({ type: 'grants', seq: 2, grants: [{ kind: 'dm', address: '${PHONE}', lid: '${LID}', epoch: 1, cutoff: 1 }] })
+      await say('moved', '${PHONE}')
+      console.log(JSON.stringify({ sent, stillNamed: await store.getPNForLID('${LID}') }))
+      process.exit(0)
+    `
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, session], {
+      cwd: fixture!,
+      env: { ...bridgeEnv(), HOME: session, TMPDIR: session },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    children.push(child)
+    let stdout = ''
+    let stderr = ''
+    child.stdout?.on('data', (chunk) => (stdout += chunk))
+    child.stderr?.on('data', (chunk) => (stderr += chunk))
+    expect(await new Promise((done) => child.once('close', done)), stderr).toBe(0)
+    const { sent, stillNamed } = JSON.parse(stdout.trim().split('\n').at(-1)!)
+    const reports = sent.filter((m: { type: string }) => m.type === 'report')
+    expect(reports[0]).toMatchObject({ mid: 'before', address: LID })
+    expect(reports[0]).not.toHaveProperty('twin')
+    expect(reports[1]).toMatchObject({ mid: 'after', address: LID, twin: PHONE })
+    expect(stillNamed).toContain('1234567')
+    expect(reports[2]).toMatchObject({ mid: 'moved', twin: '123456789@lid', closes: [{ address: PHONE, epoch: 1 }] })
   }, 60_000)
 
   it('ends before a bridge of other bytes runs', async () => {

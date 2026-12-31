@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { numberRecords } from './number-records.mjs'
 
 const home = fileURLToPath(new URL('.', import.meta.url))
 const record = (line) => appendFileSync(join(home, 'calls.log'), line + '\n')
@@ -33,7 +34,10 @@ export const downloadMediaMessage = async () => {
   return Buffer.from('fixture')
 }
 export async function useMultiFileAuthState(dir) {
-  return { state: { creds: {} }, saveCreds: () => writeFileSync(join(dir, 'creds.json'), '{}') }
+  return {
+    state: { creds: {}, keys: numberRecords(dir) },
+    saveCreds: () => writeFileSync(join(dir, 'creds.json'), '{}')
+  }
 }
 
 /** `explode` names a field whose getter throws, to fault the gate from inside. */
@@ -47,10 +51,11 @@ function revive(message) {
   return message
 }
 
-export function makeWASocket() {
+export function makeWASocket({ auth }) {
   const ev = new EventEmitter()
   const socket = {
     ev,
+    authState: auth,
     ws: new EventEmitter(),
     user: { id: '12345678901:3@s.whatsapp.net', lid: '123456789012:3@lid', name: 'fixture' },
     sendMessage: async () => {

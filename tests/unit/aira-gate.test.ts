@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fromGateSchema, type ToGate, toGateSchema } from '../../src/access/gate-protocol.js'
 import { parseIdentity } from '../../src/whatsapp/protocol.js'
 import { tmpDir } from '../support/tmp.js'
@@ -440,7 +440,10 @@ describe('as a preload', () => {
     const anchor = '      if (!msg.message) continue;\n'
     const source = `for (const msg of []) {\n${anchor}}\nprocess.stdout.write(typeof globalThis.airaGate)\n`
     const sha = (value: string) => createHash('sha256').update(value).digest('hex')
-    const patched = source.replace(anchor, '      globalThis.airaGate(type, msg, sock.user);\n' + anchor)
+    const patched = source.replace(
+      anchor,
+      '      globalThis.airaGate(type, msg, sock.user, sock.authState);\n' + anchor
+    )
     writeFileSync(script, source)
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n')
     writeFileSync(join(dir, 'registry.json'), JSON.stringify({ source: sha(source), result: sha(patched) }))
@@ -454,4 +457,206 @@ describe('as a preload', () => {
     expect(code).toBe(0)
     expect(output).toBe('function')
   }, 15_000)
+})
+
+/** The session's number records, as the library's key store hands them out. */
+function records(entries: Record<string, unknown> = {}) {
+  const asked: string[][] = []
+  return {
+    asked,
+    entries,
+    keys: {
+      get: async (type: string, ids: string[]) => {
+        expect(type).toBe('lid-mapping')
+        asked.push(ids)
+        return Object.fromEntries(ids.map((id) => [id, entries[id] ?? null]))
+      }
+    }
+  }
+}
+const number = (address: string) => address.split('@')[0]!
+/** Both records of one pair. */
+const pair = (phone: string, lid: string) => ({
+  [number(phone)]: number(lid),
+  [`${number(lid)}_reverse`]: number(phone)
+})
+const settle = () => new Promise((done) => setTimeout(done, 20))
+
+describe('the other form from the session', () => {
+  /** One event through a gate that can read the session. */
+  function session(store: unknown) {
+    const h = harness()
+    let mids = 0
+    return {
+      ...h,
+      emit: (key: Record<string, unknown> = {}, change: Record<string, unknown> = {}) =>
+        (h.gate.inbound as (...args: unknown[]) => void)(
+          'notify',
+          {
+            key: { remoteJid: LID, fromMe: false, id: `s${++mids}`, ...key },
+            messageTimestamp: NOW,
+            message: { conversation: 'hello' },
+            ...change
+          },
+          ACCOUNT,
+          store
+        )
+    }
+  }
+
+  it.each([
+    ['a LID', { remoteJid: LID }, LID, PHONE],
+    ['a phone', { remoteJid: PHONE }, PHONE, LID]
+  ])('reports %s with the form that both records name', async (_name, key, address, twin) => {
+    const store = records(pair(PHONE, LID))
+    const h = session(store)
+    h.list()
+    h.emit(key)
+    await settle()
+    expect(h.of('report')).toEqual([expect.objectContaining({ address, twin })])
+    expect(h.of('report')[0]).not.toHaveProperty('conflict')
+  })
+
+  it.each([
+    ['no record', {}],
+    ['only the record of the LID', { [`${number(LID)}_reverse`]: number(PHONE) }],
+    ['only the record of the phone', { [number(PHONE)]: number(LID) }],
+    ['records that disagree', { ...pair(PHONE, LID), [number(PHONE)]: number(OTHER_LID) }],
+    ['a damaged record', { ...pair(PHONE, LID), [`${number(LID)}_reverse`]: { number: number(PHONE) } }]
+  ])('keeps the one form with %s', async (_name, entries) => {
+    const h = session(records(entries))
+    h.list()
+    h.emit()
+    await settle()
+    expect(h.of('report')).toEqual([expect.objectContaining({ address: LID })])
+    expect(h.of('report')[0]).not.toHaveProperty('twin')
+  })
+
+  it('takes the records as they are at each message', async () => {
+    const store = records()
+    const h = session(store)
+    h.list()
+    h.emit()
+    await settle()
+    Object.assign(store.entries, pair(PHONE, LID))
+    // Inside the ten seconds of the first report: this one shows the phone.
+    h.emit()
+    await settle()
+    expect(h.of('report').map((r) => r['twin'])).toEqual([undefined, PHONE])
+  })
+
+  it.each([
+    ['the LID', { [`${number(LID)}_reverse`]: number(OTHER) }],
+    ['the phone', { [number(PHONE)]: number(OTHER_LID) }]
+  ])('reports a conflict when the record of %s contradicts the event', async (_name, entries) => {
+    const h = session(records(entries))
+    h.list()
+    h.emit({ remoteJidAlt: PHONE })
+    await settle()
+    expect(h.of('report')).toEqual([expect.objectContaining({ address: LID, twin: PHONE, conflict: true })])
+    expect(fromGateSchema.safeParse(h.of('report')[0]).success).toBe(true)
+
+    const granted = session(records(entries))
+    granted.list([grant])
+    granted.emit({ remoteJidAlt: PHONE })
+    granted.emit({ remoteJidAlt: PHONE })
+    await settle()
+    expect(granted.of('message')).toEqual([])
+    expect(granted.of('report')[0]).toMatchObject({ conflict: true, closes: [{ address: PHONE, epoch: 3 }] })
+  })
+
+  it('needs no record for an event that names both', async () => {
+    const h = session(records())
+    h.list()
+    h.emit({ remoteJidAlt: PHONE })
+    await settle()
+    expect(h.of('report')).toEqual([expect.objectContaining({ address: LID, twin: PHONE })])
+    expect(h.of('report')[0]).not.toHaveProperty('conflict')
+  })
+
+  it('judges a grant by the form that the records add', async () => {
+    const other = session(records(pair(OTHER, LID)))
+    other.list([grant])
+    other.emit()
+    await settle()
+    expect(other.of('message')).toEqual([])
+    expect(other.of('report')[0]).toMatchObject({ twin: OTHER, closes: [{ address: PHONE, epoch: 3 }] })
+
+    const same = session(records(pair(PHONE, LID)))
+    same.list([grant])
+    same.emit()
+    await settle()
+    expect(same.of('message')).toEqual([expect.objectContaining({ chat: LID, text: 'hello' })])
+  })
+
+  it('drops a person whom the records name as the account itself', async () => {
+    const own = '12345678901@s.whatsapp.net'
+    const h = session(records(pair(own, LID)))
+    h.list()
+    h.emit()
+    await settle()
+    expect(h.of('report')).toEqual([])
+  })
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new Error('fixture')
+      }
+    ],
+    ['rejects', () => Promise.reject(new Error('fixture'))],
+    ['answers nothing', () => Promise.resolve(undefined)]
+  ])('keeps the one form when the lookup %s', async (_name, get) => {
+    const h = session({ keys: { get } })
+    h.list()
+    expect(() => h.emit()).not.toThrow()
+    await settle()
+    expect(h.of('report')).toEqual([expect.objectContaining({ address: LID })])
+    expect(h.of('report')[0]).not.toHaveProperty('twin')
+  })
+
+  it('waits one second for lookups that hang, all together, and keeps the order', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = session({ keys: { get: () => new Promise(() => {}) } })
+      h.list([grant])
+      for (const id of ['one', 'two', 'three']) h.emit({ id })
+      await vi.advanceTimersByTimeAsync(999)
+      expect(h.of('message')).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(h.of('message').map((m) => m['mid'])).toEqual(['one', 'two', 'three'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the order when a later lookup is faster', async () => {
+    let first = true
+    const get = async (_type: string, ids: string[]) => {
+      if (first) {
+        first = false
+        await new Promise((done) => setTimeout(done, 10))
+      }
+      return Object.fromEntries(ids.map((id) => [id, pair(PHONE, LID)[id] ?? null]))
+    }
+    const h = session({ keys: { get } })
+    h.list([grant])
+    for (const id of ['one', 'two']) h.emit({ id })
+    await settle()
+    expect(h.of('message').map((m) => m['mid'])).toEqual(['one', 'two'])
+  })
+
+  it.each([
+    ['revoked', (h: ReturnType<typeof session>) => h.list([])],
+    ['closed', (h: ReturnType<typeof session>) => h.gate.close()],
+    ['without a fresh list', (h: ReturnType<typeof session>) => h.advance(10_001)]
+  ])('hands over nothing when the gate is %s during the lookup', async (_name, change) => {
+    const h = session(records(pair(PHONE, LID)))
+    h.list([grant])
+    h.emit()
+    change(h)
+    await settle()
+    expect(h.of('message')).toEqual([])
+  })
 })

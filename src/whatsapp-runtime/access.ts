@@ -150,8 +150,9 @@ export function createAccessRelay(options: AccessRelayOptions) {
         each.report.kind === 'dm' && each.report.scope === scope ? (owedReports(each.report) as DirectReport[]) : []
       )
     // One of each pair is enough, and the newest one is sent anyway.
-    const pairs = new Map(earlier.map((each) => [`${each.address} ${each.twin}`, each]))
-    pairs.delete(`${report.address} ${report.twin}`)
+    const pairOf = (each: DirectReport) => `${each.address} ${each.twin} ${each.conflict}`
+    const pairs = new Map(earlier.map((each) => [pairOf(each), each]))
+    pairs.delete(pairOf(report))
     const kept = [...pairs.values()]
     closures.close(scope, { ...report, scope, ...(kept.length ? { earlier: kept } : {}) })
     grants = grants.filter((grant) => grant.address !== scope)

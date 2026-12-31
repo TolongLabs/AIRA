@@ -29,8 +29,10 @@ type GroupReport = z.output<typeof groupReportSchema>
 const directReportSchema = z.strictObject({
   kind: z.literal('dm'),
   address: z.string().max(64),
-  /** The phone or LID form of the same person, when WhatsApp supplied one in this event. */
+  /** The phone or LID form of the same person, when the event or the session supplied one. */
   twin: z.string().max(64).optional(),
+  /** The session's own records contradict that pair. */
+  conflict: z.literal(true).optional(),
   mid: z.string().min(1).max(200),
   /** The server timestamp, in whole seconds. */
   sentAt: z.number().int().positive(),
@@ -205,7 +207,9 @@ export function createRequestStore(context: AccessContext) {
     const contradiction = Boolean(
       phoneKey &&
       lidKey &&
-      ((byPhone?.lid_key && byPhone.lid_key !== lidKey) || paired.some((scope) => scope.binding_key !== phoneKey))
+      (input.conflict ||
+        (byPhone?.lid_key && byPhone.lid_key !== lidKey) ||
+        paired.some((scope) => scope.binding_key !== phoneKey))
     )
     // Contradicting evidence is kept even when a limit drops the rest of the report.
     const revoked = new Set<string>()
