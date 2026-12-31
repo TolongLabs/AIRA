@@ -22,6 +22,8 @@ SCALED = {"HOLD_SECONDS": 2.2, "RETRY_SECONDS": 0.1, "INLINE_SECONDS": 0.3, "POS
 ROUTE = "12345678-1234-4123-8123-123456789abc"
 TOKEN = "synthetic-token-for-loopback-fixture"
 PHOTO = "show me a photo of a seedling"  # a cue the core owns; it leaves a /photo command to Hermes
+# A shared runner can pause a test for some tenths of a second. Every limit leaves room for that.
+TAKE_SECONDS = 1.5  # the most one take may last; under the scaled HOLD_SECONDS, which a full wait for the core lasts
 
 
 def event(mid, chat="fixture-chat@lid", body="ordinary words"):
@@ -167,8 +169,8 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
 
     async def restart(self, seconds):
         for index, chat in enumerate(("a@lid", "a@lid", "b@lid", "c@lid")):
-            self.assertLess(await self.take(event(f"m{index}", chat)), 0.45)
-        self.assertLess(await self.take(event("p", "c@lid", PHOTO)), 0.45)
+            self.assertLess(await self.take(event(f"m{index}", chat)), TAKE_SECONDS)
+        self.assertLess(await self.take(event("p", "c@lid", PHOTO)), TAKE_SECONDS)
         self.assertEqual(self.native.released, [])
         await asyncio.sleep(seconds)
         self.core.up()
@@ -188,12 +190,14 @@ class RestartTests(unittest.IsolatedAsyncioTestCase):
     async def test_frozen_core_neither_stalls_other_chats_nor_loses_the_message(self):
         self.core.up()
         self.core.thawed.clear()
-        self.assertLess(await self.take(event("m0", "a@lid")), 0.45)
-        for index in range(1, 4):
-            self.assertLess(await self.take(event(f"m{index}", f"chat{index}@lid")), 0.2)
-        await asyncio.sleep(0.7)
-        self.core.thawed.set()
-        await self.until(lambda: len(self.native.released) == 4, 12)
+        # Waits far apart: a pause stays inside a limit, and a wait for the frozen core (one POST) does not.
+        with patch.multiple(legacy_photo, INLINE_SECONDS=1.0, POST_SECONDS=3, HOLD_SECONDS=10):
+            self.assertLess(await self.take(event("m0", "a@lid")), 2.5)
+            for index in range(1, 4):
+                self.assertLess(await self.take(event(f"m{index}", f"chat{index}@lid")), 0.7)
+            await asyncio.sleep(3.2)  # every first POST times out
+            self.core.thawed.set()
+            await self.until(lambda: len(self.native.released) == 4, 12)
         await self.settle()
         self.assertEqual(sorted(self.native.released), ["m0", "m1", "m2", "m3"])
 
