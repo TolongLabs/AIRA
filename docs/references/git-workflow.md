@@ -10,12 +10,13 @@ it is.
 Contents:
 
 1. [The loop](#the-loop)
-2. [Review record](#review-record)
-3. [Issues](#issues)
-4. [Naming](#naming)
-5. [What enforces what](#what-enforces-what)
-6. [Secrets](#secrets)
-7. [Setting it up](#setting-it-up)
+2. [Testing claims](#testing-claims)
+3. [Review record](#review-record)
+4. [Issues](#issues)
+5. [Naming](#naming)
+6. [What enforces what](#what-enforces-what)
+7. [Secrets](#secrets)
+8. [Setting it up](#setting-it-up)
 
 ## The Loop
 
@@ -26,7 +27,8 @@ Contents:
 4. **Open a pull request.** `gh pr create --fill-first`, then check the title. Not `--fill`: on a branch with more than
    one commit that takes the title from the branch name, which is not a conventional title. `--fill-first` takes it from the
    first commit, which may not describe the whole branch, so pass `--title` when it does not. The body follows
-   `.github/pull_request_template.md`, and `scripts/pr-header.ts` checks it. Never turn on auto-merge.
+   `.github/pull_request_template.md`, and `scripts/pr-header.ts` checks it. See [Testing Claims](#testing-claims).
+   Never turn on auto-merge.
 5. **Review.** Get an independent verdict on the full diff at its exact head and base. For an outside contribution, a
    person who did not write it reviews it. For a maintainer's or agent's change, a separate read-only reviewer session
    may do so; call that a machine review, never an approval. A comment, a label, the author's own check or
@@ -36,6 +38,15 @@ Contents:
 7. **Merge and delete.** With a current verdict, every required check green and the base unchanged, run
    `gh pr merge --rebase --match-head-commit <sha>`. The branch deletes itself. Compare the landed tree with the
    reviewed one, and watch the `main` run, its [deploy](../trd/deployment.md#deploy) included.
+
+## Testing Claims
+
+- **Not tested.** Each item in the `Not tested` row links a follow-up issue, such as `(#123)`, or the row says `None`.
+  Separate items with `;` or `<br>`. `scripts/pr-header.ts` checks this. Release, dependency, graph and prose-only pull
+  requests are exempt.
+- **Link types.** A social link type counts as supported after one real link of that type has been read from dev2, by
+  a reply and by autofetch where it applies. A pull request that adds or changes a type records that read, or lists it
+  under `Not tested`. [`bun run live:social`](../trd/harness.md#social-link-check) reads the known cases.
 
 ## Review Record
 

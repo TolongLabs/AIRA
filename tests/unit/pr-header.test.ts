@@ -11,7 +11,7 @@ Added the pull request header check.
 | --- | --- |
 | **Review** | Skim |
 | **Action needed** | None |
-| **Not tested** | Live GitHub webhook payload |
+| **Not tested** | Live GitHub webhook payload (#43) |
 | **Door** | two-way |
 | **Blast radius** | CI workflow only; no service restart |
 | **Start at** | \`scripts/pr-header.ts\` (150 lines) |
@@ -156,7 +156,7 @@ describe('checkPrHeader', () => {
       const fields = [
         ['Review', 'Skim'],
         ['Action needed', 'None'],
-        ['Not tested', 'Live GitHub webhook payload'],
+        ['Not tested', 'Live GitHub webhook payload (#43)'],
         ['Door', 'two-way'],
         ['Blast radius', 'CI workflow only; no service restart'],
         ['Start at', '`scripts/pr-header.ts` (150 lines)']
@@ -250,6 +250,36 @@ describe('checkPrHeader', () => {
           'an image path is still local: upload it with `gh pr create --attach` or `gh pr edit --attach`'
         )
       }
+    })
+  })
+
+  describe('the Not tested row', () => {
+    const withRow = (value: string) => FULL_BODY.replace('Live GitHub webhook payload (#43)', value)
+    const problem = 'link a follow-up issue for each `Not tested` item, or write None'
+
+    it('accepts None and items that each link an issue', () => {
+      for (const value of [
+        'None',
+        'none.',
+        'Live posts (#703)',
+        'Live posts (#703); the image https://github.com/TolongLabs/AIRA/issues/12',
+        'Live posts #703<br>Deploy #704;'
+      ]) {
+        expect(checkPrHeader(makePr({ body: withRow(value) }))).toEqual([])
+      }
+    })
+
+    it('refuses an item with no issue', () => {
+      for (const value of ['Live posts', 'Live posts (#703); the image', 'Live posts #703<br/>Deploy', 'None yet']) {
+        expect(checkPrHeader(makePr({ body: withRow(value) }))).toContain(problem)
+      }
+    })
+
+    it('exempts graph, release and dependency pull requests', () => {
+      const body = withRow('Application behavior. This PR updates only the graph.')
+      expect(checkPrHeader(makePr({ body, files: ['graphify-out/graph.json'] }))).toEqual([])
+      expect(checkPrHeader(makePr({ body, title: 'chore(main): release 1.2.3' }))).toEqual([])
+      expect(checkPrHeader(makePr({ body, author: 'dependabot[bot]' }))).toEqual([])
     })
   })
 })
