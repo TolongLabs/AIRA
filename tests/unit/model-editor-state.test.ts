@@ -490,6 +490,21 @@ describe('what an operation may claim', () => {
     expect(told.snapshot).toBe(from.snapshot)
   })
 
+  it.each([
+    ['the running revision', 1, false],
+    ['a new revision', 2, true]
+  ])('leaves a failed activation of %s to the bar only when the bar is open', (_name, saved, inBar) => {
+    const server: Server = { saved, applied: 1, activation: 'requested', ends: { 1: 1, 2: 2 } }
+    const readOf = (from: EditorState, n: number, answer: StandaloneConfigState) =>
+      reduce(reduce(from, { type: 'read', id: n, now: 0 }), { type: 'answered', id: n, answer, now: 0 })
+    const followed = readOf(initialEditor, 1, answerOf(server))
+    const failed = readOf(followed, 2, {
+      ...answerOf({ ...server, activation: 'idle' }),
+      lastFailure: 'activation_failed'
+    })
+    expect(failed.notice).toMatchObject({ failed: true, inBar })
+  })
+
   it('credits no activation from a store that cannot be read', () => {
     const world = worldAfter('apply', 'answer')
     const revision = world.state.operation!.revision

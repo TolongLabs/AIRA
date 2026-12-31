@@ -335,9 +335,10 @@ baseline. An enabled media model without a model ID is not sent.
 A card is **Configured** only when the core runs that model: without a primary key neither role runs. A card shows a
 model status only when the status answer names the applied revision and the card's model. A host card too shows a status
 only for its own model, and drops it when the applied settings change. The host page shows Unknown whenever the settings
-read fails, on the first load included, but not while it waits for an Apply within its deadline. A Save or Apply whose answer is lost or refused shows Unknown, without
-an Active or success line, until a settings read that started after the write settled succeeds. The read after a
-successful Save counts. The page stops waiting for such an answer after 60 seconds.
+read fails, on the first load included, but not while it waits for an Apply within its deadline. A Save or Apply whose
+answer is lost or refused shows Unknown, without an Active or success line, until a settings read that started after the
+write settled succeeds. The read after a successful Save counts. The page stops waiting for such an answer after 60
+seconds.
 
 A successful host Save ends the earlier **Active**: the state is Unknown until its read succeeds. That read shares the
 Save's 60 seconds. At the deadline the controls return and the state stays Unknown until a read that started afterwards
