@@ -40,4 +40,38 @@ describe('managed access by LID', () => {
     expect(f.model.requests).toEqual([])
     expect(f.sent()).toEqual([])
   }, 60_000)
+
+  it('approves a chat that names only the LID when the session knows its phone', async () => {
+    const f = await accessFlow()
+    await f.link()
+    f.known(PHONE, LID)
+    await f.emit([f.message('first', { from: LID })])
+    await until(async () => expect((await f.requests()).requests).toHaveLength(1))
+    expect((await f.requests()).requests[0]!.identity).toMatchObject({ address: PHONE, verified: true })
+    await f.approve()
+    await f.emit([f.message('second', { from: LID })])
+    await until(() => expect(f.sent()).toEqual([{ chatId: PHONE, message: 'Reply one' }]))
+  }, 60_000)
+
+  it('lets a request by LID alone be approved after the next message, once the session knows the phone', async () => {
+    const f = await accessFlow()
+    await f.link()
+    await f.emit([f.message('first', { from: LID })])
+    await until(async () => expect((await f.requests()).requests).toHaveLength(1))
+    expect(await f.tryApprove()).toMatchObject({ status: 409, body: { error: 'ambiguous_identity' } })
+    const [before] = (await f.requests()).requests
+    f.known(PHONE, LID)
+    await f.emit([f.message('second', { from: LID })])
+    await until(async () =>
+      expect((await f.requests()).requests).toEqual([
+        expect.objectContaining({
+          requestId: before!.requestId,
+          identity: expect.objectContaining({ address: PHONE, verified: true })
+        })
+      ])
+    )
+    await f.approve()
+    await f.emit([f.message('third', { from: LID })])
+    await until(() => expect(f.sent()).toEqual([{ chatId: PHONE, message: 'Reply one' }]))
+  }, 60_000)
 })

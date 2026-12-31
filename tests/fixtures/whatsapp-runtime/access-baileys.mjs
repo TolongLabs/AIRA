@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { syntheticCreds } from './creds.mjs'
+import { numberRecords } from './number-records.mjs'
 
 // Control files sit beside the session: the bundle directory must stay as it was hashed.
 const home = join(dirname(process.argv[process.argv.indexOf('--session') + 1]), 'control')
@@ -36,16 +37,17 @@ export const downloadMediaMessage = async () => {
 }
 export async function useMultiFileAuthState(dir) {
   return {
-    state: { creds: {} },
+    state: { creds: {}, keys: numberRecords(dir) },
     saveCreds: () => writeFileSync(join(dir, 'creds.json'), JSON.stringify(syntheticCreds()))
   }
 }
 
-export function makeWASocket() {
+export function makeWASocket({ auth }) {
   const ev = new EventEmitter()
   let sent = 0
   const socket = {
     ev,
+    authState: auth,
     ws: new EventEmitter(),
     user: { id: '1234567890:3@s.whatsapp.net', name: 'fixture' },
     sendMessage: async (chatId, content) => {

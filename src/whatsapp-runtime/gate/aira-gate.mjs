@@ -11,10 +11,12 @@ import { basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const ANCHOR = '      if (!msg.message) continue;\n'
-const LINE = '      globalThis.airaGate(type, msg, sock.user);\n'
+const LINE = '      globalThis.airaGate(type, msg, sock.user, sock.authState);\n'
 
 const STALE_MS = 10_000
 const REPORT_EVERY_MS = 10_000
+/** A lookup in the session that takes longer counts as one that found nothing. */
+const LOOKUP_MS = 1000
 const SEEN_EVERY_MS = 1000
 const MAX_SCOPES = 1000
 const MAX_GRANTS = 500
@@ -35,6 +37,7 @@ const CREATE = 20
 const IDENTITY = /^([0-9]{5,20})(?:_[0-9]+)?(?::[0-9]+)?@(s\.whatsapp\.net|lid|hosted|hosted\.lid)$/
 const PHONE = /^[0-9]{5,20}@s\.whatsapp\.net$/
 const LID = /^[0-9]{5,20}@lid$/
+const NUMBER = /^[0-9]{5,20}$/
 const GROUP = /^[0-9]{5,20}(-[0-9]{5,20})?@g\.us$/
 
 /** The number and server of a device identity, or nothing. */
@@ -48,6 +51,46 @@ export function parseJid(value) {
   const identity = parseIdentity(value)
   if (identity?.server !== 's.whatsapp.net' && identity?.server !== 'lid') return null
   return { type: identity.server === 'lid' ? 'lid' : 'phone', value: `${identity.number}@${identity.server}` }
+}
+
+/**
+ * What the session's own number records say about the forms of one event: the other form when both records name each
+ * other, a conflict when a record contradicts an event that named both, or nothing. It reads the library's key store
+ * itself: `getPNForLID` would fill the record of the other direction from its own answer, and `getLIDForPN` can ask
+ * WhatsApp's servers.
+ */
+async function lookUp(keys, { phone, lid }) {
+  const read = async (id) => {
+    const value = (await keys.get('lid-mapping', [id]))?.[id]
+    return typeof value === 'string' && NUMBER.test(value) ? value : undefined
+  }
+  const ofPhone = (number) => read(number)
+  const ofLid = (number) => read(`${number}_reverse`)
+  const [pn, id] = [phone, lid].map((form) => form?.split('@')[0])
+  if (pn && id) {
+    const [toLid, toPhone] = await Promise.all([ofPhone(pn), ofLid(id)])
+    return (toLid && toLid !== id) || (toPhone && toPhone !== pn) ? { conflict: true } : undefined
+  }
+  const found = pn ? await ofPhone(pn) : await ofLid(id)
+  if (!found || (pn ? await ofLid(found) : await ofPhone(found)) !== (pn ?? id)) return undefined
+  return { twin: `${found}@${pn ? 'lid' : 's.whatsapp.net'}` }
+}
+
+/** The same within its time. A fault or a hanging store is no answer. */
+async function known(keys, forms) {
+  let timer
+  const late = new Promise((done) => {
+    timer = setTimeout(done, LOOKUP_MS)
+    // It must not keep a bridge alive that wants to exit.
+    timer.unref?.()
+  })
+  try {
+    return await Promise.race([lookUp(keys, forms), late])
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** A whole second from a number or a protobuf Long, or null. */
@@ -233,6 +276,10 @@ export function createGate({ send, monotonic, wall }) {
   const reported = new Map()
   /** Epochs that evidence or a notice has closed. Only a later epoch of the core opens the chat or group again. */
   const suspended = new Set()
+  /** Every judgement that waited for a lookup, in the order of arrival. */
+  let line = Promise.resolve()
+  /** The mentions that wait for their lookup. */
+  const held = new Set()
   const epochKey = (grant) => `${grant.address} ${grant.epoch}`
 
   const fresh = () => !dead && grants !== null && monotonic() - listAt <= STALE_MS
@@ -255,6 +302,21 @@ export function createGate({ send, monotonic, wall }) {
     seenAt = monotonic()
     unsent = false
     post({ type: 'seen', ...newest })
+  }
+
+  /**
+   * Judges an event once the session was asked about its forms. Each lookup starts at once and has its own time, so
+   * that many of them wait no longer than one. Without a key store there is nothing to wait for.
+   */
+  function withOther(session, forms, judge) {
+    const keys = session?.keys
+    if (typeof keys?.get !== 'function') return judge()
+    const found = known(keys, forms)
+    line = line
+      .then(async () => judge(await found))
+      .catch(() => {
+        // A fault loses this message, as in `inbound`.
+      })
   }
 
   /** The newest server time of this process, from messages that others sent. */
@@ -290,6 +352,8 @@ export function createGate({ send, monotonic, wall }) {
     if (!notice) return
     const { address, mid, sentAt, event } = notice
     for (const grant of grants ?? []) if (grant.address === address) suspended.add(epochKey(grant))
+    // A mention from before the notice says nothing about the group after it.
+    for (const mention of held) if (mention.address === address) held.delete(mention)
     if (pending?.address === address) {
       suspended.add(epochKey(pending))
       pending = null
@@ -297,11 +361,23 @@ export function createGate({ send, monotonic, wall }) {
     post({ type: 'report', kind: 'group', address, event, mid, sentAt })
   }
 
-  function observeMention(msg, account) {
+  function observeMention(msg, account, session) {
     if (!fresh()) return
     const event = mentionEvent(msg, account)
     if (!event) return
-    const { address, sender, twin, mid, sentAt } = event
+    const own = ownForms(account)
+    const forms = [event.sender, event.twin]
+    const phone = forms.find((form) => form && PHONE.test(form))
+    const lid = forms.find((form) => form && LID.test(form))
+    held.add(event)
+    withOther(session, { phone, lid }, (other) => {
+      if (!held.delete(event) || own.includes(other?.twin)) return
+      judgeMention(msg, { ...event, twin: other?.conflict ? undefined : (event.twin ?? other?.twin) })
+    })
+  }
+
+  function judgeMention(msg, { address, sender, twin, mid, sentAt }) {
+    if (!fresh()) return
     const listed = grants.find((each) => each.kind === 'group' && each.address === address)
     // A suspended epoch is no grant: the mention is told to the core like one without a grant.
     const grant = listed && !suspended.has(epochKey(listed)) ? listed : undefined
@@ -314,15 +390,32 @@ export function createGate({ send, monotonic, wall }) {
     } else if (mayReport(address)) post({ type: 'report', kind: 'group', address, event: 'mention', mid, sentAt })
   }
 
-  function observe(msg, account) {
+  function observe(msg, account, session) {
     if (!fresh()) return
     const event = directEvent(msg, account)
     if (!event) return
+    const own = ownForms(account)
+    withOther(session, event, (other) => {
+      const twin = event.twin ?? other?.twin
+      if (own.includes(twin)) return
+      judge(msg, {
+        ...event,
+        twin,
+        phone: event.phone ?? twin,
+        lid: event.lid ?? twin,
+        conflict: other?.conflict === true
+      })
+    })
+  }
+
+  /** Against the list and the grants of now: a lookup may have come between. */
+  function judge(msg, event) {
+    if (!fresh()) return
     const { mid, sentAt } = event
     // A private event is judged against private grants only.
     const direct = (pending ? [...grants, pending] : grants).filter((grant) => grant.kind === 'dm')
     const { found, fits } = touched(direct, event)
-    if (found.length > 0 && !fits) {
+    if (found.length > 0 && (!fits || event.conflict)) {
       // Before anything else, and past the ten second limit: the runtime keeps this one.
       for (const grant of found) suspended.add(epochKey(grant))
       report(msg, event, { closes: found.map(({ address, epoch }) => ({ address, epoch })) })
@@ -338,7 +431,7 @@ export function createGate({ send, monotonic, wall }) {
     }
     // Apart from the single forms: this event can be the only one that shows that they are one person.
     const scope = event.phone && event.lid ? `${event.phone} ${event.lid}` : (event.phone ?? event.lid)
-    if (mayReport(scope)) report(msg, event)
+    if (mayReport(event.conflict ? `${scope} conflict` : scope)) report(msg, event)
   }
 
   function report(msg, event, extra = {}) {
@@ -349,6 +442,7 @@ export function createGate({ send, monotonic, wall }) {
       kind: 'dm',
       address: event.chat,
       ...(event.twin ? { twin: event.twin } : {}),
+      ...(event.conflict ? { conflict: true } : {}),
       mid: event.mid,
       sentAt: event.sentAt,
       ...(name ? { name } : {}),
@@ -357,7 +451,7 @@ export function createGate({ send, monotonic, wall }) {
   }
 
   return {
-    inbound(type, msg, account) {
+    inbound(type, msg, account, session) {
       try {
         // The library hands every group notice over as `append`. It carries no content and no `seen` time.
         if (msg?.messageStubType && (type === 'notify' || type === 'append')) return observeNotice(msg, account)
@@ -365,8 +459,9 @@ export function createGate({ send, monotonic, wall }) {
         if (type !== 'notify') return
         noteServerTime(msg)
         flushSeen()
-        if (typeof msg?.key?.remoteJid === 'string' && GROUP.test(msg.key.remoteJid)) observeMention(msg, account)
-        else observe(msg, account)
+        if (typeof msg?.key?.remoteJid === 'string' && GROUP.test(msg.key.remoteJid))
+          observeMention(msg, account, session)
+        else observe(msg, account, session)
       } catch {
         // A fault loses this message. It never reaches the bridge.
       }

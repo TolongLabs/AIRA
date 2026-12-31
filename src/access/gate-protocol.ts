@@ -46,6 +46,8 @@ export const directReport = z.strictObject({
   kind: z.literal('dm'),
   address,
   twin: address.optional(),
+  /** The session's own records contradict the pair of this event. */
+  conflict: z.literal(true).optional(),
   name: z.string().min(1).max(160).optional(),
   /** The grants that this event is evidence against. The runtime closes them and does not pass this on. */
   closes: z.array(z.strictObject({ address, epoch })).min(1).max(MAX_GRANTS).optional()

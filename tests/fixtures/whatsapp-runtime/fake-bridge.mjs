@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFile
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { syntheticCreds } from './creds.mjs'
+import { numberRecords } from './number-records.mjs'
 
 const args = process.argv.slice(2)
 const value = (name) => args[args.indexOf('--' + name) + 1]
@@ -35,7 +36,7 @@ else if (!existsSync(join(home, 'mute'))) {
 
 // The gate's one place in the inbound loop, and the bridge's send route. A closed bridge keeps nothing itself.
 // biome-ignore lint/correctness/noUnusedVariables: the line that the gate inserts reads it.
-const sock = { user: { id: '1234567890:7@s.whatsapp.net' } }
+const sock = { user: { id: '1234567890:7@s.whatsapp.net' }, authState: { keys: numberRecords(session) } }
 // The loop keeps the pinned bridge's indentation: the gate looks for this exact line.
 // prettier-ignore
 // biome-ignore lint/correctness/noUnusedFunctionParameters: the line that the gate inserts reads `type`.

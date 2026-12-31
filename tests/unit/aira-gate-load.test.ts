@@ -10,7 +10,7 @@ import { tmpDir } from '../support/tmp.js'
 
 const GATE_DIR = 'src/whatsapp-runtime/gate'
 const ANCHOR = '      if (!msg.message) continue;\n'
-const LINE = '      globalThis.airaGate(type, msg, sock.user);\n'
+const LINE = '      globalThis.airaGate(type, msg, sock.user, sock.authState);\n'
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
 
 /** A stand-in entry with the one anchor. It prints whether the inserted line ran. */
@@ -82,7 +82,7 @@ describe('gate loading', () => {
     const gate = JSON.parse(readFileSync(join(GATE_DIR, 'registry.json'), 'utf8'))
     const bundle = JSON.parse(readFileSync('src/whatsapp-runtime/bundle.json', 'utf8'))
     expect(gate.source).toBe(bundle.files.find((file: { path: string }) => file.path === 'bridge.js').sha256)
-    expect(gate.result).toBe('9be8bc7b7bc70c980bb3ad1e1dc69def9a85d1142d1f8d62a728c85eea0b0343')
+    expect(gate.result).toBe('5a2f1411062094946dd102172a4d561b3a51102128b57bd9af73173b665a4fdd')
     expect(gate.module).toBe(sha(readFileSync(join(GATE_DIR, 'aira-gate.mjs'), 'utf8')))
   })
 })

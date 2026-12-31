@@ -17,7 +17,7 @@ const NOW = 1_800_000_000
 const STUB = { create: 20, add: 27, remove: 28, leave: 32, subject: 21, invite: 45 }
 
 interface Gate {
-  inbound(type: string, msg: unknown, account: unknown): void
+  inbound(type: string, msg: unknown, account: unknown, session?: unknown): void
   receive(message: unknown): void
 }
 const module = (await import(pathToFileURL(resolve('src/whatsapp-runtime/gate/aira-gate.mjs')).href)) as {
@@ -334,5 +334,56 @@ describe('group messages', () => {
       h.emit(mention('no'))
     }
     expect(h.of('message')).toHaveLength(1)
+  })
+})
+
+describe('the other form of a sender', () => {
+  const NUMBERS = { '1234567': '12345678', '12345678_reverse': '1234567' }
+  const session = (entries: Record<string, string>) => ({
+    keys: {
+      get: async (_type: string, ids: string[]) => Object.fromEntries(ids.map((id) => [id, entries[id] ?? null]))
+    }
+  })
+  const say = (h: ReturnType<typeof harness>, store: unknown, key: object = {}) =>
+    h.gate.inbound(
+      'notify',
+      {
+        key: { remoteJid: GROUP, participant: MEMBER_LID, fromMe: false, id: 'one', ...key },
+        messageTimestamp: NOW,
+        message: mention('hello')
+      },
+      ACCOUNT,
+      store
+    )
+  const settle = () => new Promise((done) => setTimeout(done, 20))
+
+  it('comes from the session when the message names one', async () => {
+    const h = harness()
+    h.list([open()])
+    say(h, session(NUMBERS))
+    await settle()
+    expect(h.of('message')).toEqual([expect.objectContaining({ sender: MEMBER_LID, twin: MEMBER })])
+  })
+
+  it('is left out when the records contradict the message', async () => {
+    const h = harness()
+    h.list([open()])
+    say(h, session({ '12345678_reverse': '123456' }), { participantAlt: MEMBER })
+    await settle()
+    expect(h.of('message')).toHaveLength(1)
+    expect(h.of('message')[0]).not.toHaveProperty('twin')
+  })
+
+  it.each([
+    ['with a grant', [open()]],
+    ['without a grant', []]
+  ])('is not waited for once a notice came, %s', async (_name, grants) => {
+    const h = harness()
+    h.list(grants)
+    say(h, session(NUMBERS))
+    h.notice(STUB.remove, [{ id: OWN }])
+    await settle()
+    expect(h.of('message')).toEqual([])
+    expect(h.of('report').map((r) => r['event'])).toEqual(['removed'])
   })
 })
