@@ -149,7 +149,8 @@ A cut is one reviewed release candidate. Preparing it and publishing it are sepa
 
 - **When:** `release` runs every Tuesday at 09:00 UTC, and by hand for an urgent cut with a written reason. A push to `main`
   does not run it. An urgent cut passes the same gates. release-please opens or refreshes the one release pull request
-  only when `main` holds a releasable change. It runs with `skip-github-release`, so it cannot tag or publish.
+  only when `main` holds a releasable change. It runs with `skip-github-release`, so it cannot tag or publish. It reads
+  back up to 5000 commits (`commit-search-depth`), because its default of 500 cuts a longer changelog off.
 - **One candidate:** there is never a second release pull request. Any change to its head, base or files voids the review,
   the live evidence and the decision.
 - **Version:** decided by the commits that landed, not by their pull requests. A compatible fix is a patch, a compatible
