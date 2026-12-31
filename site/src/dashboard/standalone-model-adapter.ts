@@ -267,6 +267,10 @@ function ownerChanged(draft: ModelDraft, role: ReplyRole | 'media', typed: Typed
     : differs(formRole(draft, role), readRole(draft, role))
 }
 
+/** Whether the draft holds a change of the owner that no save has taken. */
+export const isDirty = (draft: ModelDraft, typed: Typed = {}): boolean =>
+  (['main', 'fallback', 'media'] as const).some((role) => ownerChanged(draft, role, typed))
+
 /** Roles that the owner and another session both changed. The draft cannot move over those. */
 export function conflicts(draft: ModelDraft, state: StandaloneConfigState, typed: Typed = {}): string[] {
   return ([...roles.map(([role]) => role), 'media'] as const)
@@ -368,8 +372,17 @@ export function saveState(
     timedOut,
     lateSave,
     unconfirmed,
+    offline,
     runs
-  }: { applying: boolean; timedOut: boolean; lateSave?: boolean; unconfirmed?: boolean; runs?: boolean }
+  }: {
+    applying: boolean
+    timedOut: boolean
+    lateSave?: boolean
+    unconfirmed?: boolean
+    /** The last read failed, so nothing is claimed about what runs. */
+    offline?: boolean
+    runs?: boolean
+  }
 ): SaveStateView | null {
   // The caller says `applying` only of an accepted activation. A readback that shows one has accepted it too.
   const busy = applying || state.activation !== 'idle'
@@ -379,7 +392,7 @@ export function saveState(
   const view = (word: SaveStateView['word'], message: string): SaveStateView => ({
     word,
     message,
-    running: runningLine(state, runs, word, unconfirmed || timedOut)
+    running: runningLine(state, runs, word, unconfirmed || timedOut || offline)
   })
   if (unconfirmed) return view('Unknown', 'No readback confirms the current state. Refresh to read it again.')
   // An expired deadline outranks what was read before it.

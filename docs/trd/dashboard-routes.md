@@ -34,8 +34,8 @@ Core Configuration also exposes Balanced and Strict for `search.privacy` and a n
 Reply Models shows the running primary and fallback and the host's saved routing choices. The AIRA router
 service and the current core's Claude Code runner have separate readiness checks. An unavailable route is
 disabled in both selectors. Core Configuration edits installed YAML fields by group. Credentials offers
-empty, write-only replacement fields and confirms removal. An explicit Apply saved changes restarts the
-current image. The host retains the last working files for recovery.
+empty, write-only replacement fields and confirms removal. An explicit Apply saved changes, in the
+[save bar](../DESIGN.md#save-bar), restarts the current image. The host retains the last working files for recovery.
 
 ## Standalone Overview Sources
 

@@ -8,7 +8,8 @@ import {
   initialEditor,
   polls,
   reduce,
-  submittable
+  submittable,
+  unknownText
 } from '../../site/src/dashboard/model-editor-state.js'
 import { conflicts, isComplete, saveBody } from '../../site/src/dashboard/standalone-model-adapter.js'
 import type { StandaloneConfigState, StandaloneModelPair } from '../../site/src/lib/core.js'
@@ -593,5 +594,29 @@ describe('what the page says and allows while it waits', () => {
     expect(submittable(failed)).toBe(false)
     // Without an accepted activation a failed read still locks the form.
     expect(editable(go('read', 'failRead'))).toBe(false)
+  })
+})
+
+describe('what is said to be unknown', () => {
+  const go = (...names: string[]) => worldAfter(...names).state
+
+  it('names the save, the activation or only the read', () => {
+    const save = 'The last save is not confirmed.'
+    const activation = 'The activation is not confirmed.'
+    expect(unknownText(go('save', 'loseUncommitted'))).toBe(save)
+    expect(unknownText(go('save', 'lateTimer', 'tick'))).toBe(save)
+    expect(unknownText(go('apply', 'loseUncommitted'))).toBe(activation)
+    expect(unknownText(go('apply', 'answer', 'lateTimer', 'tick'))).toBe(activation)
+    expect(unknownText(go('read', 'failRead'))).toBe('The saved settings could not be read.')
+  })
+
+  it('stays Applying while a poll of an accepted activation fails, claiming no running revision', () => {
+    const failed = go('apply', 'answer', 'read', 'failRead')
+    expect(editorView(failed)?.word).toBe('Applying')
+    expect(editorView(failed)?.running).not.toMatch(/still runs/)
+    // An answer that never comes still ends as unknown.
+    const late = reduce(failed, { type: 'tick', now: failed.operation!.deadline })
+    expect(editorView(late)?.word).toBe('Unknown')
+    expect(unknownText(late)).toBe('The activation is not confirmed.')
   })
 })

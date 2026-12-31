@@ -96,8 +96,7 @@
   border-radius: 8px;
   background: var(--active, #d6f5ef);
 }
-.selection-pager button,
-.selection-island button {
+.selection-pager button {
   min-height: 44px;
   min-width: 44px;
   padding: 10px 16px;
@@ -106,48 +105,12 @@
   border-radius: 8px;
   color: inherit;
 }
-.selection-pager button:disabled,
-.selection-island button:disabled {
+.selection-pager button:disabled {
   opacity: 0.6;
 }
 .selection-table :focus-visible {
   outline: 3px solid #00877a;
   outline-offset: 2px;
-}
-.selection-island {
-  position: fixed;
-  z-index: 5;
-  inset: auto auto 12px 50%;
-  translate: -50% 0;
-  isolation: isolate;
-  display: flex;
-  align-items: center;
-  width: max-content;
-  max-width: calc(100vw - 16px);
-  padding-inline: 8px;
-  gap: 2px;
-}
-.selection-island::before {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: 4px 0;
-  border: 1px solid var(--edge);
-  border-radius: 12px;
-  background: var(--card);
-  box-shadow:
-    inset 0 1px 0 var(--rim),
-    0 4px 18px rgb(10 36 34 / 0.16);
-}
-.selection-island button {
-  display: inline-grid;
-  place-items: center;
-  padding: 0 8px;
-  background: transparent;
-  font-size: 13px;
-}
-.selection-island button:hover {
-  text-decoration: underline;
 }
 .selection-count {
   padding: 0 8px;
@@ -184,9 +147,7 @@
     background: Highlight;
     color: HighlightText;
   }
-  .selection-island,
-  .selection-pager button,
-  .selection-island button {
+  .selection-pager button {
     border: 1px solid ButtonText;
   }
 }

@@ -1,7 +1,7 @@
 import { ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { DeploymentSettings, HostSettingsSnapshot } from '../../../src/config/dashboard-types'
-import { Button, Input } from '@/components/ui'
+import { Input } from '@/components/ui'
 import { get, post } from '@/lib/api'
 import { createAnswerGuard } from './answer-guard'
 import { followHost, type HostApply, nextLook, startHostApply } from './host-apply'
@@ -10,6 +10,8 @@ import { useApi } from '@/lib/hooks'
 import { Loading } from './loading'
 import { ModelCards } from './model-card'
 import { ModelsHead, SaveState } from './model-save-state'
+import { ApplyButton } from './apply-button'
+import { SaveBar } from './save-bar'
 import { useModelStatus } from './use-model-status'
 import './deployment-settings.css'
 
@@ -313,6 +315,10 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
         ])
       )
     : data?.groups
+  const unknown = Boolean(file.error) || unconfirmed
+  const waitsForApply = Boolean(host && (host.state === 'pending' || applying || found))
+  // A read that fails while the core restarts changes nothing: the page waits until its deadline.
+  const activating = applying || found
   return (
     <div className="core-settings">
       <ModelsHead
@@ -330,23 +336,17 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
       {(host || file.error) && (
         <SaveState
           state={
-            file.error || unconfirmed
-              ? 'Unknown'
-              : applying || found
-                ? 'Applying'
-                : host?.state === 'pending' || behind
-                  ? 'Saved'
-                  : host?.state === 'current'
-                    ? 'Active'
-                    : 'Failed'
-          }
-          action={
-            host &&
-            (host.state === 'pending' || applying || found) && (
-              <Button disabled={busy} onClick={() => void apply()}>
-                Apply saved changes
-              </Button>
-            )
+            applying
+              ? 'Applying'
+              : file.error || unconfirmed
+                ? 'Unknown'
+                : found
+                  ? 'Applying'
+                  : host?.state === 'pending' || behind
+                    ? 'Saved'
+                    : host?.state === 'current'
+                      ? 'Active'
+                      : 'Failed'
           }
         >
           <span>
@@ -369,7 +369,8 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
         </SaveState>
       )}
       {file.error && <p role="alert">The host settings middleware is unavailable. Refresh to reconnect.</p>}
-      {notice && <p role="status">{notice}</p>}
+      {/* The bar announces what waits, so this line speaks only without one. */}
+      {notice && <p role={waitsForApply ? undefined : 'status'}>{notice}</p>}
       {confirmed &&
         host?.state === 'current' &&
         host.revision === confirmed &&
@@ -458,6 +459,18 @@ export default function CoreSettings({ tab }: { tab: CoreSettingsTab }) {
           )}
         </>
       )}
+      <SaveBar
+        open={waitsForApply}
+        title={activating ? 'Applying changes' : unknown ? 'Saved, not confirmed' : 'Saved, not applied'}
+        busy={activating}
+        detail={activating ? null : 'Applying restarts the core.'}
+      >
+        {!activating && (
+          <ApplyButton blocked={busy} onPress={() => void apply()}>
+            Apply saved changes
+          </ApplyButton>
+        )}
+      </SaveBar>
     </div>
   )
 }

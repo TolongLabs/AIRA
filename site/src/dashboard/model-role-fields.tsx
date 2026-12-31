@@ -130,7 +130,8 @@ export function RouteForm({
 }: {
   onSubmit: () => void
   roles: ReactNode
-  actions: ReactNode
+  /** The buttons of a form that saves by itself. Without them the save bar saves. */
+  actions?: ReactNode
   children?: ReactNode
 }) {
   return (
@@ -143,7 +144,12 @@ export function RouteForm({
     >
       <div className="core-model-grid">{roles}</div>
       {children}
-      <div className="core-actions">{actions}</div>
+      {actions ? (
+        <div className="core-actions">{actions}</div>
+      ) : (
+        // Enter in a field submits the form.
+        <button type="submit" hidden />
+      )}
     </form>
   )
 }

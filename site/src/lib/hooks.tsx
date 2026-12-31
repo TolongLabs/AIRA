@@ -97,8 +97,10 @@ export function useThemeColors<K extends string>(names: Record<K, string>): Reco
 
 /* ── toasts ───────────────────────────────────────────────────────────── */
 
-export function toast(message: string, ok = true) {
-  return ok ? hotToast.success(message) : hotToast.error(message)
+/** `quiet`: something else on the page announces the same news. */
+export function toast(message: string, ok = true, quiet = false) {
+  const options = quiet ? { ariaProps: { role: 'status', 'aria-live': 'off' } as const } : undefined
+  return ok ? hotToast.success(message, options) : hotToast.error(message, options)
 }
 
 export function ToastHost() {
@@ -146,7 +148,7 @@ export function ToastHost() {
   return createPortal(
     <HotToaster
       position="bottom-center"
-      containerStyle={{ bottom: 'max(24px, env(safe-area-inset-bottom))' }}
+      containerStyle={{ bottom: 'max(24px, env(safe-area-inset-bottom), var(--save-bar-room, 0px))' }}
       toastOptions={{ className: 'owner-toast', duration: 4500, error: { duration: 6500 } }}
     />,
     layer

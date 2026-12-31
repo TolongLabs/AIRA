@@ -234,6 +234,11 @@ are the control's accessible description, and so are the hints of the provider, 
 | Deep effort                                    | Optional | The normal effort                                                   |
 | Input, output and cached price                 | Optional | 0, so the monthly cap can miss calls whose provider reports no cost |
 
+Unsaved and unapplied changes show in the [save bar](../DESIGN.md#save-bar). A standalone page saves and applies
+there. A host page applies there, and each of its editors keeps its own Save and Cancel, because each holds its
+own draft ([ADR-0283](../decisions/0283-keep-save-and-apply-in-one-floating-bar.md)). **Discard changes** returns
+the standalone draft to the last saved revision.
+
 One save writes one revision with all roles. Changing one role sends the other roles as they were read, so a save never
 resets a setting that the owner did not change. An empty credential field keeps the saved value; removing it is a
 separate switch. A credential never returns to the page.
@@ -243,11 +248,12 @@ readback: the applied revision equals the saved one, or the host service reports
 confirms is Unknown, never Failed or Active. When the host reports `current` but the running settings report
 `pending_restart`, `config.yml` was changed by hand: the state is Saved, and the page says that a core restart is needed.
 
-A Save that times out says that the save is unknown, not the activation. The standalone adapter also names the
-applied revision, stops waiting for an activation after 60 seconds, drops
-an answer that is older than the one shown, and keeps the draft of a stale save with a comparison by role. The host
-adapter keeps its own save and apply behaviour. A failed host settings read shows Unknown, keeps a pending Apply
-control and reports the read error separately.
+A Save that times out says that the save is unknown, not the activation. The standalone adapter also names the applied
+revision, stops waiting for an activation after 60 seconds, drops an answer that is older than the one shown, and keeps
+the draft of a stale save with a comparison by role. The host adapter keeps its own save and apply behaviour. A failed
+host settings read shows Unknown, keeps a pending Apply control and reports the read error separately. While either page
+follows an activation, a failed read keeps **Applying** up to the deadline, because the core restarts; the standalone
+page then claims no running revision. An Unknown bar names what is unknown: the save, the activation or the settings.
 
 One validator judges every standalone configuration answer, read or write: the required properties of every role, the
 credential flags, the prices and the agreement of revisions, configuration and activation. A revision id is a UUID. A
@@ -273,7 +279,8 @@ no later failure, refusal or sign-in weakens that: the activation that timed out
 **Applying** only while an answer or a readback shows the activation accepted. The answer to Apply never ends it, also
 when it names the revision as applied already: only a readback that started afterwards reports success or failure, and
 until then the page shows the applied revision and the cards of the last readback. While an accepted activation is
-pending the fields can be edited, also when a poll fails, and Save and Apply wait. Every event is handled after the clock has been checked.
+pending the fields can be edited, also when a poll fails, and Save and Apply wait. Every event is handled after the
+clock has been checked.
 
 A claim never outlasts what supports it:
 
@@ -289,7 +296,8 @@ feeds it events and renders its state.
 
 On a standalone page a model write and a live status refresh are [sent once](site.md#setup-progress): a 401 is not
 answered by sending them again. The page says that the change was not sent and asks the owner to sign in and try again.
-The host page keeps its own request transport, and it too sends a host Save, an Apply and a status refresh once. A refused owner
+The host page keeps its own request transport, and it too sends a host Save, an Apply and a status refresh once. A
+refused owner
 credential withdraws the configuration, status and balance from the page. It ends the writes and reads in flight: no
 answer of theirs counts. A credential that another tab replaces does the same to the answers that are out, and the page
 reads again with the new one. The draft stays in memory. The notice that a status refresh was not sent belongs to that
@@ -300,15 +308,15 @@ only when health reports a running primary model for that revision. When the app
 page says that the saved state cannot be read and that it is not known which revision runs. **No revision runs yet** is
 said only of a valid store.
 
-A standalone draft moves onto a newer revision only when the other session changed no role that the owner changed,
-where a typed key counts as a change. Then the page offers **Save my draft over the new revision**. When both changed
-the same role, it shows the differing fields, keeps the draft visible to copy from and offers only **Discard draft**,
-without Apply or Reset. A
-role that the draft switched off with its model ID cleared still names the fields that the other session changed. A
-key, an image choice and an on or off state are never combined with a target that the owner did not see. An image choice
-belongs to one exact provider, model and endpoint. Pressing the button names the revision it was shown with. The draft
-moves, and is saved, only when the newest readback still has that revision and no role conflicts. Apply follows the same
-rule: it activates only the revision that its button was shown with, and never one that conflicts with the draft.
+A standalone draft moves onto a newer revision only when the other session changed no role that the owner changed, where
+a typed key counts as a change. Then the page offers **Save my draft over the new revision**. When both changed the same
+role, it shows the differing fields, keeps the draft visible to copy from and offers only **Discard draft**, without
+Apply. The save bar of a stale draft only leads to that notice (**Review**). A role that the draft switched off with its
+model ID cleared still names the fields that the other session changed. A key, an image choice and an on or off state
+are never combined with a target that the owner did not see. An image choice belongs to one exact provider, model and
+endpoint. Pressing the button names the revision it was shown with. The draft moves, and is saved, only when the newest
+readback still has that revision and no role conflicts. Apply follows the same rule: it activates only the revision that
+its button was shown with, and never one that conflicts with the draft.
 
 When the owner changes the provider or endpoint of a role with a saved key and types no new key, the page says next to
 the key field that the saved key would be sent to the new endpoint. It saves only after the owner chooses to keep it,
@@ -327,7 +335,7 @@ baseline. An enabled media model without a model ID is not sent.
 A card is **Configured** only when the core runs that model: without a primary key neither role runs. A card shows a
 model status only when the status answer names the applied revision and the card's model. A host card too shows a status
 only for its own model, and drops it when the applied settings change. The host page shows Unknown whenever the settings
-read fails, on the first load and while applying. A Save or Apply whose answer is lost or refused shows Unknown, without
+read fails, on the first load included, but not while it waits for an Apply within its deadline. A Save or Apply whose answer is lost or refused shows Unknown, without
 an Active or success line, until a settings read that started after the write settled succeeds. The read after a
 successful Save counts. The page stops waiting for such an answer after 60 seconds.
 
