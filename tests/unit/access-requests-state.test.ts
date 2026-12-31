@@ -49,6 +49,7 @@ const send = (action: AccessAction, seq: number, id = 'a', nonce = 'n1-' + id): 
   shown: { nonce, policyRevision: 'p1' },
   now: NOW
 })
+const last = (state: RequestsState) => state.said.at(-1)?.text ?? ''
 const reading = (seq: number, ...rows: AccessRow[]): RequestsEvent[] => [
   { type: 'readStarted', seq },
   { type: 'readDone', seq, list: list(...rows) }
@@ -157,6 +158,50 @@ describe('Requests page state', () => {
     }
   })
 
+  it('keeps a review overtaken when the earlier version returns, and says so once', () => {
+    const policy = (seq: number, policyRevision: string): RequestsEvent[] => [
+      { type: 'readStarted', seq },
+      { type: 'readDone', seq, list: { policyRevision, requests: [row('a')] } }
+    ]
+    const state = run(
+      loaded(row('a')),
+      { type: 'open', id: 'a', action: 'approve' },
+      { type: 'choose', id: 'a', choice: pack },
+      ...policy(2, 'p2'),
+      ...policy(3, 'p1')
+    )
+    expect(confirmable(state, state.list!.requests[0]!, NOW, [pack])).toBe(false)
+    expect(reduce(state, send('approve', 4))).toBe(state)
+    expect(state.said.map((each) => each.text)).toEqual(['The request changed. Review it again before you approve it.'])
+  })
+
+  it('sends nothing for a click on a button of an earlier review', () => {
+    const state = run(
+      loaded(row('a')),
+      { type: 'open', id: 'a', action: 'approve' },
+      { type: 'choose', id: 'a', choice: pack },
+      ...reading(2, row('a', { nonce: 'n2' })),
+      { type: 'review', id: 'a' }
+    )
+    expect(reduce(state, send('approve', 3))).toBe(state)
+    const policy = { ...send('approve', 3), shown: { nonce: 'n2', policyRevision: 'p0' } } as RequestsEvent
+    expect(reduce(state, policy)).toBe(state)
+    expect(reduce(state, send('approve', 3, 'a', 'n2')).cards.a?.sending).toBe(3)
+  })
+
+  it('keeps two equal results that arrive together as two announcements', () => {
+    const state = run(
+      loaded(row('a'), row('b')),
+      send('decline', 2),
+      send('decline', 3, 'b'),
+      { type: 'answered', id: 'a', seq: 2, result: 'ok' },
+      { type: 'answered', id: 'b', seq: 3, result: 'ok' }
+    )
+    expect(state.said).toHaveLength(2)
+    expect(new Set(state.said.map((each) => each.n)).size).toBe(2)
+    expect(new Set(state.said.map((each) => each.text)).size).toBe(1)
+  })
+
   it('never holds back what ends access when the request changed', () => {
     for (const [action, change] of [
       ['block', {}],
@@ -191,7 +236,7 @@ describe('Requests page state', () => {
       { type: 'refused' },
       { type: 'answered', id: 'a', seq: 2, result: { refused: 'owner_token_required' } }
     )
-    expect(state.said.text).toContain('the decision was not sent')
+    expect(last(state)).toContain('the decision was not sent')
     expect(state.cards.a).toEqual({ action: 'decline', waiting: 'unknown' })
   })
 
@@ -205,7 +250,7 @@ describe('Requests page state', () => {
       { type: 'answered', id: 'a', seq: 3, result: { refused: 'stale_decision' } }
     )
     expect(state.cards.a).toMatchObject({ refusal: 'stale_decision', open: true, choice: pack })
-    expect(state.said.text).toContain('decide again')
+    expect(last(state)).toContain('decide again')
     // The read that started before the answer shows nothing and settles nothing.
     state = run(state, { type: 'readDone', seq: 2, list: list(row('a', { nonce: 'old' })) })
     expect(state.list!.requests[0]!.nonce).toBe('n1-a')
@@ -243,7 +288,7 @@ describe('Requests page state', () => {
       { type: 'readFailed', seq: 4, denied: false }
     )
     expect(state.cards.a?.waiting).toBe('unknown')
-    expect(state.said.text).toBe('The result is not confirmed.')
+    expect(last(state)).toBe('The result is not confirmed.')
     expect(actions(state)).toEqual([])
     state = run(state, ...reading(5, row('a')))
     expect(state.cards.a).toBeUndefined()
@@ -274,7 +319,7 @@ describe('Requests page state', () => {
     // The decision is still out.
     expect(actions(state)).toEqual([])
     state = run(state, { type: 'answered', id: 'a', seq: 3, result: 'ok' })
-    expect(state.said.text).toBe('')
+    expect(last(state)).toBe('')
     expect(actions(state)).toEqual([])
     state = run(state, ...reading(5, row('a')))
     expect(actions(state)).toEqual(['approve', 'block', 'decline'])
@@ -288,7 +333,7 @@ describe('Requests page state', () => {
       send('approve', 2),
       { type: 'answered', id: 'a', seq: 2, result: 'ok' }
     )
-    expect(state.said.text).toBe('Approved. Ask the contact to send a new message.')
+    expect(last(state)).toBe('Approved. Ask the contact to send a new message.')
     state = run(state, ...reading(3, row('a', { state: 'active' })))
     expect(state.cards.a).toEqual({ action: 'approve', approved: true })
     expect(actions(state)).toEqual(['revoke'])
@@ -565,7 +610,7 @@ describe('group rows', () => {
         { type: 'choose', id: 'a', choice: pack },
         send('approve', 2),
         { type: 'answered', id: 'a', seq: 2, result: 'ok' }
-      ).said.text
+      ).said.at(-1)?.text
     expect(said(group())).toBe('Approved. Ask a member to mention AIRA in a new message.')
     expect(said(row('a'))).toBe('Approved. Ask the contact to send a new message.')
   })
