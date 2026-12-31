@@ -14,7 +14,7 @@ import { createApiRunner } from '../../src/models/api-runner.js'
 import { createBreaker } from '../../src/models/breaker.js'
 import { fromChatCompletionsBody, toChatCompletionsBody } from '../../src/models/openai-client.js'
 import { createSubscriptionRunner } from '../../src/models/subscription-runner.js'
-import type { ModelClient, ModelRequest, ModelResponse } from '../../src/models/types.js'
+import type { ModelClient, ModelRequest, ModelResponse, ToolSchema } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
 import { reportDocumentSchema } from '../../src/render/types.js'
 import type { OfferedTool, TurnContext } from '../../src/turn/types.js'
@@ -115,6 +115,41 @@ describe('the anthropic provider', () => {
       { role: 'user', content: [{ type: 'text', text: 'look it up' }] },
       { role: 'assistant', content: blocks },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: '{"found":"a"}' }] }
+    ])
+  })
+
+  it('sends its thinking back only with the tools that it was made with', async () => {
+    const lookup = { name: 'lookup', description: 'Looks up.', parameters: { type: 'object' } }
+    const note = { ...lookup, name: 'note' }
+    const call = { type: 'tool_use', id: 'a', name: 'lookup', input: { q: 'a' } }
+    const content = [thinking, { type: 'redacted_thinking', data: 'x' }, { type: 'text', text: 'Checking.' }, call]
+    const sent: { messages: { content: unknown }[] }[] = []
+    const client = createAnthropicClient({
+      baseUrl: 'https://api.anthropic.com',
+      apiKey: 'test',
+      effort: 'medium',
+      prices,
+      fetch: async (_url, init) => {
+        sent.push(JSON.parse(String(init?.body)))
+        return Response.json(message(content as Anthropic.ContentBlock[], { stop_reason: 'tool_use' }))
+      }
+    })
+    const first = await client.call(request({ tools: [lookup, note] }))
+    const next = (tools: ToolSchema[]) =>
+      request({
+        tools,
+        messages: [
+          { role: 'assistant', content: first.text, toolCalls: first.toolCalls, replay: first.replay! },
+          { role: 'tool', toolCallId: 'a', name: 'lookup', content: 'found' }
+        ]
+      })
+    await client.call(next([lookup, note]))
+    await client.call(next([lookup]))
+    await client.call(next([{ ...lookup, description: 'Looks up more.' }, note]))
+    expect(sent.slice(1).map((body) => body.messages[0]?.content)).toEqual([
+      content,
+      content.slice(2),
+      content.slice(2)
     ])
   })
 
