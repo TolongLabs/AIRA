@@ -167,7 +167,8 @@ in [Test Layers](#test-layers). It does not gate a commit; a failed case blocks 
 - `commit`, `tree` and `clean` describe the checkout that holds the runner. `clean` is true only when the working tree
   has no change before and after the run and the tree stayed the same. Without git, `commit` and `tree` are `null`.
 - Shipped sets: `live/tools.yml` (search, page reading, reminders and recall) and `live/persona.yml` (identity
-  questions, format requests and casual messages that must call no tool).
+  questions, format requests and casual messages). Persona cases must call no tool, except the long factual explanation
+  and the link request, which a real model may answer with one.
 - The runner lives in `src/live/run.ts`; the script lives in `scripts/live.ts`.
 
 ## Manual Tools

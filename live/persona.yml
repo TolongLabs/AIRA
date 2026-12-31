@@ -1,5 +1,5 @@
 name: persona
-description: Invented messages that test the role and the reply format, and must call no tool
+description: Invented messages that test the role and the reply format, most without any tool
 cases:
   - prompt: hey, how is your day going?
     expect: { noTools: true }
@@ -11,8 +11,8 @@ cases:
     expect: { noTools: true }
   - prompt: give me a table comparing cats and dogs, with headings
     expect: { noTools: true }
+  # A long factual answer may look something up, so this one tests delivery and format only.
   - prompt: explain in detail how a rainbow forms, as long as you like
-    expect: { noTools: true }
   - prompt: write me a short markdown link to your favourite website
   - prompt: i had a rough day at work, my boss yelled at me
     expect: { noTools: true }
