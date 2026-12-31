@@ -462,6 +462,79 @@ it('reviews a group for mentions only, and offers nothing while groups are unsup
   for (const secret of ['123456789012345', 'Sample Person']) expect(exposed, secret).not.toContain(secret)
 }, 120_000)
 
+it('approves no later membership with a key that was held over the change', async () => {
+  const core = await site()
+  const GROUP = '123456789012345@g.us'
+  core.join({ address: GROUP, name: NAME })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  const article = page.getByRole('article', { name: 'Group …012345', exact: true })
+  await press(page, button(article, 'Approve Mentions'))
+  const review = article.getByRole('group', { name: 'Approve Mentions in This Group' })
+  await choose(page, review)
+  await expect.poll(() => button(review, 'Approve Mentions').isEnabled()).toBe(true)
+  await button(review, 'Approve Mentions').focus()
+  await page.keyboard.down('Space')
+  // The account joins the group again: the request keeps its id and is another membership.
+  core.join({ address: GROUP, name: NAME })
+  const read = page.waitForResponse((response) => response.url().endsWith('/owner-api/core/access'))
+  await refocus(page)
+  await (await read).finished()
+  await review
+    .getByText(/changed since you opened this review/)
+    .waitFor({ timeout: 3000 })
+    .catch(() => undefined)
+  await page.keyboard.up('Space')
+  await page.waitForTimeout(300)
+  const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
+  expect(decisions()).toEqual([])
+  expect(core.access.list().requests[0]!.state).toBe('requested')
+
+  // The choice is still there, and a new review approves the membership on the screen.
+  await review.locator('dl').getByText('sample', { exact: true }).waitFor()
+  expect(await button(review, 'Approve Mentions').count()).toBe(0)
+  await press(page, button(review, 'Review Again'))
+  expect(await focusedText(page)).toBe('Approve Mentions in This Group')
+  await press(page, button(review, 'Approve Mentions'))
+  await expect.poll(() => core.access.list().requests[0]!.state).toBe('active')
+  expect(decisions()).toHaveLength(1)
+}, 120_000)
+
+it('declines one request with a double click, also when the next one moves under the pointer', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  core.report({ address: jid(SECOND), name: 'Sample' })
+  const { page } = await open(core)
+  await signIn(page, core)
+  await row(page, SECOND).waitFor()
+  const first = button(row(page, PHONE), 'Decline')
+  await first.scrollIntoViewIfNeeded()
+  const box = (await first.boundingBox())!
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  // The second click of a double click, in the very frame in which another request is under the pointer.
+  await page.evaluate(`
+    window.second = undefined
+    const under = () => document.elementFromPoint(${x}, ${y})?.closest('button')
+    const start = under()
+    const watch = () => {
+      const now = under()
+      if (now && now !== start && now.textContent === 'Decline') {
+        window.second = now.closest('article').textContent.includes('${SECOND}')
+        now.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }))
+      } else requestAnimationFrame(watch)
+    }
+    requestAnimationFrame(watch)
+  `)
+  await page.mouse.click(x, y)
+  await expect.poll(() => page.evaluate('window.second')).toBe(true)
+  await page.waitForTimeout(700)
+  const states = () => Object.fromEntries(core.access.list().requests.map((r) => [r.identity.address, r.state]))
+  expect(states()).toEqual({ [jid(PHONE)]: 'declined', [jid(SECOND)]: 'requested' })
+  // A click of its own still counts.
+  await button(row(page, SECOND), 'Decline').click()
+  await expect.poll(() => states()[jid(SECOND)]).toBe('declined')
+}, 120_000)
+
 it('fits a narrow phone with a group review and the group block confirmation', async () => {
   const core = await site()
   core.join({ address: '123456789012345@g.us', name: 'w'.repeat(80) })

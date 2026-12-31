@@ -306,7 +306,11 @@ request.
   was already on its way can still arrive. **Unblock** says that it approves nothing.
 - **Decisions:** every action uses the `nonce` and `policyRevision` of the row the owner sees. `stale_decision`,
   `stale_policy` and the character refusals keep the choice visible, read the list again and ask for a new decision. The
-  page never repeats a decision by itself, also not after a sign-in. A 5xx answer or a lost response is an unknown
+  page never repeats a decision by itself, also not after a sign-in. An approval review belongs to the `nonce` and
+  `policyRevision` that it was opened with, or that the read after its refusal brought. When the list brings others, the
+  review keeps the choice, its approval button is gone, and **Review Again** starts a new review of the row as it is now.
+  For half a second after rows have changed their place, a pointer does nothing on a row's buttons, so the second click
+  of a double click cannot decide the request that moved under it. A 5xx answer or a lost response is an unknown
   result: the row allows no action until a read that started afterwards succeeds. An older read never replaces a newer
   one.
 
