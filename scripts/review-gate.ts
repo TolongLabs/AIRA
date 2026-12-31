@@ -539,7 +539,7 @@ function readRecord(path: string): ReviewRecord | string {
   try {
     const stat = fstatSync(file)
     if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) return 'record_invalid'
-    const raw = readFileSync(file, 'utf8')
+    const raw = utf8.decode(readFileSync(file))
     const record = recordSchema.parse(JSON.parse(raw))
     return hasDuplicateKey(raw) ? 'record_invalid' : record
   } catch {
