@@ -134,7 +134,8 @@ describe('quoted reply replay', () => {
     expect(mismatches, mismatches.join('\n')).toEqual([])
     expect(correct).toBe(100)
     expect(Number(w.scalar('SELECT count(*) FROM agent_native'))).toBeGreaterThanOrEqual(100)
-  })
+    // Hundreds of synced commits: under a second alone, over 20 s when the disk is busy.
+  }, 60_000)
 
   it('a missing quoted id saves nothing, answers gone, and never reaches a session', async () => {
     const w = world()
