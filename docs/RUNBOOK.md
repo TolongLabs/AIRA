@@ -165,28 +165,46 @@ the workstation or its Docker is off.
     credentials from the install's `.env`:
 
     ```sh
-    mkdir -m 700 ~/aira-restore-private && mkdir -m 777 ~/aira-restore-private/restore
-    IMG=$(cd ~/aira && docker compose ps --format '{{.Image}}')
+    mkdir -m 700 ~/aira-restore-private && mkdir -m 777 ~/aira-restore-private/restore &&
+    IMG=$(cd ~/aira && docker inspect --format '{{.Image}}' "$(docker compose ps -a -q aira)") &&
     docker run --rm --env-file ~/aira/.env \
       -v ~/aira/config.yml:/app/config.yml:ro -v ~/aira-restore-private/restore:/restore \
       -w /app --entrypoint node "$IMG" dist/scripts/restore-offsite.js --to /restore
     ```
 
     It prints the snapshot id and time, `integrity_check: ok`, and row counts. The outer folder keeps other users of
-    the host out; the inner one is open because the container writes with its own user.
+    the host out; the inner one is open because the container writes with its own user. If the first folder exists
+    already, the command stops: move the old one away first.
 
-3.  To check it serves, copy the restored `data/snapshots/aira-*.db` to a
-    scratch `data/aira.db`, start the image on that folder with no published
-    ports, and send one `deploy check` request to its
-    `/v1/chat/completions`.
-4.  To replace live data, let no deploy run and stop the core. **First make a private copy, readable only by you, of
-    `~/aira/data` without its `agents` folder, and of `compose.yml`, `config.yml` and `.env`.** At its start the core
-    deletes every file and snapshot that its database does not name, so an older database removes newer files for good.
-5.  Move `aira.db`, `aira.db-wal`, `aira.db-shm`, `files/` and `archive/` out of `~/aira/data`. Copy in the restored
+3.  To check it serves, make the folder `~/aira-restore-private/scratch` with mode 777, and copy the restored
+    `data/snapshots/aira-*.db` there as `aira.db`.
+    Start the image on that folder without a network and in standby, so that it sends nothing:
+
+    ```sh
+    docker run -d --name aira-restore-check --network none -e AIRA_STANDBY=1 --env-file ~/aira/.env \
+      -v ~/aira/config.yml:/app/config.yml:ro -v ~/aira-restore-private/scratch:/data "$IMG"
+    docker exec aira-restore-check node -e \
+      "fetch('http://127.0.0.1:9881/health').then(async (r) => console.log(r.status, await r.text()))"
+    docker rm -f aira-restore-check
+    ```
+
+    After a few seconds it answers `200` with `ready`. The container's user must be able to write to the folder.
+
+4.  To replace live data, let no deploy run. Stop the gateway first, then the core: a restored reminder that was
+    cancelled since then would otherwise fire. The data folder is the one that `compose.yml` mounts at `/data`, by
+    default `~/aira/data`. **First make a private copy, readable only by you, of that folder without its `agents`
+    folder, and of `compose.yml`, `config.yml` and `.env`.** At its start the core deletes every file and snapshot that
+    its database does not name, so an older database removes newer files for good.
+5.  Move `aira.db`, `aira.db-wal`, `aira.db-shm`, `files/` and `archive/` out of the data folder. Copy in the restored
     database as `aira.db`, and the restored `files/` and `archive/`, all with the owner and modes of the old ones.
-    Start the core and check `/health`.
-6.  Everything written after that snapshot is only in the copy from step 4. Old reminders are back, and so is what
-    people asked AIRA to forget since then: check both.
+6.  Add `AIRA_STANDBY=1` to `.env` and start the core, with the gateway still stopped. In standby it serves the dashboard
+    but starts no memory work, fires no reminders and writes no file for the gateway. Check that `/health` says `standby`,
+    and that the `storage.recovered` line of its log says `"filesMissing":0`: `/health` does not notice a missing file.
+7.  Everything written after that snapshot is only in the copy from step 4. What people asked AIRA to forget since then
+    is back, and so are cancelled reminders and the older settings of chats and of single senders. Correct all of them
+    while the core is in standby.
+8.  Remove `AIRA_STANDBY=1` from `.env`, start the core again with `docker compose up -d`, check `/health`, then start
+    the gateway.
 
 Drill, 18 Nov 2026: restore took 4 s; `integrity_check: ok`; the scratch core
 started `ready` and answered the synthetic turn.
