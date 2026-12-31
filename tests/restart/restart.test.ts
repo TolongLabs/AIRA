@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
+import { scheduledTag } from '../../src/gateway/schedule.js'
 import { openDatabase } from '../../src/storage/database.js'
 import { dataPaths } from '../../src/storage/startup.js'
 import { FakeGateway, type GatewayMessage } from '../harness/gateway.js'
@@ -398,6 +399,83 @@ describe('restart: a newer message answers one a crash left unanswered', () => {
       else expect(replies.get(1)).toBe('NO_REPLY')
       await stop(core)
       expect(turnStates(dataDir)).toHaveLength(turnsRun + 1)
+    },
+    60_000
+  )
+})
+
+const SEEDED_AT = '2026-11-17T00:00:00.000Z'
+const FINDINGS = JSON.stringify({
+  title: 'Test findings',
+  question: 'What is known?',
+  summary: 'A short summary.',
+  keyFindings: [1, 2, 3].map((n) => ({ text: `Finding ${n}`, sources: [1] })),
+  sections: [1, 2].map((n) => ({ heading: `Section ${n}`, body: 'Source text.', sources: [1] })),
+  limitations: [],
+  sources: [{ n: 1, title: 'Source', url: 'https://example.com/', domain: 'example.com', accessedAt: SEEDED_AT }]
+})
+
+/** Runs one statement on the data volume while no core has it open. */
+function onDisk<T>(dataDir: string, work: (db: Database.Database) => T): T {
+  const storage = openDatabase(dataPaths(dataDir).database)
+  try {
+    return storage.tx(work)
+  } finally {
+    storage.close()
+  }
+}
+
+async function fire(core: Core, tag: string): Promise<string> {
+  return (await new FakeGateway({ baseUrl: `http://127.0.0.1:${core.port}` }).fire(tag)).content
+}
+
+describe('restart: a member turn after a crashed scheduled turn', () => {
+  const due = new Date(Date.now() - 60_000).toISOString().replace(/\.\d+Z$/, '.000Z')
+  const jobs: [name: string, tag: string, seed: (db: Database.Database) => void][] = [
+    [
+      'research',
+      '[AIRA-SCHEDULED v1 kind=research id=res_restart]',
+      (db) =>
+        db
+          .prepare(
+            `INSERT INTO research_job (job_id, chat_id, requester_id, topic, wants_pdf, state, payload, run_after,
+               findings, created_at, updated_at, ended_at)
+             SELECT 'res_restart', chat_id, 's_member', 'A topic', 0, 'done', '{}', ?, ?, ?, ?, ?
+             FROM chat WHERE wa_id = ?`
+          )
+          .run(SEEDED_AT, FINDINGS, SEEDED_AT, SEEDED_AT, SEEDED_AT, CHATS[0])
+    ],
+    [
+      'reminder',
+      scheduledTag('rem_restart', due),
+      (db) =>
+        db
+          .prepare(
+            `INSERT INTO reminder (reminder_id, chat_id, owner_id, target_id, text, due_at, state, created_at, updated_at)
+             SELECT 'rem_restart', chat_id, 's_member', 's_member', 'Water the plant.', ?, 'active', ?, ?
+             FROM chat WHERE wa_id = ?`
+          )
+          .run(due, SEEDED_AT, SEEDED_AT, CHATS[0])
+    ],
+    ['owner job', '[AIRA-SCHEDULED v1 kind=job id=restart-job]\nSay the daily line.', () => {}]
+  ]
+
+  it.each(jobs)(
+    'the %s fired again still delivers',
+    async (name, tag, seed) => {
+      const dataDir = tmpDir()
+      await stop(await startCore(dataDir))
+      onDisk(dataDir, seed)
+      const doomed = await startCore(dataDir, 'after-open:1')
+      await expect(fire(doomed, tag)).rejects.toThrow()
+      await doomed.exited
+      const core = await startCore(dataDir)
+      expect(await attempt(core, message(2))).toMatch(/^reply to /)
+      expect(await fire(core, tag)).toMatch(/^reply to /)
+      await stop(core)
+      if (name !== 'research') return
+      const job = onDisk(dataDir, (db) => db.prepare('SELECT delivered_at, offer FROM research_job').get())
+      expect(job).toEqual({ delivered_at: expect.any(String), offer: 'open' })
     },
     60_000
   )

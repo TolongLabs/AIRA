@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net'
 import { afterEach } from 'vitest'
-import { type App, createApp } from '../../src/app.js'
+import { type App, type AppOptions, createApp } from '../../src/app.js'
 import type { Config } from '../../src/config/schema.js'
 import type { MediaWatcher } from '../../src/media/gemini-watcher.js'
 import type { MemoryJudge } from '../../src/memory/types.js'
@@ -61,6 +61,7 @@ export async function startApp(
     mediaWatcher?: MediaWatcher
     env?: NodeJS.ProcessEnv
     siteDir?: string
+    reportRenderer?: AppOptions['reportRenderer']
     /** `false` leaves the core as one that listens but has not finished starting. */
     completeStartup?: false
   } = {}
@@ -96,6 +97,7 @@ export async function startApp(
     ports: options.ports,
     memoryJudge: options.memoryJudge,
     mediaWatcher: options.mediaWatcher,
+    ...(options.reportRenderer ? { reportRenderer: options.reportRenderer } : {}),
     logger: createLogger({ level: 'debug', module: 'core', sink: (line) => logs.push(JSON.parse(line)) })
   })
   apps.push(app)

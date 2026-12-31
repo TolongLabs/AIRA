@@ -68,15 +68,16 @@ inserted once. A repeat resolves like this:
 | Running      | Waits for that turn, then reads what it stored. Retried up to 3 times. |
 | Otherwise    | Runs again as a retry.                                                 |
 
-A turn can also claim an earlier stored message that no turn answered, for example one left by a crash. That
-message follows the claiming turn:
+A turn can also claim an earlier stored message that no turn answered, for example one left by a crash. A member's
+message claimed this way follows the claiming turn. A row that code stored (a reminder, research findings, a job or a
+notice) does not: its own request runs or replays by the table, whatever the claiming turn did.
 
 - While that turn runs, a repeat of the message waits for it.
-- A member's turn that delivers a model reply answers the message. The turn's close marks it dropped in the same
-  transaction, so a repeat gets the empty reply.
+- A member's turn that delivers a reply after a successful last model call answers the message. The turn's close
+  marks it dropped in the same transaction, so a repeat gets the empty reply.
 - A turn that ends any other way releases the claim, so a repeat runs: a failed, declined, cancelled or interrupted
-  turn, a scheduled turn, or a reply written by code alone. A turn that handed a confirmation to
-  [Agents](agents.md#delivery) has answered it.
+  turn, a scheduled turn, or a reply written by code alone or after a failed model call. A turn that handed a
+  confirmation to [Agents](agents.md#delivery) has answered it.
 - A turn that fails with no reply and rejects its request releases its own messages too.
 - A repeat that joins a newer waiting message in one batch claims up to the latest of them.
 

@@ -6,8 +6,9 @@
 
 ## Decision
 
-A member's turn that delivers a model reply also answers the earlier unanswered messages it claimed. Its close marks
-them dropped, so their repeats get the empty reply. A turn that ends any other way releases them.
+A member's turn that delivers a reply after a successful last model call also answers the earlier unanswered member
+messages it claimed. Its close marks them dropped, so their repeats get the empty reply. A turn that ends any other way
+releases them. Rows that code stored, such as reminders, research findings and jobs, are neither dropped nor released.
 
 ## Rationale
 

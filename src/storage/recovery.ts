@@ -5,6 +5,7 @@ import { isoNow, type Storage } from './database.js'
 import { insertFailure } from './failures.js'
 import { type SweepResult, sweepFiles } from './files.js'
 import { JOB_TABLES, releaseLeases } from './leases.js'
+import { MEMBER_ROW } from './turns.js'
 
 // The start-up recovery pass (docs/trd/storage.md#start-up-sequence, step 4).
 
@@ -31,7 +32,7 @@ export function interruptRunningTurns(storage: Storage, now: () => Date = () => 
     db.prepare(
       `UPDATE inbound_message SET state='dropped',closed_at=?
       WHERE state='received' AND (turn_id IN (SELECT turn_id FROM turn WHERE state='running' AND source='agents')
-        OR (chat_id,mid) IN (SELECT chat_id,mid FROM session_message WHERE role='user'
+        OR (chat_id,mid) IN (SELECT chat_id,mid FROM session_message WHERE role='user' AND ${MEMBER_ROW}
           AND turn_id IN (SELECT turn_id FROM turn WHERE state='running' AND source='agents')))`
     ).run(at)
     db.prepare(
