@@ -17,7 +17,7 @@ needed on the installation host. No model key, Hermes or registry login is neede
 ## Install and Open the Dashboard
 
 ```sh
-git clone --branch v1.8.0 https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.9.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
@@ -40,13 +40,12 @@ cd AIRA
    the dashboard sign-in form and select **Save token**. JSON and non-interactive modes never print the token. Never
    put it in a URL, command argument or support log.
 
-A newer launcher has `aira login`, which replaces steps 2 and 3. It is **not in v1.8.0**, and it needs a core that
-supports `login` too: a newer launcher alone cannot sign in to the v1.8.0 dashboard. Run it in an interactive owner
-terminal, including an authorized SSH session with a TTY. On an SSH host it first prints the tunnel command: run that on
-your laptop and keep it open. Then open the sign-in link. The link holds your owner token in its fragment, which the
-browser never sends and the dashboard removes at once. Do not share it. If the tunnel port is busy on your laptop, change
-the first port number in the tunnel and the port in the link. `aira login --new` replaces the owner token, and every
-signed-in browser must sign in again.
+`./aira login` replaces steps 2 and 3. It needs a core of v1.9.0 or later: a newer launcher alone cannot sign in to the
+v1.8.0 dashboard. Run it in an interactive owner terminal, including an authorized SSH session with a TTY. On an SSH
+host it first prints the tunnel command: run that on your laptop and keep it open. Then open the sign-in link. The link
+holds your owner token in its fragment, which the browser never sends and the dashboard removes at once. Do not share
+it. If the tunnel port is busy on your laptop, change the first port number in the tunnel and the port in the link.
+`aira login --new` replaces the owner token, and every signed-in browser must sign in again.
 
 The CLI also installs `~/.local/bin/aira` and a private versioned runtime in `~/.local/share/aira/cli/`. Use that
 launcher, or continue using `./aira` from the checkout. If the launcher is not on `PATH`, setup prints its path.
@@ -54,10 +53,12 @@ The commands below assume `aira` is available; substitute the printed path or `.
 
 ## Which Version You Have
 
-These commands install the v1.8.0 launcher. The guide inside the v1.8.0 tag still names the default branch, and this
-page is the corrected one. It can also describe commands your release lacks.
+These commands install the v1.9.0 launcher. The guide inside a tag is frozen, and this page is the corrected one. It can
+also describe commands your release lacks.
 
-**Not in v1.8.0:** `start`, `whatsapp`, `login`, `pack` and `attach-web-photos`.
+**Coming from v1.8.0:** `start`, `whatsapp`, `login`, `pack`, `agents`, `update notices` and `attach-web-photos` are new
+in v1.9.0. They need both the launcher and the core of v1.9.0, so do both updates below: the core first, then the
+launcher.
 
 - **Launcher and guide:** they come from the tag you cloned. Run `git describe --tags` in that checkout.
   `aira --version` prints the launcher's own version number, not the release tag.
@@ -75,8 +76,6 @@ cd AIRA-vX.Y.Z
 ```
 
 ## Guided Start
-
-**Not in v1.8.0:** `aira start`. It needs a launcher and a core that both have it.
 
 `aira start` leads you from a supported host to a WhatsApp reply that you have seen. It uses the same steps as the rest
 of this guide. Before the first installation, run it from the checkout:
@@ -130,8 +129,8 @@ An intentionally stopped container remains stopped, including after reboot. `air
 ## Configure a Model
 
 The Overview separates service, configuration, Hermes and chatbot state. A new service is running with `setup_required`
-configuration and an inactive chatbot. In **Host Settings** (**System Settings** in v1.8.0), choose a main API model,
-enter its credential, save a revision and apply it. The saved revision is distinct from the applied revision until the
+configuration and an inactive chatbot. In **Host Settings**, choose a main API model, enter its credential, save a
+revision and apply it. The saved revision is distinct from the applied revision until the
 core restarts and verifies it. A confirmed activation failure preserves the previous applied revision. A timeout means
 the CLI could not confirm completion; the restart can still finish. Run `aira config get` to read the actual applied
 revision before retrying. Do not assume a timeout rolled back the revision.
@@ -163,8 +162,6 @@ for additional flags. Setup and activation do not contact a paid model as a heal
 only when ready to use one.
 
 ## Link a WhatsApp Number
-
-**Not in v1.8.0:** `aira whatsapp`. It needs a launcher and a core that both have it.
 
 AIRA can run its own WhatsApp connection, without a Hermes installation. Use a **spare number** that you can keep for
 AIRA, not your own. An installation uses either this runtime or [your own Hermes profile](#attach-hermes-deliberately),
@@ -280,8 +277,6 @@ Hermes admission rules. The existing legacy integration is unchanged. The follow
 from the supported messaging baseline.
 
 ## Agents
-
-**Not in v1.8.0:** `agents setup`, `agents status` and `agents remove`.
 
 Agents MCP sends you a WhatsApp message when a coding agent finishes or needs an answer, and you reply from your
 phone. Coding agents run on other computers, so these commands give your install a permanent HTTPS address and turn the
@@ -486,8 +481,6 @@ See [standalone deploy backup](trd/storage.md#standalone-deploy-backup) and
 [standalone update](trd/deployment.md#standalone-stable-update) for the complete recovery contract.
 
 ### Update Notices
-
-**Not in v1.8.0:** `update notices`.
 
 Manual updates are the default and send no requests. To be told about a new release without applying it:
 
