@@ -459,7 +459,8 @@ A legacy response without the new fields selects the existing dashboard behavior
 The standalone core marks its public static HTML document with a non-secret installation-mode
 attribute. This lets the shell select its initial views before any legacy host request; it grants
 no authorization and contains no capability or private state. The shell reads it once, when its code
-loads. Legacy static documents remain unchanged, so their existing initial render and credential prompt
+loads. This is a limit by choice: without the attribute, only a refused host request could tell the shell its mode.
+Legacy static documents remain unchanged, so their existing initial render and credential prompt
 order are preserved. All actual readiness, capability and configuration data still requires the
 protected owner API.
 
@@ -626,8 +627,8 @@ The strip and the progress list follow these rules:
   on every card, on Service Health and after a confirmation. It never blames the owner token.
 - A failed confirmation is shown beside the setup steps, worded about the past: the core did not accept it, or it may
   not have been recorded. That stays true whatever is read later and under whichever credential, so the words go only
-  with completion or a new confirmation. They survive a page load in the same tab. They also show while the progress itself is loading or unavailable, and only
-  the last confirmation can set them.
+  with completion or a new confirmation. They survive a page load in the same tab. They also show while
+  the progress itself is loading or unavailable, and only the last confirmation can set them.
 - A sign-in in another tab answers the prompt that is open here, and the waiting requests go on with it. Every
   credential change there also retires the milestones of the reads and confirmations that are out here and reads again.
   A confirmation that hangs holds its button only under the credential it was sent with. One that is sent again after a

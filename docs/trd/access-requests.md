@@ -380,9 +380,9 @@ request.
   page was hidden. So the second click of a double click never decides.
 - **Decisions:** every action uses the `nonce` and `policyRevision` of its dialog. A refusal is said in the row, and the
   page reads the list again. The character of a refused approval is still chosen when the owner opens the review again;
-  after a character refusal it has to be chosen anew. When the row no longer offers that decision,
-  it does not ask to decide again, and it names the character that was chosen. The page never repeats a decision by itself, also not after a
-  sign-in. A decision waits 45 seconds for its answer, longer than an activation may take. A 5xx answer, a lost
+  after a character refusal it has to be chosen anew. When the row no longer offers that decision, it does not ask to
+  decide again, and it names the character that was chosen. The page never repeats a decision by itself, also not
+  after a sign-in. A decision waits 45 seconds for its answer, longer than an activation may take. A 5xx answer, a lost
   response or no answer in that time is an unknown result: the row allows no action until a read that started
   afterwards succeeds. An older read never replaces a newer one, and a read whose address was refused withdraws no
   newer one. A refusal of the current owner credential always withdraws the page, whichever request met it: the

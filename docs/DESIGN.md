@@ -8,8 +8,8 @@ behavior, surfaces, type, and interaction rules so review and implementation sha
 ## Source of truth
 
 **The live dashboard is the current source.** Take colors, cards, controls and type from
-`site/src/dashboard/shell.css`, for new mockups and for code. This file holds the rules behind them. Where the Figma file
-differs from the live dashboard or from this file, Figma is out of date.
+`site/src/dashboard/shell.css`, for new mockups and for code. This file holds the rules behind them. Where the Figma
+file differs from the live dashboard or from this file, Figma is out of date.
 
 The Figma file above holds three pages: Rules, Design System and Website. Its Website page still shows an older
 dashboard. When [issue #619](https://github.com/TolongLabs/AIRA/issues/619) has redrawn its screens, Figma becomes the
