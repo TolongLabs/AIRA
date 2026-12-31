@@ -21,7 +21,7 @@ export interface SocialCase {
   platform: SocialPlatform
   type: string
   url: string
-  expect: (typeof EXPECTED)[number][] | 'unavailable'
+  expect: (typeof EXPECTED)[number][] | 'unavailable' | 'not-found'
   paid?: true
 }
 
@@ -49,7 +49,7 @@ const listSchema = z.strictObject({
         platform: z.enum(Object.keys(PLATFORM_NAME) as [SocialPlatform, ...SocialPlatform[]]),
         type: z.string().trim().min(1),
         url: z.string(),
-        expect: z.union([z.literal('unavailable'), z.array(z.enum(EXPECTED)).min(1)]),
+        expect: z.union([z.enum(['unavailable', 'not-found']), z.array(z.enum(EXPECTED)).min(1)]),
         paid: z.literal(true).optional()
       })
     )
@@ -142,17 +142,19 @@ async function checkOne(
     reason,
     ms: now() - started
   })
-  if (item.expect === 'unavailable') {
+  const gone = attempts.some((attempt) => GONE.has(attempt.reason ?? ''))
+  if (item.expect === 'unavailable' || item.expect === 'not-found') {
     if (lookup.status === 'found') return done('fail', 'read a post that does not exist')
     const reason = lookup.status === 'failed' ? lookup.reason : ''
-    return done(NO_ANSWER.has(reason) ? 'fail' : 'pass', reason)
+    const answered = item.expect === 'not-found' ? gone : !NO_ANSWER.has(reason)
+    return done(answered ? 'pass' : 'fail', why && !answered ? `${reason} (${why})` : reason)
   }
   if (lookup.status === 'found') {
     const absent = missing(item.expect, lookup.post, target, options.mirrors)
     if (!absent.length) return done('pass')
     return done('fail', `no ${absent.join(', ')}${why ? ` (${why})` : ''}`)
   }
-  if (attempts.some((attempt) => GONE.has(attempt.reason ?? ''))) return done('gone', 'case needs a new link')
+  if (gone) return done('gone', 'case needs a new link')
   const reason = lookup.status === 'failed' ? lookup.reason : 'no_post_data'
   return done('fail', why ? `${reason} (${why})` : reason)
 }
