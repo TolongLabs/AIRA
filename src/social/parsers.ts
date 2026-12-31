@@ -353,9 +353,16 @@ function requestedPart(target: SocialPostTarget): string | null {
  * A Bilibili id is the target's own when it is the exact BV id of a single video, or the one part the link named.
  * A multi-part id never stands for its first part, nor for a part the link did not name.
  */
-function bilibiliIdMatches(id: string, target: SocialPostTarget): boolean {
-  if (!BILIBILI_BV_ID.test(target.id)) return false
+function bilibiliIdMatches(data: JsonObject, target: SocialPostTarget): boolean {
+  const id = string(data.id)
   const requested = requestedPart(target)
+  const av = /^av(\d+)$/.exec(target.id)?.[1]
+  if (av !== undefined) {
+    // yt-dlp names an av link's video by its BV id. Its old archive id keeps the number and the part.
+    if (!array(data._old_archive_ids).includes(`bilibili ${av}_part${requested ?? 1}`)) return false
+    return requested === null ? BILIBILI_BV_ID.test(id) : BILIBILI_PART_ID.exec(id)?.[2] === requested
+  }
+  if (!BILIBILI_BV_ID.test(target.id)) return false
   if (requested === null) return id === target.id
   const part = BILIBILI_PART_ID.exec(id)
   return PART_NUMBER.test(requested) && part !== null && part[1] === target.id && part[2] === requested
@@ -388,7 +395,7 @@ function isNativeYtDlpVideo(
     )
   }
   if (target.platform === 'bilibili') {
-    return data.extractor_key === 'BiliBili' && bilibiliIdMatches(string(data.id), target)
+    return data.extractor_key === 'BiliBili' && bilibiliIdMatches(data, target)
   }
   return false
 }
