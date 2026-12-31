@@ -57,7 +57,7 @@ The commands below assume `aira` is available; substitute the printed path or `.
 These commands install the v1.8.0 launcher. The guide inside the v1.8.0 tag still names the default branch, and this
 page is the corrected one. It can also describe commands your release lacks.
 
-**Not in v1.8.0:** `login`, `pack` and `attach-web-photos`.
+**Not in v1.8.0:** `start`, `whatsapp`, `login`, `pack` and `attach-web-photos`.
 
 - **Launcher and guide:** they come from the tag you cloned. Run `git describe --tags` in that checkout.
   `aira --version` prints the launcher's own version number, not the release tag.
@@ -73,6 +73,35 @@ git clone --branch vX.Y.Z https://github.com/TolongLabs/AIRA.git AIRA-vX.Y.Z
 cd AIRA-vX.Y.Z
 ./aira setup
 ```
+
+## Guided Start
+
+**Not in v1.8.0:** `aira start`. It needs a launcher and a core that both have it.
+
+`aira start` leads you from a supported host to a WhatsApp reply that you have seen. It uses the same steps as the rest
+of this guide. Before the first installation, run it from the checkout:
+
+```sh
+./aira start
+```
+
+1. **Check Computer** and **Install AIRA:** read the plan, then choose **Install**.
+2. **Choose a Model:** enter the model ID and the key in the dashboard, and the **API endpoint** for an
+   OpenAI-compatible service. Then save and apply. Your provider bills you, so set a spend limit on the provider's own
+   site. Also enter the model's token prices: AIRA's own [monthly cap](trd/models.md#spend) counts a call as free while
+   its prices are empty and the provider reports no cost.
+3. **Link WhatsApp:** read the plan, choose **Prepare**, then scan the code in the dashboard. See
+   [Link a WhatsApp Number](#link-a-whatsapp-number).
+4. **Approve a Chat:** message the linked number from another phone. AIRA stays silent. Then [approve the
+   request](#approve-people-and-groups). With an attached Hermes profile there is no Requests page: open the new chat
+   under **Chats**, go to **Access**, choose a character and press **Turn replies on**.
+5. **Check the Reply:** send a new message, then say whether the reply arrived. Only your answer completes the setup.
+
+Only the installation and the WhatsApp runtime change the computer, and neither starts before you choose it. **Esc**
+goes back, or pauses at the first question. **Ctrl+C** pauses. During an installation or a preparation, it interrupts
+that command, which is safe to repeat. Run `aira start` again to continue at the first unfinished step. The terminal
+never asks for a key, a pairing code or a phone number. The [guided start contract](trd/guided-start.md) has the full
+rules.
 
 ## Installation and State
 
@@ -98,10 +127,10 @@ An intentionally stopped container remains stopped, including after reboot. `air
 
 ## Configure a Model
 
-The Overview separates service, configuration, Hermes and chatbot state. A new service is running with
-`setup_required` configuration and an inactive chatbot. In **System Settings**, choose a main API model, enter its
-credential, save a revision and apply it. The saved revision is distinct from the applied revision until the core
-restarts and verifies it. A confirmed activation failure preserves the previous applied revision. A timeout means
+The Overview separates service, configuration, Hermes and chatbot state. A new service is running with `setup_required`
+configuration and an inactive chatbot. In **Host Settings** (**System Settings** in v1.8.0), choose a main API model,
+enter its credential, save a revision and apply it. The saved revision is distinct from the applied revision until the
+core restarts and verifies it. A confirmed activation failure preserves the previous applied revision. A timeout means
 the CLI could not confirm completion; the restart can still finish. Run `aira config get` to read the actual applied
 revision before retrying. Do not assume a timeout rolled back the revision.
 
@@ -120,7 +149,7 @@ aira config set-character --level global --pack example
 
 Replace `MODEL_ID` and `PROVIDER_BASE_URL` with your provider's values. The supported roles are `main` and
 `fallback` for `anthropic` and `openai-compatible`. The optional `media` role uses Gemini only on cores
-that advertise it. Configure it in **System Settings** or with
+that advertise it. Configure it in **Host Settings** or with
 `aira config set-model --role media --provider gemini --model MODEL_ID --prompt-key`, then apply the revision.
 This configures the media model; inbound media also requires the explicit candidate attachment below.
 Automatic social link media reading remains unavailable.
@@ -129,12 +158,87 @@ API key argument. `--expected-revision` refuses a stale write. See [typed config
 for additional flags. Setup and activation do not contact a paid model as a health probe; configure a real provider
 only when ready to use one.
 
+## Link a WhatsApp Number
+
+**Not in v1.8.0:** `aira whatsapp`. It needs a launcher and a core that both have it.
+
+AIRA can run its own WhatsApp connection, without a Hermes installation. Use a **spare number** that you can keep for
+AIRA, not your own. An installation uses either this runtime or [your own Hermes profile](#attach-hermes-deliberately),
+never both.
+
+> **WhatsApp Can Restrict Automated Accounts.** You can lose the number, so use one that you can do without. The
+> evidence so far uses a simulated WhatsApp: pairing with a real phone and live delivery are unverified.
+
+1. Read the plan. It changes nothing in the installation:
+
+   ```sh
+   aira whatsapp prepare --dry-run
+   ```
+
+2. Prepare the runtime and confirm. It needs 1 GiB of free disk space, downloads the pinned bridge from GitHub and
+   checks each file:
+
+   ```sh
+   aira whatsapp prepare --apply
+   ```
+
+3. In the dashboard, open **System → Service Health** and choose **Show Code**. If the button is missing, choose
+   **Check Again**.
+4. On the phone with the spare number, open WhatsApp's linked devices and scan the code. If it expires, choose
+   **New Code**.
+5. Compare the number that the dashboard shows with the spare number, then choose **Confirm**. Linking approves
+   nobody new. When the same number is linked again after a logout on the phone, its earlier approvals can serve again.
+   Revoke those that you no longer want.
+
+`aira whatsapp status` shows the runtime without a code or number. `aira update` moves the runtime to the new image. If
+only that move fails, the update stays, and `aira whatsapp prepare --apply` completes it.
+
+`aira whatsapp remove --apply` stops the runtime and deletes its WhatsApp session. Chats and settings stay. It cannot
+log the device out of WhatsApp: also remove it under **Linked devices** on the phone.
+
+A backup never holds the session. After a restore, or on another computer, pair again and approve each chat again: the
+earlier approvals end.
+
+### Approve People and Groups
+
+An unknown person or group gets no answer. A private message makes a request under **Chats → Requests**. A group makes
+one when AIRA is added to it, or when a member mentions AIRA. Other group messages make none. There are at most 100 open
+requests and 30 new ones an hour.
+
+- **Approve DM** opens one private chat with the character that you choose. **Approve Mentions** opens one group, where
+  AIRA answers only a message that mentions it. Approving a group approves none of its members privately.
+- **Decline** ignores the chat for 24 hours. **Block** lasts until **Unblock**, which approves nothing. **Revoke** ends
+  an approval. One reply that was already on its way can still arrive.
+- Approving sends nothing. Ask for a **new message** afterwards: AIRA ignores what was sent before the approval, and
+  for a few seconds after it. When no reply comes within a minute, ask for one more.
+
+These chats are text only. Photos, documents, stickers, voice messages, reactions, reminders and
+[Agents](#agents) are not available in them. A request expires after seven days. A first message can occasionally be
+lost; the person then has to write again.
+
+### WhatsApp Problems
+
+| Code or Sign                           | What To Do                                                                                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `standalone_required`                  | Run `aira status` and check the folder. The command needs a running standalone installation, not a copy and not a host-managed one. Start your own standalone one with `aira setup`. |
+| `image_unsupported`                    | The core has no WhatsApp runtime. Run `aira update`.                                                                                                                                 |
+| `hermes_route_active`                  | A Hermes profile is attached. This installation already uses that route.                                                                                                             |
+| `whatsapp_runtime_active`              | Run `aira whatsapp remove --apply` before you attach Hermes.                                                                                                                         |
+| `whatsapp_state_conflict`              | Follow the printed recovery. After a change, repeat the command. A damaged record has to come from a backup.                                                                         |
+| `artifact_unavailable`                 | A download failed. Wait, then run `prepare` again.                                                                                                                                   |
+| `artifact_invalid`                     | Follow the printed recovery. When it says to remove the runtime first, that deletes the session, and you pair again.                                                                 |
+| Approval fails with `clock_unverified` | Ask for any new message, then approve again. When it keeps failing, check the clock of the computer.                                                                                 |
+| Linked but not online                  | Check that the phone is online, then run `aira doctor`.                                                                                                                              |
+
 ## Attach Hermes Deliberately
+
+This is the route for a Hermes gateway that you already operate. The [managed runtime](#link-a-whatsapp-number) needs
+none.
 
 Standalone attachment supports the stock public **Hermes v0.23.4** source at the exact
 [pinned revision](https://github.com/NousResearch/hermes-agent/tree/8fc0374447313e276f6b9a2764bfc750190c966a).
 Use the [upstream release](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.4) for its installation
-instructions. AIRA does not install Hermes, pair an account or change group admission rules. Use an independent
+instructions. Attachment does not install Hermes, pair an account or change group admission rules. Use an independent
 selected profile that you already operate; a multiplexed or unfamiliar source/profile is refused. Do not downgrade
 or overwrite a working legacy Hermes installation to satisfy this pin.
 
