@@ -426,6 +426,23 @@ describe('image gate', () => {
   })
 })
 
+describe('images-ok', () => {
+  const gate = (result: string) => runStep('images-ok', 'Image build passed', { IMAGE_RESULT: result })
+
+  it('always runs, and reads the result of the image job', () => {
+    const job = ci.jobs['images-ok']!
+    expect(job).toMatchObject({ needs: ['image'], if: 'always()' })
+    expect(job.steps![0]).toMatchObject({ env: { IMAGE_RESULT: '${{ needs.image.result }}' } })
+    expect(gate('success').exit).toBe(0)
+  })
+
+  it.each(['failure', 'cancelled', 'skipped', ''])('fails for the image result "%s"', (result) => {
+    const outcome = gate(result)
+    expect(outcome.exit).not.toBe(0)
+    expect(outcome.stdout).toContain(`Image build finished as ${result}`)
+  })
+})
+
 describe('image index', () => {
   it('verifies and publishes the one digest it read, even when the tag moves afterwards', () => {
     const step = ci.jobs['image-index']!.steps!.find((s) => s.name === 'Assemble only the exact tested native children')

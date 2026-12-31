@@ -54,6 +54,8 @@ A push to `main` with several commits has one run, for its last commit. A branch
   it, because the old version is already installed.
 - It reports the graph's source commit and how long `main` has differed from it without a break. More than 24 hours is
   a warning on the run. A commit that brings `main` back to the source starts the count again. A partial undo does not.
+  A rebuild that gives the same graph counts as fresh, however old the source commit is: the report says
+  `Behind main: none.`
 - A command that fails, or an answer that cannot be read, fails the job. A failed job opens no pull request.
 - GitHub starts schedules on a best-effort basis, and a graph pull request waits for a verdict. The 24 hours are a
   target with a warning, not a promise.
@@ -87,7 +89,8 @@ request. All of this must hold:
   it. So does a failed or cancelled shard, and a skipped one without the decision above. Nothing is published after a
   failed `image-scope`.
 - The script writes its decision to the run summary: rule version, base, head, reason and the jobs that may skip. When
-  it does not run, the summary says in one line that no job may skip, or that the head was refused.
+  it does not run, the summary says in one line that no job may skip, or that the head was refused. A job that fails
+  before this step, such as in its checkout, writes no summary.
 - **This does not stop a pull request that edits `ci.yml`.** It runs its own version of the workflow, so it can change
   its own gate. `main` has always had this limit. Only a platform control outside the repository could prevent it. The
   independent review of the [Merge Hold](#merge-hold) is what catches it.
