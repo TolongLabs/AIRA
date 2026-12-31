@@ -3,7 +3,7 @@
 How `aira start` leads a first-time owner from a supported checkout to a verified WhatsApp reply. It adds no second
 way to install, configure or approve anything: each step uses the command or the dashboard page that owns it.
 
-Status: candidate. All evidence is synthetic. No guide names the command before a release contains it.
+Status: candidate. All evidence is synthetic. A guide that names the command says which release lacks it.
 
 Contents:
 
