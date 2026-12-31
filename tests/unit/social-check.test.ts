@@ -1,0 +1,138 @@
+import { expect, it } from 'vitest'
+import { loadSocialCases, parseSocialCases, runSocialCheck, type SocialCase } from '../../src/live/social.js'
+import type { SocialPost, SocialPostLookup } from '../../src/social/types.js'
+import type { SocialPostTarget } from '../../src/social/urls.js'
+
+const post = (target: SocialPostTarget, fields: Partial<SocialPost> = {}): SocialPostLookup => ({
+  status: 'found',
+  post: {
+    platform: target.platform,
+    id: target.id,
+    canonicalUrl: target.canonicalUrl,
+    target,
+    authorHandle: 'agency',
+    authorName: '',
+    createdAt: null,
+    text: 'hello',
+    quotedText: '',
+    quotedAuthorHandle: '',
+    photoCount: 0,
+    videoCount: 0,
+    imageUrl: null,
+    photoUrls: [],
+    thread: [],
+    externalTitle: '',
+    replyCount: null,
+    durationSec: null,
+    video: null,
+    ...fields
+  }
+})
+
+const failed = (target: SocialPostTarget): SocialPostLookup => ({
+  status: 'failed',
+  platform: target.platform,
+  reason: 'no_post_data'
+})
+
+const x = (id: number, extra: Partial<SocialCase> = {}): SocialCase => ({
+  platform: 'x',
+  type: 'text',
+  url: `https://x.com/agency/status/${id}`,
+  expect: ['text'],
+  ...extra
+})
+
+/** A viewer that answers from a table and names one reader attempt. */
+function viewer(answers: (target: SocialPostTarget) => SocialPostLookup, attempt?: string) {
+  const asked: string[] = []
+  return {
+    asked,
+    async lookup(target: SocialPostTarget, _signal?: AbortSignal, observe?: (trace: never) => void) {
+      asked.push(target.id)
+      const lookup = answers(target)
+      observe?.({
+        attempts: [{ readerId: 'x.first', ok: lookup.status === 'found', reason: attempt, ms: 1 }]
+      } as never)
+      return lookup
+    }
+  }
+}
+
+it('passes, fails and reports a missing post apart from a broken reader', async () => {
+  const ok = await runSocialCheck([x(1)], viewer(post))
+  expect(ok[0]).toMatchObject({ result: 'pass', reader: 'x.first', platform: 'x', type: 'text' })
+
+  const short = await runSocialCheck([x(2, { expect: ['text', 'video'] })], viewer(post))
+  expect(short[0]).toMatchObject({ result: 'fail', reason: 'no video' })
+
+  const broken = await runSocialCheck([x(3)], viewer(failed, 'no_post_data'))
+  expect(broken[0]).toMatchObject({ result: 'fail' })
+
+  const gone = await runSocialCheck([x(4)], viewer(failed, 'http_404'))
+  expect(gone[0]).toMatchObject({ result: 'gone', reason: 'case needs a new link' })
+})
+
+it('wants a made-up post to fail with an answer', async () => {
+  const made = x(5, { expect: 'unavailable' })
+  expect((await runSocialCheck([made], viewer(failed)))[0]!.result).toBe('pass')
+  expect((await runSocialCheck([made], viewer(post)))[0]!.result).toBe('fail')
+  const slow = viewer((t) => ({ status: 'failed', platform: t.platform, reason: 'timeout' }))
+  expect((await runSocialCheck([made], slow))[0]!.result).toBe('fail')
+})
+
+it('takes only an attachment the post owns', async () => {
+  const one = x(6, { expect: ['attachment'] })
+  const owned = (owner: string) =>
+    viewer((t) => post(t, { attachments: [{ kind: 'image', url: 'https://example.invalid/a.jpg', owner }] }))
+  expect((await runSocialCheck([one], owned('x:6')))[0]!.result).toBe('pass')
+  expect((await runSocialCheck([one], owned('x:999')))[0]!.result).toBe('fail')
+})
+
+it('never runs a paid case', async () => {
+  const fake = viewer(post)
+  const results = await runSocialCheck([x(7, { paid: true })], fake)
+  expect(results[0]!.result).toBe('skipped')
+  expect(fake.asked).toEqual([])
+})
+
+it('reads one platform link at a time and waits between Reddit links', async () => {
+  const waits: number[] = []
+  let open = 0
+  let most = 0
+  const slow = {
+    async lookup(target: SocialPostTarget) {
+      most = Math.max(most, ++open)
+      await Promise.resolve()
+      open--
+      return post(target)
+    }
+  }
+  const reddit = (id: string): SocialCase => ({
+    platform: 'reddit',
+    type: 'text',
+    url: `https://www.reddit.com/r/nasa/comments/${id}/title/`,
+    expect: ['text']
+  })
+  await runSocialCheck([reddit('a1'), reddit('a2'), reddit('a3')], slow, {
+    sleep: async (ms) => void waits.push(ms)
+  })
+  expect(waits).toEqual([60_000, 60_000])
+  expect(most).toBe(1)
+})
+
+it('rejects unknown keys, a wrong platform and a repeated link', () => {
+  const list = (body: string) => () => parseSocialCases(`cases:\n${body}`, 'cases.yml')
+  const good = "  - { platform: x, type: text, url: 'https://x.com/a/status/1', expect: [text] }\n"
+  expect(list(good)()).toHaveLength(1)
+  expect(list(good.replace('expect', 'expects'))).toThrow(/invalid/)
+  expect(list(good.replace('platform: x', 'platform: reddit'))).toThrow(/not a reddit link/)
+  expect(list(good + good)).toThrow(/same link/)
+})
+
+it('ships a valid case list with a made-up post for each page platform', () => {
+  const cases = loadSocialCases('live/social.yml')
+  const madeUp = cases.filter((c) => c.expect === 'unavailable').map((c) => c.platform)
+  expect([...new Set(madeUp)].sort()).toEqual(['facebook', 'instagram', 'lemon8', 'threads'])
+  expect(cases.filter((c) => ['rednote', 'douyin', 'linkedin'].includes(c.platform) && !c.paid)).toEqual([])
+})

@@ -1,0 +1,173 @@
+# Real public posts for `bun run live:social` (docs/trd/harness.md#social-link-check).
+# Only posts of official or institutional accounts. Never a private person's post, never a link from a chat.
+# A case that reports "needs a new link" was deleted or moved: replace the link, keep the type.
+# Not proven, so not listed: Reddit, Rednote and Douyin; TikTok photo and short links; fb.watch, Facebook share and
+# group links; Instagram /tv/ and share links; Threads carousel and share links; Bilibili parts; Lemon8 share links.
+cases:
+  # NASA and NASA Webb
+  - platform: x
+    type: text
+    url: 'https://x.com/NASAWebb/status/1546887787944808450'
+    expect: [text, author]
+  - platform: x
+    type: photo
+    url: 'https://x.com/NASA/status/1546621144358391808'
+    expect: [text, author, photos, attachment]
+  - platform: x
+    type: several-photos
+    url: 'https://x.com/NASAWebb/status/1545452951170334722'
+    expect: [text, author, photos, attachment]
+  - platform: x
+    type: quote
+    url: 'https://x.com/NASAWebb/status/1546887993226657793'
+    expect: [text, author]
+  - platform: x
+    type: video
+    url: 'https://x.com/NASA/status/2039473910987534599'
+    expect: [text, author, video, attachment]
+  # Bluesky, the Natural History Museum, NASA Earth and the Bluesky account
+  - platform: bluesky
+    type: text
+    url: 'https://bsky.app/profile/nasaearth.bsky.social/post/3kx66g2mmpt2p'
+    expect: [text, author]
+  - platform: bluesky
+    type: photo
+    url: 'https://bsky.app/profile/nhm-london.bsky.social/post/3n5fve2ohxs2g'
+    expect: [text, author, photos, attachment]
+  - platform: bluesky
+    type: several-photos
+    url: 'https://bsky.app/profile/nhm-london.bsky.social/post/3n4ucfb7vmc23'
+    expect: [text, author, photos, attachment]
+  - platform: bluesky
+    type: video
+    url: 'https://bsky.app/profile/nhm-london.bsky.social/post/3n32ywz5tas2t'
+    expect: [text, author, video, attachment]
+  - platform: bluesky
+    type: link
+    url: 'https://bsky.app/profile/nhm-london.bsky.social/post/3mrs7ylahx22f'
+    expect: [text, author]
+  - platform: bluesky
+    type: quote
+    url: 'https://bsky.app/profile/bsky.app/post/3n4uxvt5rns2s'
+    expect: [text, author]
+  # NASA
+  - platform: youtube
+    type: watch
+    url: 'https://www.youtube.com/watch?v=aZEWgsQIHMI'
+    expect: [text, author, duration, video]
+  - platform: youtube
+    type: embed
+    url: 'https://www.youtube.com/embed/rM0njdphTL8'
+    expect: [text, author, duration, video]
+  - platform: youtube
+    type: short
+    url: 'https://www.youtube.com/shorts/k5Z7sFwFF7Q'
+    expect: [text, author, duration, video, attachment]
+  - platform: youtube
+    type: live
+    url: 'https://www.youtube.com/watch?v=-7rurBIgjgw'
+    expect: [text, author]
+  # NASA. No institutional photo post or short link is proven yet.
+  - platform: tiktok
+    type: video
+    url: 'https://www.tiktok.com/@nasa/video/7720734780983151885'
+    expect: [text, author, video]
+  # CCTV News
+  - platform: bilibili
+    type: video
+    url: 'https://www.bilibili.com/video/BV1KD4y1v7M5'
+    expect: [text, author, duration, video, attachment]
+  - platform: bilibili
+    type: av
+    url: 'https://www.bilibili.com/video/av733135277'
+    expect: [text, author, video, attachment]
+  - platform: bilibili
+    type: b23
+    url: 'https://b23.tv/BV1KD4y1v7M5'
+    expect: [text, author, video, attachment]
+  # NASA
+  - platform: threads
+    type: text
+    url: 'https://www.threads.com/@nasa/post/Dhif6XSHtAO'
+    expect: [text, author]
+  - platform: threads
+    type: photo
+    url: 'https://www.threads.com/@nasa/post/DhgKO2SJcyi'
+    expect: [text, author, photos, attachment]
+  - platform: threads
+    type: video
+    url: 'https://www.threads.com/@nasa/post/Dhifk9VnhD4'
+    expect: [text, author, video, attachment]
+  - platform: threads
+    type: t-link
+    url: 'https://www.threads.com/t/Dhifk9VnhD4'
+    expect: [text, author, video]
+  - platform: threads
+    type: threads.net
+    url: 'https://www.threads.net/@nasa/post/DhlJaDvHnwu'
+    expect: [text, author]
+  - platform: threads
+    type: post-link
+    url: 'https://www.threads.com/post/DhgKO2SJcyi'
+    expect: [text, author, photos]
+  - platform: threads
+    type: unavailable
+    url: 'https://www.threads.com/@nasa/post/zzzzzzzzzzz'
+    expect: unavailable
+  # NASA and NASA Artemis
+  - platform: instagram
+    type: photo
+    url: 'https://www.instagram.com/p/DhgE-kHvpwj/'
+    expect: [text, author, photos, attachment]
+  - platform: instagram
+    type: carousel
+    url: 'https://www.instagram.com/p/DgqSvVqn29N/'
+    expect: [text, author, photos, attachment]
+  - platform: instagram
+    type: reel
+    url: 'https://www.instagram.com/reel/Dg0iHhQK_Q9/'
+    expect: [text, author, video, attachment]
+  - platform: instagram
+    type: unavailable
+    url: 'https://www.instagram.com/p/zzzzzzzzzzz/'
+    expect: unavailable
+  # NASA
+  - platform: facebook
+    type: photo
+    url: 'https://www.facebook.com/photo/?fbid=1711647800330589'
+    expect: [author, photos, attachment]
+  - platform: facebook
+    type: pfbid
+    url: 'https://www.facebook.com/NASA/posts/pfbid027e471EkevYu77pEVgnQpeAMkEXfqMFvKRMe2hw9Ee4JbH5tMNGFWuJ6oa8iqKCRwl'
+    expect: [text, author]
+  - platform: facebook
+    type: reel
+    url: 'https://www.facebook.com/reel/2358085621399930'
+    expect: [text, author, video, attachment]
+  - platform: facebook
+    type: watch
+    url: 'https://www.facebook.com/watch/?v=2358085621399930'
+    expect: [text, author, video, attachment]
+  - platform: facebook
+    type: videos
+    url: 'https://www.facebook.com/NASA/videos/2358085621399930/'
+    expect: [text, author, video, attachment]
+  - platform: facebook
+    type: unavailable
+    url: 'https://www.facebook.com/NASA/posts/100000000000001'
+    expect: unavailable
+  # The Lemon8 US account
+  - platform: lemon8
+    type: post
+    url: 'https://www.lemon8-app.com/@lemon8_us/7437161439125324344'
+    expect: [text, author, photos, attachment]
+  - platform: lemon8
+    type: unavailable
+    url: 'https://www.lemon8-app.com/@lemon8_us/1000000000000000001'
+    expect: unavailable
+  # NASA. LinkedIn is read by a paid reader, so these never run.
+  - platform: linkedin
+    type: video
+    url: 'https://www.linkedin.com/posts/nasa_coming-up-at-nasa-in-2027-activity-7544064861333401602-MQAf'
+    expect: [text, author, video]
+    paid: true
