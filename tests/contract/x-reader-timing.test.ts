@@ -69,9 +69,9 @@ describe('X reader timing (#580)', () => {
     const lookup = viewer.lookup(target, undefined, observe)
     await vi.advanceTimersByTimeAsync(3900)
     expect(await lookup).toMatchObject(found)
-    expect(observe).toHaveBeenCalledWith({ attempts: [success] })
+    expect(observe).toHaveBeenCalledWith({ linkType: 'post', attempts: [success] })
     expect(await viewer.lookup(target, undefined, observe)).toMatchObject(found)
-    expect(observe).toHaveBeenLastCalledWith({ reason: 'cache_hit', attempts: [] })
+    expect(observe).toHaveBeenLastCalledWith({ linkType: 'post', reason: 'cache_hit', attempts: [] })
     expect(urls).toEqual([primary])
   })
 
@@ -94,6 +94,7 @@ describe('X reader timing (#580)', () => {
     await vi.advanceTimersByTimeAsync(1400)
     expect(await lookup).toMatchObject(found)
     expect(observe).toHaveBeenCalledWith({
+      linkType: 'post',
       attempts: [
         { readerId: 'x.fxtwitter', ok: false, reason: 'timeout', ms: limit },
         { readerId: 'x.syndication', ok: true, ms: 1400 }
@@ -108,6 +109,7 @@ describe('X reader timing (#580)', () => {
     await vi.advanceTimersByTimeAsync(5100)
     expect(await lookup).toMatchObject(timeout)
     expect(observe).toHaveBeenCalledWith({
+      linkType: 'post',
       attempts: [
         { readerId: 'x.fxtwitter', ok: false, reason: 'timeout', ms: 5000 },
         { readerId: 'x.syndication', ok: false, reason: 'http_403', ms: 100 }
@@ -116,7 +118,7 @@ describe('X reader timing (#580)', () => {
     const retry = viewer.lookup(target, undefined, observe)
     await vi.advanceTimersByTimeAsync(3900)
     expect(await retry).toMatchObject(found)
-    expect(observe).toHaveBeenLastCalledWith({ attempts: [success] })
+    expect(observe).toHaveBeenLastCalledWith({ linkType: 'post', attempts: [success] })
     expect(urls).toEqual([primary, fallback, primary])
   })
 
@@ -127,6 +129,7 @@ describe('X reader timing (#580)', () => {
     await vi.advanceTimersByTimeAsync(200)
     expect(await lookup).toMatchObject({ status: 'failed', reason: 'http_403' })
     expect(observe).toHaveBeenCalledWith({
+      linkType: 'post',
       attempts: [
         { readerId: 'x.fxtwitter', ok: false, reason: 'http_403', ms: 100 },
         { readerId: 'x.syndication', ok: false, reason: 'http_403', ms: 100 }
@@ -143,7 +146,8 @@ describe('X reader timing (#580)', () => {
     const results = Promise.all([read(), read()])
     await vi.advanceTimersByTimeAsync(3900)
     expect(await results).toMatchObject([found, found])
-    expect(observe.mock.calls).toEqual([[{ attempts: [success] }], [{ attempts: [success] }]])
+    const seen = [{ linkType: 'post', attempts: [success] }]
+    expect(observe.mock.calls).toEqual([seen, seen])
     expect(urls).toEqual([primary])
   })
 
@@ -182,6 +186,7 @@ describe('X reader timing (#580)', () => {
     expect(aborted).toEqual([2500])
     expect(await lookup).toMatchObject({ status: 'failed', platform: 'bluesky', reason: 'timeout' })
     expect(observe).toHaveBeenCalledWith({
+      linkType: 'post',
       attempts: [{ readerId: 'bluesky.api', ok: false, reason: 'timeout', ms: 2500 }]
     })
   })
