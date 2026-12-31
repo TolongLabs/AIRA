@@ -1,0 +1,46 @@
+{
+  "allSameType": true,
+  "article": null,
+  "combinedMediaUrl": null,
+  "communityNote": null,
+  "conversationID": "1000000000000000001",
+  "date": "Wed Dec 30 15:31:47 +0000 2026",
+  "date_epoch": 1798644707,
+  "fetched_on": 1798656479,
+  "hasMedia": true,
+  "hashtags": [],
+  "lang": "en",
+  "likes": 2231,
+  "mediaURLs": ["https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/fixture-1.mp4"],
+  "media_extended": [
+    {
+      "altText": null,
+      "duration_millis": 91724,
+      "id_str": "2000000000000000001",
+      "size": {
+        "height": 405,
+        "width": 720
+      },
+      "thumbnail_url": "https://pbs.twimg.com/media/fixture-1.jpg",
+      "type": "video",
+      "url": "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/fixture-1.mp4"
+    }
+  ],
+  "pollData": null,
+  "possibly_sensitive": false,
+  "qrt": null,
+  "qrtURL": null,
+  "replies": 124,
+  "replyingTo": null,
+  "replyingToID": null,
+  "retweet": null,
+  "retweetURL": null,
+  "retweets": 354,
+  "text": "A fixture post with a video.",
+  "translation": null,
+  "tweetID": "1000000000000000001",
+  "tweetURL": "https://twitter.com/example_user/status/1000000000000000001",
+  "user_name": "Example Institution",
+  "user_profile_image_url": "https://pbs.twimg.com/profile_images/1/fixture_normal.jpg",
+  "user_screen_name": "example_user"
+}

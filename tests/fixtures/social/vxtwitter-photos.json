@@ -1,0 +1,56 @@
+{
+  "allSameType": true,
+  "article": null,
+  "combinedMediaUrl": "https://vxtwitter.com/rendercombined.jpg?imgs=https://pbs.twimg.com/media/fixture-1.jpg,https://pbs.twimg.com/media/fixture-2.jpg",
+  "communityNote": null,
+  "conversationID": "1000000000000000001",
+  "date": "Fri Jul 22 09:36:22 +0000 2022",
+  "date_epoch": 1658482582,
+  "fetched_on": 1798752609,
+  "hasMedia": true,
+  "hashtags": [],
+  "lang": "en",
+  "likes": 4686,
+  "mediaURLs": ["https://pbs.twimg.com/media/fixture-1.jpg", "https://pbs.twimg.com/media/fixture-2.jpg"],
+  "media_extended": [
+    {
+      "altText": null,
+      "id_str": "2000000000000000001",
+      "size": {
+        "height": 960,
+        "width": 1440
+      },
+      "thumbnail_url": "https://pbs.twimg.com/media/fixture-1.jpg",
+      "type": "image",
+      "url": "https://pbs.twimg.com/media/fixture-1.jpg"
+    },
+    {
+      "altText": null,
+      "id_str": "2000000000000000002",
+      "size": {
+        "height": 960,
+        "width": 1440
+      },
+      "thumbnail_url": "https://pbs.twimg.com/media/fixture-2.jpg",
+      "type": "image",
+      "url": "https://pbs.twimg.com/media/fixture-2.jpg"
+    }
+  ],
+  "pollData": null,
+  "possibly_sensitive": false,
+  "qrt": null,
+  "qrtURL": null,
+  "replies": 63,
+  "replyingTo": null,
+  "replyingToID": null,
+  "retweet": null,
+  "retweetURL": null,
+  "retweets": 769,
+  "text": "A fixture post with two photos.",
+  "translation": null,
+  "tweetID": "1000000000000000001",
+  "tweetURL": "https://twitter.com/example_user/status/1000000000000000001",
+  "user_name": "Example Institution",
+  "user_profile_image_url": "https://pbs.twimg.com/profile_images/1/fixture_normal.jpg",
+  "user_screen_name": "example_user"
+}

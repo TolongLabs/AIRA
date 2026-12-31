@@ -1,7 +1,7 @@
 # ADR-0236: Bound Social Reads by Evidence
 
 - **Date:** 2026-12-30
-- **Status:** Accepted
+- **Status:** Accepted, partly superseded by [ADR-0273](0273-read-x-posts-through-vxtwitter-second.md)
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision

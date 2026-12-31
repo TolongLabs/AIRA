@@ -1,4 +1,3 @@
-import { decodeHtmlEntities } from './entities.js'
 import type { PlayableVideo, SocialPost } from './types.js'
 import { parseOfficialSocialPostUrl, type SocialPostTarget } from './urls.js'
 import { selectPlayableVideo, type VideoCandidate } from './videoVariant.js'
@@ -184,60 +183,41 @@ export function parseFxTwitterResponse(payload: unknown, target: SocialPostTarge
   return post
 }
 
-function syndicationText(tweet: JsonObject): string {
-  const raw = string(tweet.text)
-  const range = tweet.display_text_range
-  if (!Array.isArray(range) || range.length < 2) return raw
-  const start = nonNegativeInteger(range[0])
-  const end = nonNegativeInteger(range[1])
-  if (start === null || end === null || end < start) return raw
-  return Array.from(raw).slice(start, end).join('')
-}
-
-export function parseXSyndication(payload: unknown, target: SocialPostTarget, maxTextChars: number): SocialPost {
+export function parseVxTwitterResponse(payload: unknown, target: SocialPostTarget, maxTextChars: number): SocialPost {
   const tweet = object(payload)
-  const user = object(tweet.user)
-  const mediaDetails = array(tweet.mediaDetails).map(object)
-  const photos = mediaDetails.filter((item) => item.type === 'photo')
-  const videos = mediaDetails.filter((item) => item.type === 'video' || item.type === 'animated_gif')
-  const firstPhoto = photos[0]
-  const firstVideo =
-    mediaDetails.find((item) => item.type === 'video') ?? mediaDetails.find((item) => item.type === 'animated_gif')
-  const videoInfo = object(firstVideo?.video_info)
-  const quote = object(tweet.quoted_tweet)
-  const quoteUser = object(quote.user)
-  const durationMillis = positiveFiniteNumber(videoInfo.duration_millis)
+  const media = array(tweet.media_extended).map(object)
+  const photos = media.filter((item) => item.type === 'image')
+  const videos = media.filter((item) => item.type === 'video' || item.type === 'gif')
+  const firstVideo = videos.find((item) => item.type === 'video') ?? videos[0]
+  // The quoted post's text is context only. Its media stays under `qrt` and is never read as this post's.
+  const quote = object(tweet.qrt)
+  const durationMillis = positiveFiniteNumber(firstVideo?.duration_millis)
   const post = base(target)
-  post.authorHandle = string(user.screen_name)
-  post.authorName = string(user.name)
-  post.createdAt = date(tweet.created_at)
-  // The endpoint escapes `&`, `<` and `>` in text, and its display range counts the escaped form.
-  post.text = capped(decodeHtmlEntities(syndicationText(tweet)), maxTextChars)
-  post.quotedText = capped(decodeHtmlEntities(string(quote.text)), maxTextChars)
-  post.quotedAuthorHandle = string(quoteUser.screen_name)
+  post.authorHandle = string(tweet.user_screen_name)
+  post.authorName = string(tweet.user_name)
+  post.createdAt = date(tweet.date)
+  post.text = capped(tweet.text, maxTextChars)
+  post.quotedText = capped(quote.text, maxTextChars)
+  post.quotedAuthorHandle = string(quote.user_screen_name)
   post.photoCount = photos.length
   post.videoCount = videos.length
-  post.imageUrl = imageUrl(firstPhoto?.media_url_https) ?? imageUrl(firstVideo?.media_url_https)
-  post.photoUrls = photoList(photos.map((photo) => photo.media_url_https))
-  post.replyCount = nonNegativeInteger(tweet.conversation_count)
+  post.imageUrl = imageUrl(photos[0]?.url) ?? imageUrl(firstVideo?.thumbnail_url)
+  post.photoUrls = photoList(photos.map((photo) => photo.url))
+  post.replyCount = nonNegativeInteger(tweet.replies)
   post.durationSec = durationMillis !== null ? durationMillis / 1000 : null
-
-  const variants = array(videoInfo.variants).map((value): VideoCandidate => {
-    const variant = object(value)
-    const contentType = string(variant.content_type).toLowerCase()
-    return {
-      url: string(variant.url),
-      container: contentType === 'video/mp4' ? 'mp4' : contentType === 'application/x-mpegurl' ? 'm3u8' : null,
+  post.video = selectPlayableVideo([
+    {
+      url: string(firstVideo?.url),
+      container: 'mp4',
       protocol: null,
       hasVideo: true,
       hasAudio: null,
       bytes: null,
-      bitrate: finiteNumber(variant.bitrate),
+      bitrate: null,
       headers: null
     }
-  })
-  post.video = selectPlayableVideo(variants)
-  if (tweet.id_str === target.id) {
+  ])
+  if (tweet.tweetID === target.id) {
     post.attachments = nativePhotos(target.lookupKey, post.photoUrls)
     if (firstVideo?.type === 'video' && post.video) {
       post.attachments.push({

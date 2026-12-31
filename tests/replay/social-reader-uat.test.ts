@@ -198,7 +198,7 @@ describe('#580 X reader consumers', () => {
     expect(download).toHaveBeenCalledTimes(1)
   })
 
-  it('reserves syndication time after the primary stalls for both consumers', async () => {
+  it('reserves vxTwitter time after the primary stalls for both consumers', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const cancelled = vi.fn()
     fetchPage
@@ -209,11 +209,10 @@ describe('#580 X reader consumers', () => {
       .mockImplementationOnce(async () => {
         await new Promise((resolve) => setTimeout(resolve, 1400))
         return Response.json({
-          __typename: 'Tweet',
-          id_str: '7401',
+          tweetID: '7401',
           text: caption,
-          user: { screen_name: 'fixture' },
-          mediaDetails: [{ type: 'photo', media_url_https: photo }]
+          user_screen_name: 'fixture',
+          media_extended: [{ type: 'image', url: photo }]
         })
       })
     const service = await setup()
@@ -227,7 +226,7 @@ describe('#580 X reader consumers', () => {
     const trace = {
       attempts: [
         { reader: 'x.fxtwitter', ok: false, reason: 'timeout', ms: 5000 },
-        { reader: 'x.syndication', ok: true, ms: 1400 }
+        { reader: 'x.vxtwitter', ok: true, ms: 1400 }
       ]
     }
     expect(service.turns()).toMatchObject([trace])
@@ -257,7 +256,7 @@ describe('#580 X reader consumers', () => {
       reason: 'timeout',
       attempts: [
         { reader: 'x.fxtwitter', ok: false, reason: 'timeout', ms: 5000 },
-        { reader: 'x.syndication', ok: false, reason: 'access_refused' }
+        { reader: 'x.vxtwitter', ok: false, reason: 'access_refused' }
       ]
     }
     expect(service.turns()).toMatchObject([failed])

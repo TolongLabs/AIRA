@@ -511,10 +511,13 @@ search results must respect host exclusions before retrieving or passing content
   a first-party API can stop the chain. A deadline or exhausted chain returns a partial result when any
   author, text, media or video was found. Intake identifies which fields it could see.
 - **Post dispatch.** X starts with FxTwitter. Give it twice the HTTP limit up to five seconds, keeping a larger
-  configured limit if set. Reserve the smaller of one HTTP limit and a third of the remaining lookup time for
-  syndication. The caller and lookup deadlines still apply. If FxTwitter times out, fails or misses a field, X's own
-  syndication endpoint (`cdn.syndication.twimg.com/tweet-result`) reads the post by its numeric id. Its text, typed photos,
-  MP4 variants and durations count as native evidence when `id_str` matches the link. Bluesky through its public API after handle-to-DID
+  configured limit if set. Reserve the smaller of one HTTP limit and a third of the remaining lookup time for the
+  second reader. The caller and lookup deadlines still apply. If FxTwitter times out, fails or misses a field,
+  vxTwitter (`api.vxtwitter.com/Twitter/status/<id>`) reads the post by its numeric id, with the same limit. Its text,
+  typed photos, videos and durations count as native evidence only when its `tweetID` matches the link. A GIF and a
+  quoted post's media are never attached. Both services receive the post id
+  ([ADR-0273](../decisions/0273-read-x-posts-through-vxtwitter-second.md)).
+  Bluesky through its public API after handle-to-DID
   resolution (video comes from the author's data server when found), and Threads through its logged-out page, which
   holds only the first batch of replies. That page gets twice the HTTP limit up to five seconds, keeping a larger
   configured limit if set; no reader follows it
@@ -748,7 +751,8 @@ untrusted external data; the social port marks its result with `untrusted: true`
 Post `timeout` maps to tool `timeout`, `binary_missing` to `unavailable`, and
 HTTP failures, `no_post_data`, `missing_post` and other lookup failures to
 `error`. Failure logs contain platform and reason. A shape match on an unknown host records its hostname without path or query. No cookies are used. X post
-identifiers are sent to the third-party FxTwitter service. YouTube replies
+identifiers are sent to the third-party FxTwitter service, and a post lookup may also send them to vxTwitter.
+YouTube replies
 require the optional `YOUTUBE_API_KEY`; other YouTube metadata remains usable
 without it. Missing yt-dlp disables only extractor-dependent reads; Reddit
 text and image feeds remain readable.
