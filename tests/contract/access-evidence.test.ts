@@ -533,6 +533,16 @@ describe('a message that was reported by one form and then with both', () => {
     expect(h.scope().identity).toMatchObject({ address: PHONE, verified: true })
   })
 
+  it('marks the request as contradicting when the two forms conflict', () => {
+    const h = harness()
+    h.report({ address: LID, mid: 'm' })
+    expect(h.report({ twin: LID, mid: 'm', conflict: true })).toBe('stored')
+    expect(h.scope().identity.verified).toBe(false)
+    h.advance(11_000)
+    h.report({ twin: LID })
+    expect(h.rows('SELECT ambiguity FROM access_scope')).toEqual([{ ambiguity: 'contradiction' }])
+  })
+
   it('reopens no closed scope', async () => {
     const h = await opened()
     h.turn({ mid: 'm' })

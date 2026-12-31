@@ -261,11 +261,11 @@ reports. A repeat still ends a grant, teaches an open grant a new form and block
 Otherwise it changes nothing, whatever the owner has decided in between: it opens no scope, restores or replaces no
 address and does not count for the ten second limit. It marks no request as contradicting; contradicting evidence still
 ends an open grant. It joins no two records when a block is on either side or nothing new is learned, so an id that the
-owner's page holds stays. A mark alone does not stop a first join, or the first report that shows a record a form it
-does not hold, when no block is on either side. Such a report still reopens no closed scope. After a restart of the core
-only the marks are left, so a repeat of a message that was ignored or dropped before can then count as a new one. One
-report that fails stops no other one in its request; the core then answers 500 or 503 for all, and the repeats change
-nothing.
+owner's page holds stays. A mark alone does not stop a first join, the first report that shows a record a form it does
+not hold, or the first contradiction of a request known by its LID alone, when no block is on either side. Such a report
+still reopens no closed scope. After a restart of the core only the marks are left, so a repeat of a message that was
+ignored or dropped before can then count as a new one. One report that fails stops no other one in its request; the core
+then answers 500 or 503 for all, and the repeats change nothing.
 
 A block outlives the link: its key is a keyed hash of the installation id, the kind and the canonical address alone. A
 new link, a new account or a new generation does not lift it. Every known form of the address is blocked together. An
