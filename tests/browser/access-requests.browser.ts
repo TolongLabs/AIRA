@@ -10,6 +10,7 @@ const PHONE = '1234567890'
 const SECOND = '123456789012'
 const THIRD = '12345678901'
 const LID = '123456789098765'
+const GROUP = '123456789012345@g.us'
 const NAME = 'Sample\u202e Person'
 const LONG = `Active\n+999 ${'w'.repeat(60)}`
 const jid = (number: string) => number + '@s.whatsapp.net'
@@ -61,8 +62,12 @@ async function signIn(page: Page, core: AccessSite) {
 const row = (page: Page, number: string) => page.getByRole('article', { name: '+' + number, exact: true })
 const section = (page: Page, title: string) =>
   page.locator('section', { has: page.getByRole('heading', { name: title, exact: true }) })
+/** The one dialog that decides. Everything behind it is hidden from the accessibility tree. */
+const dialog = (page: Page, name?: string) =>
+  name ? page.getByRole('dialog', { name, exact: true }) : page.getByRole('dialog')
 const button = (scope: Page | Locator, name: string) => scope.getByRole('button', { name, exact: true })
 const focusedText = (page: Page) => page.evaluate('document.activeElement?.textContent ?? ""') as Promise<string>
+const decisions = (requests: string[]) => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
 const refocus = (page: Page) => page.evaluate("window.dispatchEvent(new Event('focus'))")
 
 async function press(page: Page, target: Locator) {
@@ -70,6 +75,15 @@ async function press(page: Page, target: Locator) {
   await target.focus()
   await page.keyboard.press('Enter')
 }
+
+/** The whole way of one decision without a character: the button of the row, then the one of the dialog. */
+async function decide(page: Page, scope: Locator, name: string) {
+  await press(page, button(scope, name))
+  await press(page, button(dialog(page), name))
+}
+
+const states = (core: AccessSite) =>
+  Object.fromEntries(core.access.list().requests.map((each) => [each.identity.address, each.state]))
 
 /** Every text the live region has held. */
 async function listen(page: Page) {
@@ -87,28 +101,6 @@ const said = (page: Page) => page.evaluate('window.said') as Promise<string[]>
 async function choose(page: Page, scope: Locator) {
   await press(page, scope.getByRole('button', { name: /^Character, / }))
   await press(page, scope.getByRole('option', { name: /sample · uploaded/ }))
-}
-
-/** A click, and a second one in the very frame in which `ready` holds for the button that is then under the pointer. */
-async function twice(page: Page, target: Locator, ready: string, part = 0.5) {
-  const box = (await target.boundingBox())!
-  const [x, y] = [box.x + box.width / 2, box.y + box.height * part]
-  await page.evaluate(`
-    window.second = false
-    const under = () => document.elementFromPoint(${x}, ${y})?.closest('button')
-    const start = under()
-    const watch = () => {
-      const now = under()
-      if (now && window.first && !now.disabled && ${ready}) {
-        window.second = true
-        now.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
-      } else requestAnimationFrame(watch)
-    }
-    start.addEventListener('click', () => (window.first = true), { once: true })
-    requestAnimationFrame(watch)
-  `)
-  await page.mouse.click(x, y)
-  await expect.poll(() => page.evaluate('window.second')).toBe(true)
 }
 
 async function capture(page: Page, name: string) {
@@ -157,11 +149,10 @@ it('decides every request by keyboard and keeps numbers and names on the screen 
     await row(page, PHONE).getByText(term, { exact: true }).waitFor()
 
   // The review takes focus, writes nothing and returns focus.
-  const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
   await press(page, button(row(page, PHONE), 'Approve DM'))
-  const review = row(page, PHONE).getByRole('group', { name: 'Approve This Private Chat' })
+  const review = dialog(page, 'Approve This Private Chat')
   await review.waitFor()
-  expect(await focusedText(page)).toBe('Approve This Private Chat')
+  await expect.poll(() => focusedText(page)).toBe('Approve This Private Chat')
   await review
     .getByText('Only this private chat is approved. Nothing is sent, and earlier messages stay unanswered.', {
       exact: true
@@ -170,47 +161,50 @@ it('decides every request by keyboard and keeps numbers and names on the screen 
   expect(await button(review, 'Approve DM').isDisabled()).toBe(true)
   await press(page, button(review, 'Cancel'))
   await review.waitFor({ state: 'detached' })
-  expect(await focusedText(page)).toBe('Approve DM')
+  await expect.poll(() => focusedText(page)).toBe('Approve DM')
   await press(page, button(row(page, PHONE), 'Approve DM'))
   await choose(page, review)
   const preview = review.locator('dl')
   await preview.getByText('sample', { exact: true }).waitFor()
   await preview.getByText('Uploaded', { exact: true }).waitFor()
-  expect(decisions()).toEqual([])
+  expect(decisions(requests)).toEqual([])
   await capture(page, 'requests-review')
 
   // Active is said only once the core says it.
   const release = core.hold()
   await press(page, button(review, 'Approve DM'))
   await expect.poll(() => core.access.list().requests[0]!.state).toBe('activating')
+  await review.waitFor({ state: 'detached' })
   await refocus(page)
   await row(page, PHONE).getByText('Activating', { exact: true }).waitFor()
   expect(await row(page, PHONE).getByText('Active', { exact: true }).count()).toBe(0)
-  expect(await button(row(page, PHONE), 'Approve DM').count()).toBe(1)
-  expect(await button(row(page, PHONE), 'Approve DM').isDisabled()).toBe(true)
+  expect(await row(page, PHONE).getByRole('button').count()).toBe(0)
   release()
   const approved = section(page, 'Approved Chats').getByRole('article', { name: '+' + PHONE, exact: true })
   await approved.getByText('Active', { exact: true }).waitFor()
   await approved.getByText(/Ask the contact to send a new message/).waitFor()
   await expect.poll(() => focusedText(page)).toBe('+' + PHONE)
-  expect(decisions()).toHaveLength(1)
+  expect(decisions(requests)).toHaveLength(1)
 
   // Revoke asks once more and names its effect.
   await press(page, button(approved, 'Revoke'))
-  const revoke = approved.getByRole('group', { name: 'Revoke This Approval?' })
+  const revoke = dialog(page, 'Revoke This Approval?')
+  await revoke.getByText('+' + PHONE, { exact: true }).waitFor()
+  await revoke.getByText('Name on WhatsApp: “Sample Person”').waitFor()
   await revoke.getByText(/New replies stop. One reply that was already on its way can still arrive/).waitFor()
-  expect(await focusedText(page)).toBe('Cancel')
-  await page.keyboard.press('Enter')
+  await expect.poll(() => focusedText(page)).toBe('Revoke This Approval?')
+  await page.keyboard.press('Escape')
   await revoke.waitFor({ state: 'detached' })
-  expect(await focusedText(page)).toBe('Revoke')
-  expect(decisions()).toHaveLength(1)
+  await expect.poll(() => focusedText(page)).toBe('Revoke')
+  expect(decisions(requests)).toHaveLength(1)
   await press(page, button(approved, 'Revoke'))
   await press(page, button(revoke, 'Revoke'))
   await row(page, PHONE).waitFor({ state: 'detached' })
 
-  // Decline acts at once; its pause is named beside it.
-  await row(page, THIRD).getByText('Decline pauses requests from this chat for 24 hours.').waitFor()
   await press(page, button(row(page, THIRD), 'Decline'))
+  const decline = dialog(page, 'Decline This Chat?')
+  await decline.getByText('Requests from this chat are paused for 24 hours.').waitFor()
+  await press(page, button(decline, 'Decline'))
   const refused = section(page, 'Declined and Blocked')
   await refused
     .getByRole('article', { name: '+' + THIRD, exact: true })
@@ -218,14 +212,15 @@ it('decides every request by keyboard and keeps numbers and names on the screen 
     .waitFor()
 
   await press(page, button(row(page, SECOND), 'Block'))
-  const block = row(page, SECOND).getByRole('group', { name: 'Block This Number?' })
+  const block = dialog(page, 'Block This Number?')
   await block.getByText('The block lasts until you lift it, also after a new link.').waitFor()
-  expect(await focusedText(page)).toBe('Cancel')
   await press(page, button(block, 'Block'))
   const blocked = refused.getByRole('article', { name: '+' + SECOND, exact: true })
   await blocked.getByText('Blocked', { exact: true }).waitFor()
-  await blocked.getByText('Unblock approves nothing. A new message makes a new request.').waitFor()
   await press(page, button(blocked, 'Unblock'))
+  const unblock = dialog(page, 'Unblock This Chat?')
+  await unblock.getByText('Nothing is approved. A new message makes a new request.').waitFor()
+  await press(page, button(unblock, 'Unblock'))
   await blocked.getByText('Unblocked', { exact: true }).waitFor()
   expect(await blocked.getByRole('button').count()).toBe(0)
 
@@ -236,7 +231,7 @@ it('decides every request by keyboard and keeps numbers and names on the screen 
     'Blocked.',
     'Unblocked. Nothing is approved.'
   ])
-  expect(decisions().map((path) => path.split('/').at(-1))).toEqual([
+  expect(decisions(requests).map((path) => path.split('/').at(-1))).toEqual([
     'approve',
     'revoke',
     'decline',
@@ -271,7 +266,7 @@ it('words a refusal, holds an unknown result and never repeats or invents a deci
       failure === 'lost' ? route.abort() : route.fulfill({ status: 503, json: { error: 'access_unavailable' } })
     )
     await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 500, json: {} }))
-    await press(page, decline)
+    await decide(page, row(page, PHONE), 'Decline')
     await row(page, PHONE)
       .getByText(/The result is not confirmed/)
       .waitFor()
@@ -301,13 +296,13 @@ it('words a refusal, holds an unknown result and never repeats or invents a deci
 
   // A malformed 200 answer to a decision is not a success.
   await page.route('**/owner-api/core/access/*/decline', (route) => route.fulfill({ status: 200, json: {} }))
-  await press(page, decline)
+  await decide(page, row(page, PHONE), 'Decline')
   await expect.poll(() => said(page).then((texts) => texts.at(-1))).toBe('The result is not confirmed.')
   await page.unroute('**/owner-api/core/access/*/decline')
 
   // A character refusal keeps the choice, reads again and asks for a new one.
   await press(page, approve)
-  const review = row(page, PHONE).getByRole('group', { name: 'Approve This Private Chat' })
+  const review = dialog(page, 'Approve This Private Chat')
   await choose(page, review)
   await page.route('**/owner-api/core/access/*/approve', (route) =>
     route.fulfill({ status: 409, json: { error: 'stale_character' } })
@@ -317,22 +312,26 @@ it('words a refusal, holds an unknown result and never repeats or invents a deci
   await row(page, PHONE)
     .getByText(/That character changed since you chose it/)
     .waitFor()
-  await review.getByRole('button', { name: /^Character, Example/ }).waitFor()
-  expect(await button(review, 'Approve DM').isDisabled()).toBe(true)
   expect(posts()).toBe(before + 1)
+  await press(page, approve)
+  await review.getByText(/That character changed since you chose it/).waitFor()
+  await review.getByRole('button', { name: /^Character, Example/ }).waitFor()
+  await page.waitForTimeout(600)
+  expect(await button(review, 'Approve DM').isDisabled()).toBe(true)
   await page.unroute('**/owner-api/core/access/*/approve')
   await choose(page, review)
   await expect.poll(() => button(review, 'Approve DM').isEnabled()).toBe(true)
   await press(page, button(review, 'Cancel'))
 
   // Another tab decided first: the refusal stays, the fresh row shows and nothing is sent again.
+  await press(page, decline)
   const shown = core.access.list()
   core.access.decline(shown.requests[0]!.requestId, {
     nonce: shown.requests[0]!.nonce,
     policyRevision: shown.policyRevision
   })
   const sent = posts()
-  await press(page, decline)
+  await press(page, button(dialog(page), 'Decline'))
   await section(page, 'Declined and Blocked')
     .getByText(/took too long/)
     .waitFor()
@@ -345,7 +344,8 @@ it('withdraws every number and name while a refused credential waits', async () 
   core.report({ address: jid(PHONE), name: 'Sample' })
   const { page } = await open(core)
   await signIn(page, core)
-  await row(page, PHONE).waitFor()
+  await press(page, button(row(page, PHONE), 'Block'))
+  await dialog(page).waitFor()
   await page.route('**/owner-api/core/access', (route) => route.fulfill({ status: 401, json: {} }))
   await refocus(page)
   await page.getByPlaceholder('owner token').waitFor()
@@ -395,6 +395,15 @@ it('shows the capability notice outside the managed runtime and asks for no requ
   }
 }, 120_000)
 
+/** The right edge of the widest thing on the page or in its dialog. */
+const widest = (page: Page) =>
+  page.evaluate(
+    `[...document.querySelectorAll('html, #workspace, #workspace article, #workspace article *, [role="dialog"], [role="dialog"] *')]
+      .filter((element) => !element.closest('.sr-only'))
+      .map((element) => element.getBoundingClientRect().right)
+      .reduce((most, right) => Math.max(most, right), document.documentElement.scrollWidth)`
+  ) as Promise<number>
+
 it('fits narrow phones in both themes, with the review and a confirmation open', async () => {
   const core = await site()
   core.report({ address: jid(PHONE), name: LONG })
@@ -407,20 +416,19 @@ it('fits narrow phones in both themes, with the review and a confirmation open',
     for (const width of [320, 396]) {
       await page.setViewportSize({ width, height: 704 })
       await page.reload()
-      await press(page, button(row(page, PHONE), 'Approve DM'))
-      await choose(page, row(page, PHONE))
+      await row(page, SECOND).waitFor()
+      expect(await widest(page), `${theme} ${width}`).toBeLessThanOrEqual(width)
       await press(page, button(row(page, SECOND), 'Block'))
-      const overflow = await page.evaluate(
-        `[...document.querySelectorAll('html, #workspace, #workspace article, #workspace article *')]
-          .filter((element) => !element.closest('.sr-only'))
-          .map((element) => element.getBoundingClientRect().right)
-          .reduce((most, right) => Math.max(most, right), document.documentElement.scrollWidth)`
-      )
-      expect(overflow, `${theme} ${width}`).toBeLessThanOrEqual(width)
+      await dialog(page).waitFor()
+      expect(await widest(page), `${theme} ${width} block`).toBeLessThanOrEqual(width)
+      await press(page, button(dialog(page), 'Cancel'))
+      await press(page, button(row(page, PHONE), 'Approve DM'))
+      await choose(page, dialog(page))
+      expect(await widest(page), `${theme} ${width} review`).toBeLessThanOrEqual(width)
       await capture(page, `requests-${theme}-${width}`)
     }
     const audit = await new AxeBuilder({ page })
-      .include('#workspace')
+      .include('[role="dialog"]')
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
       .analyze()
     expect(audit.violations.map((violation) => violation.id)).toEqual([])
@@ -429,7 +437,6 @@ it('fits narrow phones in both themes, with the review and a confirmation open',
 
 it('reviews a group for mentions only, and offers nothing while groups are unsupported', async () => {
   const core = await site()
-  const GROUP = '123456789012345@g.us'
   core.join({ address: GROUP, name: NAME })
   const { page, requests, messages } = await open(core)
   await signIn(page, core)
@@ -437,13 +444,17 @@ it('reviews a group for mentions only, and offers nothing while groups are unsup
   await article.getByText('Name on WhatsApp: “Sample Person”').waitFor()
   for (const term of ['First Seen', 'Last Seen', 'Expires', 'State'])
     await article.getByText(term, { exact: true }).waitFor()
-  await article.getByText('Decline keeps AIRA silent in this group for 24 hours and does not leave it.').waitFor()
+  await press(page, button(article, 'Decline'))
+  await dialog(page, 'Decline This Group?')
+    .getByText('AIRA stays silent in this group for 24 hours and does not leave it.')
+    .waitFor()
+  await press(page, button(dialog(page), 'Cancel'))
   await listen(page)
 
   await press(page, button(article, 'Approve Mentions'))
-  const review = article.getByRole('group', { name: 'Approve Mentions in This Group' })
+  const review = dialog(page, 'Approve Mentions in This Group')
   await review.waitFor()
-  expect(await focusedText(page)).toBe('Approve Mentions in This Group')
+  await expect.poll(() => focusedText(page)).toBe('Approve Mentions in This Group')
   const effect = (name: string) =>
     `${name} will answer in this group. Every current and future member can ask by mentioning AIRA. ` +
     'Everyone in the group can read the replies. No private chat is approved. Nothing is sent now, and earlier ' +
@@ -454,7 +465,7 @@ it('reviews a group for mentions only, and offers nothing while groups are unsup
   await review.getByText(effect(name), { exact: true }).waitFor()
   await capture(page, 'requests-group-review')
   const audit = await new AxeBuilder({ page })
-    .include('#workspace')
+    .include('[role="dialog"]')
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze()
   expect(audit.violations.map((violation) => violation.id)).toEqual([])
@@ -485,172 +496,140 @@ it('reviews a group for mentions only, and offers nothing while groups are unsup
   for (const secret of ['123456789012345', 'Sample Person']) expect(exposed, secret).not.toContain(secret)
 }, 120_000)
 
-it('approves no later membership with a key that was held over the change', async () => {
-  const core = await site()
-  const GROUP = '123456789012345@g.us'
-  core.join({ address: GROUP, name: NAME })
-  const { page, requests } = await open(core)
-  await signIn(page, core)
-  const article = page.getByRole('article', { name: 'Group …012345', exact: true })
-  await press(page, button(article, 'Approve Mentions'))
-  const review = article.getByRole('group', { name: 'Approve Mentions in This Group' })
-  await choose(page, review)
-  await expect.poll(() => button(review, 'Approve Mentions').isEnabled()).toBe(true)
-  await button(review, 'Approve Mentions').focus()
-  await page.keyboard.down('Space')
-  // The account joins the group again: the request keeps its id and is another membership.
-  core.join({ address: GROUP, name: NAME })
-  const read = page.waitForResponse((response) => response.url().endsWith('/owner-api/core/access'))
-  await refocus(page)
-  await (await read).finished()
-  await review
-    .getByText(/changed since you opened this review/)
-    .waitFor({ timeout: 3000 })
-    .catch(() => undefined)
-  await page.keyboard.up('Space')
-  await page.waitForTimeout(300)
-  const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
-  expect(decisions()).toEqual([])
-  expect(core.access.list().requests[0]!.state).toBe('requested')
+const groupRow = (page: Page) => page.getByRole('article', { name: 'Group …012345', exact: true })
 
-  // The choice is still there, and a new review approves the membership on the screen.
-  await review.locator('dl').getByText('sample', { exact: true }).waitFor()
-  expect(await button(review, 'Approve Mentions').count()).toBe(0)
-  await press(page, button(review, 'Review Again'))
-  expect(await focusedText(page)).toBe('Approve Mentions in This Group')
-  await press(page, button(review, 'Approve Mentions'))
-  await expect.poll(() => core.access.list().requests[0]!.state).toBe('active')
-  expect(decisions()).toHaveLength(1)
-}, 120_000)
-
-it('declines one request with a double click, also when the next one moves under the pointer', async () => {
-  const core = await site()
-  core.report({ address: jid(PHONE), name: 'Sample' })
-  core.report({ address: jid(SECOND), name: 'Sample' })
-  const { page } = await open(core)
-  await signIn(page, core)
-  await row(page, SECOND).waitFor()
-  const first = button(row(page, PHONE), 'Decline')
-  await first.scrollIntoViewIfNeeded()
-  await twice(page, first, `now !== start && now.closest('article').textContent.includes('${SECOND}')`)
-  await page.waitForTimeout(700)
-  const states = () => Object.fromEntries(core.access.list().requests.map((r) => [r.identity.address, r.state]))
-  expect(states()).toEqual({ [jid(PHONE)]: 'declined', [jid(SECOND)]: 'requested' })
-  // A click of its own still counts.
-  await button(row(page, SECOND), 'Decline').click()
-  await expect.poll(() => states()[jid(SECOND)]).toBe('declined')
-}, 120_000)
-
-it('revokes no second chat when the page scrolls back under the pointer', async () => {
-  const core = await site()
-  for (const number of [PHONE, SECOND]) core.report({ address: jid(number), name: 'Sample' })
-  const { page } = await open(core)
-  await page.setViewportSize({ width: 1440, height: 420 })
-  await signIn(page, core)
-  for (const number of [PHONE, SECOND]) {
-    await press(page, button(row(page, number), 'Approve DM'))
-    const review = row(page, number).getByRole('group')
-    await choose(page, review)
-    await press(page, button(review, 'Approve DM'))
-    await expect.poll(() => core.access.list().requests.filter((r) => r.state === 'active').length).toBeGreaterThan(0)
-    await button(row(page, number), 'Revoke').waitFor()
-  }
-  const confirm = (number: string) => button(row(page, number).getByRole('group'), 'Revoke')
-  for (const number of [PHONE, SECOND]) await press(page, button(row(page, number), 'Revoke'))
-  await confirm(PHONE).waitFor()
-  // The lower chat is revoked while the page stands at its end, so the shorter page moves the upper one down.
-  const [upper, lower] =
-    (await confirm(PHONE).boundingBox())!.y < (await confirm(SECOND).boundingBox())!.y
-      ? [PHONE, SECOND]
-      : [SECOND, PHONE]
-  await confirm(lower!).scrollIntoViewIfNeeded()
-  const toEnd = () =>
-    page.evaluate(`
-      for (const e of [document.scrollingElement, ...document.querySelectorAll('main, main *')])
-        if (e.scrollHeight > e.clientHeight) e.scrollTop = 1e6
-    `)
-  await toEnd()
-  await page.waitForTimeout(700)
-  // A taller window also scrolls the page back, without a change of the list. Nothing is decided in that frame.
-  const before = (await confirm(upper!).boundingBox())!.y
-  await page.evaluate(`
-    window.grown = false
-    const look = () => {
-      const button = [...document.querySelectorAll('main article [role="group"] button')].find(
-        (each) => each.textContent === 'Revoke' && each.closest('article').textContent.includes('+${upper}')
-      )
-      if (Math.abs(button.getBoundingClientRect().y - ${before}) <= 2) return requestAnimationFrame(look)
-      window.grown = true
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
-    }
-    requestAnimationFrame(look)
-  `)
-  await page.setViewportSize({ width: 1440, height: 520 })
-  await expect.poll(() => page.evaluate('window.grown')).toBe(true)
-  await page.waitForTimeout(700)
-  expect(core.access.list().requests.map((request) => request.state)).toEqual(['active', 'active'])
-  await page.setViewportSize({ width: 1440, height: 420 })
-  await toEnd()
-  await page.waitForTimeout(700)
-  let release = () => {}
-  const held = new Promise<void>((resolve) => (release = resolve))
-  await page.route('**/owner-api/core/access/*/revoke', async (route) => {
-    await held
-    await route.continue()
-  })
-  await confirm(lower!).click()
-  // The focus has scrolled to the heading by now. The owner goes back to the end before the answer arrives.
-  await page.waitForTimeout(300)
-  await toEnd()
-  await page.waitForTimeout(700)
-  const { y } = (await confirm(lower!).boundingBox())!
-  await page.evaluate(`
-    window.second = false
-    const watch = () => {
-      const button = [...document.querySelectorAll('main article [role="group"] button')].find(
-        (each) => each.textContent === 'Revoke' && each.closest('article').textContent.includes('+${upper}')
-      )
-      if (Math.abs(button.getBoundingClientRect().y - ${y}) > 2) return requestAnimationFrame(watch)
-      window.second = true
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }))
-    }
-    requestAnimationFrame(watch)
-  `)
-  release()
-  await expect.poll(() => page.evaluate('window.second')).toBe(true)
-  await page.waitForTimeout(700)
-  const states = () => Object.fromEntries(core.access.list().requests.map((r) => [r.identity.address, r.state]))
-  expect(states()).toEqual({ [jid(upper!)]: 'active', [jid(lower!)]: 'revoked' })
-  await confirm(upper!).click()
-  await expect.poll(() => states()[jid(upper!)]).toBe('revoked')
-}, 120_000)
-
-for (const action of ['Decline', 'Block'] as const) {
+for (const action of ['Approve Mentions', 'Decline', 'Block'] as const) {
   it(`sends no ${action} for a later membership with a key that was held over the change`, async () => {
     const core = await site()
-    const GROUP = '123456789012345@g.us'
     core.join({ address: GROUP, name: NAME })
     const { page, requests } = await open(core)
     await signIn(page, core)
-    const article = page.getByRole('article', { name: 'Group …012345', exact: true })
-    await article.waitFor()
-    if (action === 'Block') await press(page, button(article, 'Block'))
-    const target = action === 'Block' ? button(article.getByRole('group'), 'Block') : button(article, 'Decline')
+    await press(page, button(groupRow(page), action))
+    if (action === 'Approve Mentions') await choose(page, dialog(page))
+    const target = button(dialog(page), action)
+    await expect.poll(() => target.isEnabled()).toBe(true)
     await target.focus()
     await page.keyboard.down('Space')
+    // The account joins the group again: the request keeps its id and is another membership.
     core.join({ address: GROUP, name: NAME })
-    const read = page.waitForResponse((response) => response.url().endsWith('/owner-api/core/access'))
     await refocus(page)
-    await (await read).finished()
-    await page.waitForTimeout(200)
+    await dialog(page)
+      .getByText(/changed since you opened it/)
+      .waitFor()
     await page.keyboard.up('Space')
-    await page.waitForTimeout(300)
-    const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
-    expect(decisions()).toEqual([])
+    await page.waitForTimeout(700)
+    expect(decisions(requests)).toEqual([])
+    expect(await target.count()).toBe(0)
+    await capture(page, `requests-changed-${action.split(' ')[0]!.toLowerCase()}`)
+
+    // A choice is still there, and a new review decides on the membership on the screen.
+    if (action === 'Approve Mentions') await dialog(page).locator('dl').getByText('sample', { exact: true }).waitFor()
+    await press(page, button(dialog(page), 'Review Again'))
+    expect(await page.evaluate('document.activeElement.closest("[role=dialog]") !== null')).toBe(true)
     await press(page, target)
-    await expect.poll(() => core.access.list().requests[0]!.state).toBe(action === 'Block' ? 'blocked' : 'declined')
+    const state = { 'Approve Mentions': 'active', Decline: 'declined', Block: 'blocked' }[action]
+    await expect.poll(() => core.access.list().requests[0]!.state).toBe(state)
+    expect(decisions(requests)).toHaveLength(1)
   }, 120_000)
 }
+
+it('decides nothing with a double click on a button of the list', async () => {
+  const core = await site()
+  for (const number of [PHONE, SECOND]) core.report({ address: jid(number), name: 'Sample' })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  const opener = button(row(page, PHONE), 'Decline')
+  await opener.waitFor()
+  // The window is so low that the dialog lies over the button, with its own buttons at any height of the list.
+  for (const height of [810, 520, 420, 360]) {
+    await page.setViewportSize({ width: 700, height })
+    for (const name of ['Decline', 'Block']) {
+      await button(row(page, PHONE), name).scrollIntoViewIfNeeded()
+      await button(row(page, PHONE), name).dblclick()
+      await dialog(page).waitFor()
+      await page.waitForTimeout(100)
+      await page.keyboard.press('Escape')
+      await dialog(page).waitFor({ state: 'detached' })
+    }
+  }
+  expect(decisions(requests)).toEqual([])
+  // The button waits visibly, also where the click lands exactly on it.
+  await opener.click()
+  const confirm = button(dialog(page), 'Decline')
+  expect(await confirm.isDisabled()).toBe(true)
+  await confirm.click({ force: true })
+  await page.waitForTimeout(200)
+  expect(decisions(requests)).toEqual([])
+  await confirm.click()
+  await expect.poll(() => states(core)).toEqual({ [jid(PHONE)]: 'declined', [jid(SECOND)]: 'requested' })
+}, 120_000)
+
+it('decides once with a double click in the dialog, whatever lies behind it', async () => {
+  const core = await site()
+  const { page, requests } = await open(core)
+  const numbers = [PHONE, SECOND, THIRD]
+  for (const number of numbers) core.report({ address: jid(number), name: 'Sample' })
+  await page.setViewportSize({ width: 700, height: 420 })
+  await signIn(page, core)
+  for (const [index, number] of numbers.entries()) {
+    await button(row(page, number), 'Decline').click()
+    const confirm = button(dialog(page), 'Decline')
+    await expect.poll(() => confirm.isEnabled()).toBe(true)
+    await confirm.dblclick()
+    await expect.poll(() => states(core)[jid(number)]).toBe('declined')
+    await page.waitForTimeout(700)
+    // At most the second click has opened the dialog of what lay behind.
+    expect(decisions(requests)).toHaveLength(index + 1)
+    await page.keyboard.press('Escape')
+    await dialog(page).waitFor({ state: 'detached' })
+  }
+}, 120_000)
+
+it('keeps the list out of reach while a dialog is open, also when the list moves', async () => {
+  const core = await site()
+  for (const number of [PHONE, SECOND]) core.report({ address: jid(number), name: 'Sample' })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  const other = await button(row(page, SECOND), 'Decline').boundingBox()
+  await press(page, button(row(page, PHONE), 'Block'))
+  const confirm = button(dialog(page), 'Block')
+  await expect.poll(() => confirm.isEnabled()).toBe(true)
+  await page.mouse.click(other!.x + 4, other!.y + 4)
+  expect(await dialog(page, 'Block This Number?').count()).toBe(1)
+  const before = await confirm.boundingBox()
+  core.report({ address: jid(THIRD), name: 'Sample' })
+  await refocus(page)
+  await expect.poll(() => page.locator('main article').count()).toBe(3)
+  // The dialog stands where it stood, still ready, for the same chat.
+  expect(await confirm.boundingBox()).toEqual(before)
+  expect(await confirm.isEnabled()).toBe(true)
+  await page.mouse.click(before!.x + before!.width / 2, before!.y + before!.height / 2)
+  await expect.poll(() => states(core)[jid(PHONE)]).toBe('blocked')
+  expect(states(core)).toMatchObject({ [jid(SECOND)]: 'requested', [jid(THIRD)]: 'requested' })
+  expect(decisions(requests)).toHaveLength(1)
+}, 120_000)
+
+it('closes the dialog when another tab has decided, and leaves Escape to an open character list', async () => {
+  const core = await site()
+  core.report({ address: jid(PHONE), name: 'Sample' })
+  const { page, requests } = await open(core)
+  await signIn(page, core)
+  await row(page, PHONE).waitFor()
+  await listen(page)
+  await press(page, button(row(page, PHONE), 'Approve DM'))
+  await press(page, dialog(page).getByRole('button', { name: /^Character, / }))
+  await dialog(page).getByRole('option').first().waitFor()
+  await page.keyboard.press('Escape')
+  await dialog(page).getByRole('option').first().waitFor({ state: 'detached' })
+  expect(await dialog(page).count()).toBe(1)
+  const { requests: rows, policyRevision } = core.access.list()
+  core.access.decline(rows[0]!.requestId, { nonce: rows[0]!.nonce, policyRevision })
+  await refocus(page)
+  await dialog(page).waitFor({ state: 'detached' })
+  await expect.poll(() => said(page)).toEqual(['The request changed. Nothing was decided.'])
+  await expect.poll(() => focusedText(page)).toBe('+' + PHONE)
+  expect(decisions(requests)).toEqual([])
+}, 120_000)
 
 it('blames the address and not the sign-in when the core refuses the address', async () => {
   const core = await site()
@@ -671,68 +650,47 @@ it('blames the address and not the sign-in when the core refuses the address', a
   await row(page, PHONE).waitFor()
 }, 120_000)
 
-it('shows the list again when a late refusal overtakes the read after a new sign-in', async () => {
-  const core = await site()
-  core.report({ address: jid(PHONE), name: 'Sample' })
-  const { page } = await open(core)
-  await signIn(page, core)
-  await row(page, PHONE).waitFor()
-  const gate = () => {
-    let release = () => {}
-    const held = new Promise<void>((resolve) => (release = resolve))
-    return { held, release: () => release() }
-  }
-  const decision = gate()
-  const read = gate()
-  let asked = 0
-  await page.route('**/owner-api/core/access/*/decline', async (route) => {
-    await decision.held
-    await route.fulfill({ status: 403, json: { error: 'host_not_allowed' } })
-  })
-  await page.route('**/owner-api/core/access', async (route) => {
-    asked++
-    if (asked === 1) return route.fulfill({ status: 401, json: { error: 'owner_token_required' } })
-    await read.held
-    await route.continue()
-  })
-  await press(page, button(row(page, PHONE), 'Decline'))
-  await refocus(page)
-  await page.getByPlaceholder('owner token').waitFor()
-  await signIn(page, core)
-  await expect.poll(() => asked).toBeGreaterThan(1)
-  await page.waitForTimeout(300)
-  decision.release()
-  await page.waitForTimeout(300)
-  read.release()
-  await row(page, PHONE).waitFor({ timeout: 10_000 })
-}, 120_000)
-
-it('approves no later membership with the second click after a refused approval', async () => {
-  const core = await site()
-  const GROUP = '123456789012345@g.us'
-  core.join({ address: GROUP, name: NAME })
-  const { page, requests } = await open(core)
-  await signIn(page, core)
-  const article = page.getByRole('article', { name: 'Group …012345', exact: true })
-  await press(page, button(article, 'Approve Mentions'))
-  const review = article.getByRole('group', { name: 'Approve Mentions in This Group' })
-  await choose(page, review)
-  const confirm = button(review, 'Approve Mentions')
-  await expect.poll(() => confirm.isEnabled()).toBe(true)
-  await confirm.scrollIntoViewIfNeeded()
-  await page.waitForTimeout(600)
-  // The page does not know yet that the group was joined again, so the first click is refused.
-  core.join({ address: GROUP, name: NAME })
-  // The refusal above moves the new button down by most of its height, so the pointer stands near the lower edge.
-  await twice(page, confirm, `now !== start && now.textContent === 'Approve Mentions'`, 0.9)
-  await page.waitForTimeout(700)
-  const decisions = () => requests.filter((path) => path.startsWith('/owner-api/core/access/'))
-  expect(decisions()).toHaveLength(1)
-  expect(core.access.list().requests[0]!.state).toBe('requested')
-  // The owner has read the refusal, and a click of its own decides.
-  await confirm.click()
-  await expect.poll(() => core.access.list().requests[0]!.state).toBe('active')
-}, 120_000)
+for (const first of ['refusal', 'read'] as const) {
+  it(`keeps the list of a new sign-in when a late refusal arrives, the ${first} first`, async () => {
+    const core = await site()
+    core.report({ address: jid(PHONE), name: 'Sample' })
+    const { page } = await open(core)
+    await signIn(page, core)
+    await row(page, PHONE).waitFor()
+    const gate = () => {
+      let release = () => {}
+      const held = new Promise<void>((resolve) => (release = resolve))
+      return { held, release: () => release() }
+    }
+    const decision = gate()
+    const read = gate()
+    let asked = 0
+    await page.route('**/owner-api/core/access/*/decline', async (route) => {
+      await decision.held
+      await route.fulfill({ status: 403, json: { error: 'host_not_allowed' } })
+    })
+    await page.route('**/owner-api/core/access', async (route) => {
+      asked++
+      if (asked === 1) return route.fulfill({ status: 401, json: { error: 'owner_token_required' } })
+      await read.held
+      await route.continue()
+    })
+    await decide(page, row(page, PHONE), 'Decline')
+    await refocus(page)
+    await page.getByPlaceholder('owner token').waitFor()
+    await signIn(page, core)
+    await expect.poll(() => asked).toBeGreaterThan(1)
+    await page.waitForTimeout(300)
+    const [one, two] = first === 'refusal' ? [decision, read] : [read, decision]
+    one.release()
+    await page.waitForTimeout(300)
+    two.release()
+    await page.waitForTimeout(700)
+    await row(page, PHONE).waitFor({ timeout: 10_000 })
+    expect(await page.getByRole('alert').count()).toBe(0)
+    expect(await button(row(page, PHONE), 'Decline').isEnabled()).toBe(true)
+  }, 120_000)
+}
 
 it('says that a decision was refused with its sign-in, and sends it to nobody afterwards', async () => {
   const core = await site()
@@ -744,7 +702,7 @@ it('says that a decision was refused with its sign-in, and sends it to nobody af
   await page.route('**/owner-api/core/access/**', (route) =>
     route.fulfill({ status: 401, json: { error: 'owner_token_required' } })
   )
-  await press(page, button(row(page, PHONE), 'Decline'))
+  await decide(page, row(page, PHONE), 'Decline')
   await page.getByPlaceholder('owner token').waitFor()
   await expect.poll(() => said(page).then((texts) => texts.at(-1))).toContain('the decision was not sent')
   const region = page.locator('main [role="status"].sr-only')
@@ -766,16 +724,12 @@ it('fits a narrow phone with a group review and the group block confirmation', a
   await page.setViewportSize({ width: 320, height: 704 })
   const first = page.getByRole('article', { name: 'Group …012345', exact: true })
   const second = page.getByRole('article', { name: 'Group …123456', exact: true })
-  await press(page, button(first, 'Approve Mentions'))
-  await choose(page, first)
   await press(page, button(second, 'Block'))
-  await second.getByRole('group', { name: 'Block This Group?' }).waitFor()
-  const overflow = await page.evaluate(
-    `[...document.querySelectorAll('html, #workspace, #workspace article, #workspace article *')]
-      .filter((element) => !element.closest('.sr-only'))
-      .map((element) => element.getBoundingClientRect().right)
-      .reduce((most, right) => Math.max(most, right), document.documentElement.scrollWidth)`
-  )
-  expect(overflow).toBeLessThanOrEqual(320)
+  await dialog(page, 'Block This Group?').waitFor()
+  expect(await widest(page)).toBeLessThanOrEqual(320)
+  await press(page, button(dialog(page), 'Cancel'))
+  await press(page, button(first, 'Approve Mentions'))
+  await choose(page, dialog(page))
+  expect(await widest(page)).toBeLessThanOrEqual(320)
   await capture(page, 'requests-group-320')
 }, 120_000)

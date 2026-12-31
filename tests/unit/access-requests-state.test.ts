@@ -8,12 +8,12 @@ import {
   initial,
   managedRuntime,
   numberText,
-  overtaken,
   type RequestsEvent,
   type RequestsState,
   readIsOut,
   reduce,
   refusalText,
+  type Shown,
   sections,
   stateText
 } from '../../site/src/dashboard/access-requests-state.js'
@@ -44,12 +44,16 @@ const loaded = (...rows: AccessRow[]) =>
   run(initial, { type: 'readStarted', seq: 1 }, { type: 'readDone', seq: 1, list: list(...rows) })
 const send = (action: AccessAction, seq: number, id = 'a', nonce = 'n1-' + id): RequestsEvent => ({
   type: 'send',
-  id,
-  action,
   seq,
-  shown: { nonce, policyRevision: 'p1' },
+  shown: { id, action, nonce, policyRevision: 'p1' },
   now: NOW
 })
+/** The whole way of one decision: its dialog, a character where one is needed, and the button. */
+const out = (action: AccessAction, seq: number, id = 'a', nonce = 'n1-' + id): RequestsEvent[] => [
+  { type: 'open', id, action },
+  ...(action === 'approve' ? [{ type: 'choose', choice: pack } as const] : []),
+  send(action, seq, id, nonce)
+]
 const last = (state: RequestsState) => state.said.at(-1)?.text ?? ''
 const reading = (seq: number, ...rows: AccessRow[]): RequestsEvent[] => [
   { type: 'readStarted', seq },
@@ -109,53 +113,83 @@ describe('Requests page state', () => {
     state = reduce(state, { type: 'open', id: 'a', action: 'approve' })
     expect(reduce(state, send('approve', 2))).toBe(state)
     expect(reduce(state, send('decline', 2))).toBe(state)
-    state = reduce(state, { type: 'choose', id: 'a', choice: pack })
-    expect(confirmable(state, state.list!.requests[0]!, NOW, [pack])).toBe(true)
-    expect(confirmable(state, state.list!.requests[0]!, NOW, [{ ...pack, revision: 'r2' }])).toBe(false)
-    expect(confirmable(state, state.list!.requests[0]!, NOW, undefined)).toBe(false)
+    expect(reduce(state, { type: 'open', id: 'a', action: 'block' })).toBe(state)
+    state = reduce(state, { type: 'choose', choice: pack })
+    expect(confirmable(state, NOW, [pack])).toBe(true)
+    expect(confirmable(state, NOW, [{ ...pack, revision: 'r2' }])).toBe(false)
+    expect(confirmable(state, NOW, undefined)).toBe(false)
     state = reduce(state, send('approve', 2))
     expect(state.cards.a?.sending).toBe(2)
+    expect(state.dialog).toBeUndefined()
     expect(reduce(state, send('approve', 3))).toBe(state)
     expect(actions(state)).toEqual([])
   })
 
   it('does not confirm a review whose number changed under it', () => {
-    let state = run(
-      loaded(row('a')),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack }
-    )
+    let state = run(loaded(row('a')), { type: 'open', id: 'a', action: 'approve' }, { type: 'choose', choice: pack })
     const changed = row('a', { identity: { name: 'Sample', address: '123456789012@s.whatsapp.net', verified: true } })
     state = run(state, ...reading(2, changed))
-    expect(confirmable(state, changed, NOW, [pack])).toBe(false)
+    expect(confirmable(state, NOW, [pack])).toBe(false)
     expect(reduce(state, send('approve', 3))).toBe(state)
   })
 
-  it('sends no approval for a version of the request that the review was not opened for', () => {
-    const open = run(
-      loaded(row('a')),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack }
-    )
-    for (const [fresh, policyRevision, nonce] of [
-      [row('a', { nonce: 'n2' }), 'p1', 'n2'],
-      [row('a'), 'p2', 'n1-a']
-    ] as const) {
-      let state = run(
-        open,
-        { type: 'readStarted', seq: 2 },
-        { type: 'readDone', seq: 2, list: { policyRevision, requests: [fresh] } }
-      )
-      const click = { ...send('approve', 3), shown: { nonce, policyRevision } } as RequestsEvent
-      expect(overtaken(state, fresh)).toBe(true)
-      expect(confirmable(state, fresh, NOW, [pack])).toBe(false)
-      expect(reduce(state, click)).toBe(state)
-      // The choice stays, and only a new review makes it sendable.
-      expect(state.cards.a).toMatchObject({ open: true, choice: pack })
-      state = reduce(state, { type: 'review', id: 'a' })
-      expect(overtaken(state, fresh)).toBe(false)
-      expect(confirmable(state, fresh, NOW, [pack])).toBe(true)
-      expect(reduce(state, click).cards.a?.sending).toBe(3)
+  it('sends no decision for a version of the request that the dialog was not opened for', () => {
+    const states = {
+      approve: 'requested',
+      decline: 'requested',
+      block: 'requested',
+      revoke: 'active',
+      unblock: 'blocked'
+    }
+    for (const action of Object.keys(states) as (keyof typeof states)[]) {
+      const change = { state: states[action] as AccessState }
+      const open = run(loaded(row('a', change)), { type: 'open', id: 'a', action }, { type: 'choose', choice: pack })
+      for (const [fresh, policyRevision, nonce] of [
+        [row('a', { ...change, nonce: 'n2' }), 'p1', 'n2'],
+        [row('a', change), 'p2', 'n1-a']
+      ] as const) {
+        let state = run(
+          open,
+          { type: 'readStarted', seq: 2 },
+          { type: 'readDone', seq: 2, list: { policyRevision, requests: [fresh] } }
+        )
+        const click = { ...send(action, 3), shown: { id: 'a', action, nonce, policyRevision } } as RequestsEvent
+        expect(state.dialog?.stale).toBe(true)
+        expect(confirmable(state, NOW, [pack])).toBe(false)
+        expect(reduce(state, click)).toBe(state)
+        expect(reduce(state, send(action, 3))).toBe(state)
+        // The choice stays, and only a new review makes it sendable.
+        if (action === 'approve') expect(state.dialog?.choice).toBe(pack)
+        state = reduce(state, { type: 'review' })
+        expect(confirmable(state, NOW, [pack])).toBe(true)
+        expect(reduce(state, send(action, 3, 'a', nonce === 'n2' ? 'n1-a' : 'n2'))).toBe(state)
+        expect(reduce(state, click).cards.a?.sending).toBe(3)
+      }
+    }
+  })
+
+  it('has one dialog, and sends for no other row', () => {
+    const state = run(loaded(row('a'), row('b')), { type: 'open', id: 'a', action: 'decline' })
+    expect(reduce(state, { type: 'open', id: 'b', action: 'decline' })).toBe(state)
+    expect(reduce(state, send('decline', 2, 'b'))).toBe(state)
+    const sent = reduce(state, send('decline', 2))
+    // The dialog is gone with its decision, so a second click has none to send.
+    expect(reduce(sent, send('decline', 3))).toBe(sent)
+    expect(reduce(sent, send('decline', 3, 'b'))).toBe(sent)
+  })
+
+  it('keeps the same dialog through a list that changed nothing about it', () => {
+    const open = run(loaded(row('a'), row('b')), { type: 'open', id: 'a', action: 'block' })
+    const state = run(open, ...reading(2, row('b', { nonce: 'n2' }), row('a', { lastSeen: at(NOW) })))
+    expect(state.dialog).toBe(open.dialog)
+    expect(state.said).toEqual([])
+  })
+
+  it('closes the dialog with the decision it was for, and says so', () => {
+    for (const rows of [[], [row('a', { state: 'declined' })]]) {
+      const state = run(loaded(row('a')), { type: 'open', id: 'a', action: 'block' }, ...reading(2, ...rows))
+      expect(state.dialog).toBeUndefined()
+      expect(last(state)).toBe('The request changed. Nothing was decided.')
     }
   })
 
@@ -167,25 +201,28 @@ describe('Requests page state', () => {
     const state = run(
       loaded(row('a')),
       { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
+      { type: 'choose', choice: pack },
       ...policy(2, 'p2'),
       ...policy(3, 'p1')
     )
-    expect(confirmable(state, state.list!.requests[0]!, NOW, [pack])).toBe(false)
+    expect(confirmable(state, NOW, [pack])).toBe(false)
     expect(reduce(state, send('approve', 4))).toBe(state)
-    expect(state.said.map((each) => each.text)).toEqual(['The request changed. Review it again before you approve it.'])
+    expect(state.said.map((each) => each.text)).toEqual(['The request changed. Review it again before you decide.'])
   })
 
   it('sends nothing for a click on a button of an earlier review', () => {
     const state = run(
       loaded(row('a')),
       { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
+      { type: 'choose', choice: pack },
       ...reading(2, row('a', { nonce: 'n2' })),
-      { type: 'review', id: 'a' }
+      { type: 'review' }
     )
     expect(reduce(state, send('approve', 3))).toBe(state)
-    const policy = { ...send('approve', 3), shown: { nonce: 'n2', policyRevision: 'p0' } } as RequestsEvent
+    const policy = {
+      ...send('approve', 3),
+      shown: { id: 'a', action: 'approve', nonce: 'n2', policyRevision: 'p0' }
+    } as RequestsEvent
     expect(reduce(state, policy)).toBe(state)
     expect(reduce(state, send('approve', 3, 'a', 'n2')).cards.a?.sending).toBe(3)
   })
@@ -193,8 +230,8 @@ describe('Requests page state', () => {
   it('keeps two equal results that arrive together as two announcements', () => {
     const state = run(
       loaded(row('a'), row('b')),
-      send('decline', 2),
-      send('decline', 3, 'b'),
+      ...out('decline', 2),
+      ...out('decline', 3, 'b'),
       { type: 'answered', id: 'a', seq: 2, result: 'ok' },
       { type: 'answered', id: 'b', seq: 3, result: 'ok' }
     )
@@ -207,7 +244,7 @@ describe('Requests page state', () => {
     const ids = Array.from({ length: 12 }, (_, n) => 'r' + n)
     const state = run(
       loaded(...ids.map((id) => row(id))),
-      ...ids.map((id, n) => send('decline', n + 2, id)),
+      ...ids.flatMap((id, n) => out('decline', n + 2, id)),
       ...ids.map((id, n): RequestsEvent => ({ type: 'answered', id, seq: n + 2, result: 'ok' }))
     )
     expect(state.said).toHaveLength(12)
@@ -216,7 +253,7 @@ describe('Requests page state', () => {
   it('keeps the news of a refused decision through a further refusal, and reads again', () => {
     const state = run(
       loaded(row('a')),
-      send('decline', 2),
+      ...out('decline', 2),
       { type: 'refused' },
       // Another sign-in has started its read when the old decision is refused.
       { type: 'readStarted', seq: 3 },
@@ -231,7 +268,7 @@ describe('Requests page state', () => {
   })
 
   it('knows that an answer overtakes the read of another sign-in', () => {
-    const signedOut = run(loaded(row('a')), send('decline', 2), { type: 'refused' })
+    const signedOut = run(loaded(row('a')), ...out('decline', 2), { type: 'refused' })
     // Nothing is read until the sign-in.
     expect(readIsOut(signedOut)).toBe(false)
     const other = reduce(signedOut, { type: 'readStarted', seq: 3 })
@@ -242,9 +279,7 @@ describe('Requests page state', () => {
   it('names a mention for a group whose row is gone before the answer', () => {
     const state = run(
       loaded(row('a', { kind: 'group' })),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
-      send('approve', 2),
+      ...out('approve', 2),
       { type: 'readStarted', seq: 3 },
       { type: 'readDone', seq: 3, list: { policyRevision: 'p1', requests: [] } },
       { type: 'answered', id: 'a', seq: 2, result: 'ok' }
@@ -258,62 +293,83 @@ describe('Requests page state', () => {
     expect(reduce(address, { type: 'refused' })).toMatchObject({ denied: true, address: false })
   })
 
-  it('never holds back what ends access when the request changed', () => {
-    for (const [action, change] of [
-      ['block', {}],
-      ['revoke', { state: 'active' as const }]
-    ] as const) {
-      const state = run(
-        loaded(row('a', change)),
-        { type: 'open', id: 'a', action },
-        ...reading(2, row('a', { ...change, nonce: 'n2' }))
-      )
-      expect(confirmable(state, state.list!.requests[0]!, NOW)).toBe(true)
-      expect(reduce(state, send(action, 3, 'a', 'n2')).cards.a?.sending).toBe(3)
+  it('lets a late refusal of a withdrawn decision take nothing from a newer sign-in', () => {
+    for (const address of [false, true]) {
+      const refusal: RequestsEvent = {
+        type: 'answered',
+        id: 'a',
+        seq: 2,
+        result: { refused: address ? 'host_not_allowed' : 'owner_token_required' },
+        address
+      }
+      const out2 = run(loaded(row('a')), ...out('decline', 2), { type: 'refused' }, { type: 'readStarted', seq: 3 })
+      const done: RequestsEvent = { type: 'readDone', seq: 3, list: list(row('a')) }
+      for (const state of [run(out2, refusal, done), run(out2, done, refusal)]) {
+        expect(state).toMatchObject({ denied: false, floor: 3 })
+        expect(actions(state)).toContain('decline')
+        expect(state.said).toHaveLength(1)
+      }
     }
   })
 
-  it('closes the review of a group that became unavailable while its approval is out', () => {
-    const group = { kind: 'group' as const, identity: { name: null, address: '123456789012@g.us', verified: true } }
-    const state = run(
-      loaded(row('a', group)),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
-      send('approve', 2),
-      ...reading(3, row('a', { ...group, unavailable: true }))
-    )
-    expect(state.cards.a).toMatchObject({ sending: 2, open: false })
+  it('withdraws the page for a decision whose address was refused, and says that it was not sent', () => {
+    const state = run(loaded(row('a')), ...out('decline', 2), {
+      type: 'answered',
+      id: 'a',
+      seq: 2,
+      result: { refused: 'host_not_allowed' },
+      address: true
+    })
+    expect(state).toMatchObject({ denied: true, address: true, cards: {} })
+    expect(state.list).toBeUndefined()
+    expect(state.said).toHaveLength(1)
+  })
+
+  it('counts a newer read although an older one was refused', () => {
+    for (const address of [false, true]) {
+      const state = run(
+        loaded(row('a')),
+        { type: 'readStarted', seq: 2 },
+        { type: 'readStarted', seq: 3 },
+        { type: 'readFailed', seq: 2, denied: true, address }
+      )
+      expect(state).toMatchObject({ denied: true, address })
+      expect(run(state, { type: 'readDone', seq: 3, list: list(row('a')) })).toMatchObject({ denied: false })
+    }
   })
 
   it('says that a decision was not sent when its sign-in was refused', () => {
     const state = run(
       loaded(row('a')),
-      send('decline', 2),
+      ...out('decline', 2),
       { type: 'refused' },
       { type: 'answered', id: 'a', seq: 2, result: { refused: 'owner_token_required' } }
     )
     expect(last(state)).toContain('the decision was not sent')
-    expect(state.cards.a).toEqual({ action: 'decline', waiting: 'unknown' })
+    expect(state.cards.a).toBeUndefined()
   })
 
-  it('keeps a refusal and the choice until a fresh row, then asks for a new decision', () => {
-    let state = run(
-      loaded(row('a')),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
-      { type: 'readStarted', seq: 2 },
-      send('approve', 3),
-      { type: 'answered', id: 'a', seq: 3, result: { refused: 'stale_decision' } }
-    )
-    expect(state.cards.a).toMatchObject({ refusal: 'stale_decision', open: true, choice: pack })
+  it('keeps a refusal in the row and the choice for the next review', () => {
+    let state = run(loaded(row('a')), { type: 'readStarted', seq: 2 }, ...out('approve', 3), {
+      type: 'answered',
+      id: 'a',
+      seq: 3,
+      result: { refused: 'stale_decision' }
+    })
+    expect(state.dialog).toBeUndefined()
+    expect(state.cards.a).toMatchObject({ refusal: 'stale_decision', choice: pack })
     expect(last(state)).toContain('decide again')
     // The read that started before the answer shows nothing and settles nothing.
     state = run(state, { type: 'readDone', seq: 2, list: list(row('a', { nonce: 'old' })) })
     expect(state.list!.requests[0]!.nonce).toBe('n1-a')
     expect(actions(state)).toEqual([])
+    expect(reduce(state, { type: 'open', id: 'a', action: 'approve' })).toBe(state)
     state = run(state, ...reading(4, row('a', { nonce: 'n2' })))
     expect(state.cards.a?.refusal).toBe('stale_decision')
-    expect(confirmable(state, state.list!.requests[0]!, NOW, [pack])).toBe(true)
+    expect(reduce(state, { type: 'open', id: 'a', action: 'block' }).dialog?.choice).toBeUndefined()
+    state = reduce(state, { type: 'open', id: 'a', action: 'approve' })
+    expect(state.dialog).toMatchObject({ nonce: 'n2', choice: pack, refusal: 'stale_decision' })
+    expect(confirmable(state, NOW, [pack])).toBe(true)
     state = reduce(state, send('approve', 5, 'a', 'n2'))
     expect(state.cards.a?.refusal).toBeUndefined()
   })
@@ -321,23 +377,23 @@ describe('Requests page state', () => {
   it('asks for the character again after a character refusal', () => {
     let state = run(
       loaded(row('a')),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
-      send('approve', 2),
+      ...out('approve', 2),
       { type: 'answered', id: 'a', seq: 2, result: { refused: 'pack_lines_missing' } },
-      ...reading(3, row('a'))
+      ...reading(3, row('a')),
+      { type: 'open', id: 'a', action: 'approve' }
     )
-    expect(confirmable(state, state.list!.requests[0]!, NOW, [pack])).toBe(false)
-    state = reduce(state, { type: 'choose', id: 'a', choice: pack })
-    expect(state.cards.a?.refusal).toBeUndefined()
-    expect(confirmable(state, state.list!.requests[0]!, NOW, [pack])).toBe(true)
+    expect(confirmable(state, NOW, [pack])).toBe(false)
+    expect(reduce(state, send('approve', 4))).toBe(state)
+    state = reduce(state, { type: 'choose', choice: pack })
+    expect(state.dialog?.refusal).toBeUndefined()
+    expect(confirmable(state, NOW, [pack])).toBe(true)
   })
 
   it('allows nothing after a lost answer until a later read succeeds', () => {
     let state = run(
       loaded(row('a')),
       { type: 'readStarted', seq: 2 },
-      send('decline', 3),
+      ...out('decline', 3),
       { type: 'answered', id: 'a', seq: 3, result: 'unknown' },
       { type: 'readDone', seq: 2, list: list(row('a')) },
       { type: 'readStarted', seq: 4 },
@@ -362,7 +418,7 @@ describe('Requests page state', () => {
     let state = run(
       loaded(row('a'), row('b')),
       { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
+      { type: 'choose', choice: pack },
       { type: 'readStarted', seq: 2 },
       send('approve', 3),
       { type: 'refused' }
@@ -382,13 +438,7 @@ describe('Requests page state', () => {
   })
 
   it('asks for a new message only for a chat approved here and still active', () => {
-    let state = run(
-      loaded(row('a')),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
-      send('approve', 2),
-      { type: 'answered', id: 'a', seq: 2, result: 'ok' }
-    )
+    let state = run(loaded(row('a')), ...out('approve', 2), { type: 'answered', id: 'a', seq: 2, result: 'ok' })
     expect(last(state)).toBe('Approved. Ask the contact to send a new message.')
     state = run(state, ...reading(3, row('a', { state: 'active' })))
     expect(state.cards.a).toEqual({ action: 'approve', approved: true })
@@ -400,9 +450,7 @@ describe('Requests page state', () => {
   it('asks for a new message when an approval with a lost answer turns out to have landed', () => {
     let state = run(
       loaded(row('a')),
-      { type: 'open', id: 'a', action: 'approve' },
-      { type: 'choose', id: 'a', choice: pack },
-      send('approve', 2),
+      ...out('approve', 2),
       { type: 'answered', id: 'a', seq: 2, result: 'unknown' },
       ...reading(3, row('a', { state: 'activating' })),
       ...reading(4, row('a', { state: 'active' }))
@@ -433,6 +481,7 @@ describe('Requests page under any order of events', () => {
   const codes = ['stale_decision', 'stale_policy', 'invalid_state', 'missing_character', 'load_failed']
 
   it('holds its promises over 3 000 generated histories', () => {
+    let sent = 0
     for (let seed = 1; seed <= 3000; seed++) {
       const next = random(seed)
       const pick = <T>(values: T[]) => values[next() % values.length]!
@@ -446,6 +495,8 @@ describe('Requests page under any order of events', () => {
       /** The newest read that had started when each row's decision was answered. */
       const unread = new Map<string, number>()
       const refusals = new Map<string, string>()
+      /** The dialog as the owner opened or last reviewed it. */
+      let opened: Shown | undefined
       let started = 0
       let applied = 0
       const trace: string[] = []
@@ -458,9 +509,8 @@ describe('Requests page under any order of events', () => {
       const moved = (id: string, change: Partial<AccessRow>) =>
         server.set(id, { ...server.get(id)!, ...change, nonce: `n${++version}-${id}` })
 
-      for (let move = 0; move < 60; move++) {
+      for (let move = 0; move < 120; move++) {
         const id = pick(['a', 'b'])
-        const found = state.list?.requests.find((each) => each.requestId === id)
         switch (next() % 9) {
           case 0:
             step({ type: 'readStarted', seq: ++seq })
@@ -473,12 +523,13 @@ describe('Requests page under any order of events', () => {
             const event: RequestsEvent =
               next() % 4
                 ? { type: 'readDone', seq: read!.seq, list: read!.list }
-                : { type: 'readFailed', seq: read!.seq, denied: false }
+                : { type: 'readFailed', seq: read!.seq, denied: next() % 4 === 0 }
             const before = step(event)
             if (state === before) break
             // Never an older read over a newer one.
             expect(read!.seq).toBeGreaterThan(applied)
             applied = read!.seq
+            if (event.type === 'readFailed' && event.denied) refusals.clear()
             if (event.type === 'readDone')
               for (const [row, after] of unread) {
                 expect(read!.seq).toBeGreaterThan(after)
@@ -488,30 +539,34 @@ describe('Requests page under any order of events', () => {
             break
           }
           case 2: {
-            const action = pick<'approve' | 'block' | 'revoke'>(['approve', 'block', 'revoke'])
-            step({ type: 'open', id, action })
-            if (state.cards[id]?.open) step({ type: 'choose', id, choice: pack })
+            const action = pick<AccessAction>(['approve', 'decline', 'block', 'unblock', 'revoke'])
+            const before = step({ type: 'open', id, action })
+            if (state === before) break
+            const row = state.list!.requests.find((each) => each.requestId === id)!
+            opened = { id, action, nonce: row.nonce, policyRevision: 'p1' }
+            refusals.delete(id)
+            step({ type: 'choose', choice: pack })
             break
           }
           case 3: {
-            if (!found) break
-            const action = state.cards[id]?.open ? state.cards[id]!.action : pick<AccessAction>(['decline', 'unblock'])
-            const click: RequestsEvent = {
-              type: 'send',
-              id,
-              action,
-              seq: ++seq,
-              shown: { nonce: found.nonce, policyRevision: 'p1' },
-              now: NOW
-            }
+            // The button of the dialog on the screen, or one of an earlier dialog or version.
+            const { dialog } = state
+            const shown = next() % 4 && dialog ? dialog : opened && { ...opened, id: pick(['a', 'b']) }
+            if (!shown) break
+            const click: RequestsEvent = { type: 'send', seq: ++seq, shown, now: NOW }
             const before = step(click)
             if (state === before) break
+            // Only what the owner opened, on the version that the list still shows, and once.
+            const shownRow = before.list!.requests.find((each) => each.requestId === shown.id)!
+            expect(shown).toMatchObject(opened!)
+            expect(shownRow.nonce).toBe(opened!.nonce)
+            opened = undefined
+            sent++
             // Never while a decision for this row is unanswered or unread.
-            expect([...out.values()]).not.toContain(id)
-            expect(unread.has(id)).toBe(false)
-            expect(state.cards[id]?.sending).toBe(seq)
-            out.set(seq, id)
-            refusals.delete(id)
+            expect([...out.values()]).not.toContain(shown.id)
+            expect(unread.has(shown.id)).toBe(false)
+            expect(state.cards[shown.id]?.sending).toBe(seq)
+            out.set(seq, shown.id)
             // The same click again sends nothing.
             const once = state
             step({ ...click, seq: ++seq } as RequestsEvent)
@@ -525,7 +580,10 @@ describe('Requests page under any order of events', () => {
             const kind = next() % 3
             const result = kind === 0 ? 'ok' : kind === 1 ? 'unknown' : { refused: pick(codes) }
             if (kind !== 2 && next() % 2) moved(row, { state: pick(states) })
+            // Nothing was decided and the page was withdrawn since: no read has to come after it.
+            const settled = kind === 2 && state.cards[row]?.void
             step({ type: 'answered', id: row, seq: token, result })
+            if (settled) break
             unread.set(row, started)
             if (typeof result === 'object' && state.cards[row]?.refusal) refusals.set(row, result.refused)
             break
@@ -535,7 +593,9 @@ describe('Requests page under any order of events', () => {
             moved(id, next() % 4 ? { state: pick(states) } : { expiresAt: at(NOW - 1) })
             break
           case 6:
-            step({ type: 'close', id })
+            step(next() % 2 ? { type: 'close' } : { type: 'review' })
+            if (!state.dialog) opened = undefined
+            else opened = { ...opened!, nonce: state.dialog.nonce }
             break
           case 7:
             if (next() % 10) break
@@ -556,6 +616,7 @@ describe('Requests page under any order of events', () => {
             expect(state.cards[row]?.refusal, `${seed} ${trace.join(' ')}`).toBe(code)
       }
     }
+    expect(sent).toBeGreaterThan(1000)
   })
 })
 
@@ -660,13 +721,7 @@ describe('group rows', () => {
 
   it('asks for a mention after the approval of a group, and a new message after that of a chat', () => {
     const said = (each: AccessRow) =>
-      run(
-        loaded(each),
-        { type: 'open', id: 'a', action: 'approve' },
-        { type: 'choose', id: 'a', choice: pack },
-        send('approve', 2),
-        { type: 'answered', id: 'a', seq: 2, result: 'ok' }
-      ).said.at(-1)?.text
+      run(loaded(each), ...out('approve', 2), { type: 'answered', id: 'a', seq: 2, result: 'ok' }).said.at(-1)?.text
     expect(said(group())).toBe('Approved. Ask a member to mention AIRA in a new message.')
     expect(said(row('a'))).toBe('Approved. Ask the contact to send a new message.')
   })
@@ -701,8 +756,8 @@ describe('group rows', () => {
       ['revoke', 'active', true]
     ] as const) {
       const opened = run(loaded(group({ state })), { type: 'open', id: 'a', action })
-      expect(opened.cards['a']?.open).toBe(true)
-      expect(run(opened, ...reading(2, group({ state, unavailable: true }))).cards['a']?.open ?? false).toBe(stays)
+      const after = run(opened, ...reading(2, group({ state, unavailable: true })))
+      expect(after.dialog).toBe(stays ? opened.dialog : undefined)
     }
   })
 

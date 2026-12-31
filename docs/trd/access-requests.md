@@ -283,38 +283,39 @@ request.
 - **Row:** the verified number first, then the name in quotation marks with the words "Name on WhatsApp", the first and
   last message time, the expiry and the state. The page never shows message content, because none exists. It keeps
   numbers and names out of the URL, the document title, storage, notifications and errors.
-- **Approve DM** opens a review inside the row and writes nothing. The review names the number, offers the characters of
-  [Starter Selection](site.md#starter-selection) with a preview, and says: "Only this private chat is approved. Nothing
-  is sent, and earlier messages stay unanswered." Its **Approve DM** button sends the one decision.
+- **Approve DM** opens the decision dialog as a review and writes nothing. The review names the number, offers the
+  characters of [Starter Selection](site.md#starter-selection) with a preview, and says: "Only this private chat is
+  approved. Nothing is sent, and earlier messages stay unanswered." Its **Approve DM** button sends the one decision.
 - **After approval** the row says **Active** only when the core reports `active`, and asks the owner to have the contact
   send a new message. While the core reports `activating`, the row says so and offers nothing.
 - **Group Row:** **Group** with the shortened group id (its last six digits) as the heading, the group's name in
   quotation marks with the words "Name on WhatsApp", the first and last time, the expiry and the state.
   While groups are unsupported the state reads **Unavailable**. The row then offers no approval, and an approval review
-  that was open in it closes. Decline, Block, Unblock and Revoke stay, so that the owner can always end access. A group
+  that was open for it closes. Decline, Block, Unblock and Revoke stay, so that the owner can always end access. A group
   whose approval a membership check ended says that AIRA could not confirm that it is still there, and that a new
   mention makes a new request.
-- **Approve Mentions** opens a review inside the group's row and writes nothing. It offers the characters in the same
+- **Approve Mentions** opens the same review for the group and writes nothing. It offers the characters in the same
   way and says: "The character you choose will answer in this group. Every current and future member can ask by
   mentioning AIRA. Everyone in the group can read the replies. No private chat is approved. Nothing is sent now, and
   earlier messages stay unanswered." After a choice the first sentence names the character. After approval the row asks
   for a new message that mentions AIRA. A group has Decline, Block and Revoke like a direct chat. Decline and Block keep
   AIRA silent and do not leave the group.
 - **Ambiguous identity:** Approve is disabled with the reason. Decline and Block stay available.
-- **Decline** acts at once and names the 24-hour pause. **Block** and **Revoke** ask once more inside the row and name
-  their effect: a block lasts until it is lifted, also after a new link; a revoke stops new replies, and one reply that
-  was already on its way can still arrive. **Unblock** says that it approves nothing.
-- **Decisions:** every action uses the `nonce` and `policyRevision` of the row the owner sees. `stale_decision`,
-  `stale_policy` and the character refusals keep the choice visible, read the list again and ask for a new decision. The
-  page never repeats a decision by itself, also not after a sign-in. An approval review belongs to the `nonce` and
-  `policyRevision` that it was opened with, or that the read after its refusal brought. Once the list has
-  brought others, the review keeps the choice, its approval button is gone, and only **Review Again** starts a new review
-  of the row as it is now, also when the old values return. A pointer does nothing on a button of a row that has moved
-  in the window or appeared within the last half second, unless the owner scrolled it there, so the second click of a
-  double click cannot decide what came under it. A button that stayed in its place always works, and so does the
-  keyboard. A key held on a button that sends a decision sends nothing once the row has another version. A 5xx answer
-  or a lost response is an unknown result: the row allows no action until a read that started afterwards succeeds. An
-  older read never replaces a newer one.
+- **Decision Dialog:** every decision, also Decline and Unblock, goes through one modal dialog. A button in a row only
+  opens it. It names the chat and its name on WhatsApp, and says what the decision does: a decline pauses the requests
+  of the chat for 24 hours; a block lasts until it is lifted, also after a new link; a revoke stops new replies, and one
+  reply that was already on its way can still arrive; an unblock approves nothing. At most one dialog is open, and
+  nothing behind it can be used, so a list that moves puts no other decision under the pointer. Sending closes it.
+- **One Version:** the dialog belongs to the address, `nonce` and `policyRevision` that it was opened with. Once the
+  list has brought others, its decision button is gone, and only **Review Again** takes the row as it is now, also when
+  the old values return. When the row no longer allows the decision, the dialog closes and the page says so.
+- **Settling Time:** the decision button is disabled for the first half second, and again after each change of what it
+  would send, so the second click of a double click never decides.
+- **Decisions:** every action uses the `nonce` and `policyRevision` of its dialog. A refusal is said in the row, and the
+  page reads the list again. The character of a refused approval is still chosen when the owner opens the review again;
+  after a character refusal it has to be chosen anew. The page never repeats a decision by itself, also not after a
+  sign-in. A 5xx answer or a lost response is an unknown result: the row allows no action until a read that started
+  afterwards succeeds. An older read never replaces a newer one, and a refused read withdraws no newer one.
 
 ## Activation
 
