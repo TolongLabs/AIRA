@@ -241,14 +241,30 @@ describe('approved mirror readers', () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 
-  it.each([403, 429])('stops Reddit lookup on a first-party HTTP %s', async (redditRefusal) => {
-    const { viewer, fetcher } = stack({ reddit: 'read_and_group' }, { redditRefusal })
-    expect((await viewer.lookup(parseOfficialSocialPostUrl(redditLink)!)).status).toBe('failed')
-    expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual([
-      'www.reddit.com',
-      'www.reddit.com'
-    ])
-  })
+  it.each([
+    { redditRefusal: 403, archiveRefusal: undefined, readers: ['reddit.feed'], status: 'failed' },
+    {
+      redditRefusal: 429,
+      archiveRefusal: undefined,
+      readers: ['reddit.feed', 'reddit.arctic_shift'],
+      status: 'found'
+    },
+    { redditRefusal: 429, archiveRefusal: 500, readers: ['reddit.feed', 'reddit.arctic_shift'], status: 'failed' }
+  ])(
+    'after Reddit answers $redditRefusal and the archive $archiveRefusal, runs $readers',
+    async ({ redditRefusal, archiveRefusal, readers, status }) => {
+      const { viewer, runExtractor } = stack({ reddit: 'read_and_group' }, { redditRefusal, archiveRefusal })
+      viewer.setYtDlpAvailable(true)
+      const attempts: { readerId: string; reason?: string }[] = []
+      const result = await viewer.lookup(parseOfficialSocialPostUrl(nativeReddit)!, undefined, (trace) => {
+        attempts.push(...trace.attempts)
+      })
+      expect(result.status).toBe(status)
+      expect(attempts.map((attempt) => attempt.readerId)).toEqual(readers)
+      expect(attempts[0]!.reason).toBe(`http_${redditRefusal}`)
+      expect(runExtractor).not.toHaveBeenCalled()
+    }
+  )
 
   it('reports only configured group video capabilities and still excludes YouTube', () => {
     const caps = socialCapabilities(false, { tiktok: 'read', reddit: 'read_and_group' })

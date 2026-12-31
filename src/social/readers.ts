@@ -358,20 +358,19 @@ function apifyMirrorReaders(platform: 'rednote' | 'douyin' | 'linkedin', env: Re
 }
 
 function redditReaders(env: ReaderEnv): SocialReader[] {
-  // An explicit refusal ends the Reddit lookup, including the remaining fallback readers.
-  let refused = false
-  const onRefused = () => {
-    refused = true
+  // Reddit's 403 ends the lookup. Its 429 ends only what asks Reddit again, so the archive may still answer (ADR-0274).
+  let refused: 403 | 429 | undefined
+  const onRefused = (status: 403 | 429) => {
+    refused = status
   }
-  const canContinue = () => !refused
   const readers = [redditFeedReader(env, onRefused)]
   const mode = mirrorMode('reddit', env.mirrors)
   if (mode !== 'off') {
     // The archive's own 403 or 429 is not Reddit refusing, so it does not stop yt-dlp.
     const mirror = createMirrorReader('reddit', env.httpTimeoutMs, mode === 'read_and_group')
-    readers.push({ ...mirror, isConfigured: canContinue })
+    readers.push({ ...mirror, isConfigured: () => refused !== 403 })
   }
-  readers.push(ytDlpReader(env, canContinue))
+  readers.push(ytDlpReader(env, () => refused === undefined))
   return readers
 }
 
@@ -652,7 +651,7 @@ function lemon8PageReader(env: ReaderEnv): SocialReader {
 }
 
 /** Reddit's comment feed, which reads every kind of post in under a second. It is refused, not failed, on 403 and 429. */
-function redditFeedReader(env: ReaderEnv, onRefused: () => void): SocialReader {
+function redditFeedReader(env: ReaderEnv, onRefused: (status: 403 | 429) => void): SocialReader {
   return {
     id: 'reddit.feed',
     kind: 'page_meta',
@@ -668,7 +667,7 @@ function redditFeedReader(env: ReaderEnv, onRefused: () => void): SocialReader {
           signal: ctx.signal
         })
         if (response.status === 403 || response.status === 429) {
-          onRefused()
+          onRefused(response.status)
           return { ok: false, reason: `http_${response.status}` }
         }
         if (!response.ok) {
