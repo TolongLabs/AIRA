@@ -46,10 +46,10 @@ function line(value: unknown): string {
 
 const titleCase = (label: string) => label.replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
 
-const words = (id: string) => id.replace(/^features\./, '').replace(/[_.]+/g, ' ')
+export const words = (id: string) => id.replace(/^features\./, '').replace(/[_.]+/g, ' ')
 
 /** A due time as the chat reads it: weekday, date and time in the deployment's time zone. */
-function when(iso: unknown, timeZone: string): string {
+export function when(iso: unknown, timeZone: string): string {
   const date = typeof iso === 'string' ? new Date(iso) : undefined
   if (!date || Number.isNaN(date.getTime())) return 'no time set'
   return new Intl.DateTimeFormat('en-GB', {
@@ -193,7 +193,7 @@ export function createCommandRouter(
 
     async runDirect(match, context) {
       const result = await registry.call(match.tool, match.args ?? {}, context, {
-        callId: `${match.callKey ?? context.turnId}:command${match.index ? `:${match.index}` : ''}`,
+        callId: match.index ? `${context.turnId}:command:${match.index}` : `${context.turnId}:command`,
         source: 'command'
       })
       if (!result.ok) {

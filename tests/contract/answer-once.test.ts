@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ModelError } from '../../src/models/types.js'
 import { ensureSubject, getChat } from '../../src/settings/chats.js'
+import { setSetting } from '../../src/settings/settings.js'
 import { interruptRunningTurns } from '../../src/storage/recovery.js'
 import { closeTurnAsFailed, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import type { TurnServiceDeps } from '../../src/turn/pipeline.js'
@@ -279,6 +280,45 @@ describe('a crashed command that another message follows', () => {
   })
 })
 
+describe('a small window', () => {
+  it.each([1, 2])('still holds the repeated command (context.maxMessages: %i)', async (max) => {
+    const model = queueModel([{ text: 'model reply' }])
+    const { app, gateway } = await startApp(model)
+    const chat = app.storage.read((db) =>
+      db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT)
+    ) as string
+    setSetting(app.storage, { level: 'chat', scope: chat, key: 'context.maxMessages', value: max, actor: 'test' })
+    const senderId = ensureSubject(app.storage, 'test-member-alice')
+    receiveInbound(app.storage, {
+      chatId: chat,
+      mid: 'mid-1',
+      senderId,
+      onNew: (db) => void storeUserMessage(db, { chatId: chat, senderId, content: '/help', mid: 'mid-1' })
+    })
+    await gateway.send(msg('mid-2', 'invented words', 'test-member-bob'))
+    expect((await gateway.send(msg('mid-1', '/help'))).content).toContain('Commands You Can Use Here')
+    expect(model.requests).toHaveLength(1)
+  })
+})
+
+describe('a command-shaped message left open for longer than ten minutes', () => {
+  it('is claimed and seen by a newer turn', async () => {
+    const model = queueModel([{ text: 'model reply' }])
+    const { app, gateway } = await startApp(model)
+    const chat = app.storage.read((db) => db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT))
+    crashed(app, chat as string, 'mid-1')
+    app.storage.tx((db) =>
+      db
+        .prepare("UPDATE session_message SET content='look in /etc please', created_at=? WHERE mid='mid-1'")
+        .run(new Date(Date.now() - 11 * 60_000).toISOString())
+    )
+    await gateway.send(msg('mid-2', 'invented words', 'test-member-bob'))
+    expect(JSON.stringify(model.requests[0]!.messages)).toContain('/etc')
+    expect(claimer(app, 'mid-1')).toBe('delivered')
+    expect(row(app, 'mid-1')).toBe('dropped')
+  })
+})
+
 describe('a cancellation whose write fails', () => {
   it('still settles the waiting message and stops the running turn', async () => {
     let signal: AbortSignal | undefined
@@ -315,6 +355,83 @@ describe('a cancellation whose write fails', () => {
     expect(signal!.aborted).toBe(true)
     await running
   })
+})
+
+describe('a repeat that waits behind the turn that answers it', () => {
+  it('gets the empty reply at once, with no failed turn', async () => {
+    const { app, gateway, logs } = await startApp(queueModel([{ text: 'model reply' }]))
+    const chat = app.storage.read((db) => db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT))
+    crashed(app, chat as string, 'mid-1')
+    // Command-shaped, so that it runs alone and the repeat waits for its own turn.
+    const newer = gateway.send(msg('mid-2', '/nosuch words', 'test-member-bob'))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect((await gateway.send(msg('mid-1', 'invented text mid-1'))).content).toBe('NO_REPLY')
+    expect((await newer).content).toContain('Model reply')
+    expect(JSON.stringify(logs)).not.toContain('turn.storage_failed')
+  })
+})
+
+describe('old rows that no turn claimed', () => {
+  it('stay within context.maxMessages', async () => {
+    const model = queueModel([{ text: 'model reply' }])
+    const { app, gateway } = await startApp(model)
+    const chat = app.storage.read((db) =>
+      db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT)
+    ) as string
+    setSetting(app.storage, { level: 'chat', scope: chat, key: 'context.maxMessages', value: 5, actor: 'test' })
+    const senderId = ensureSubject(app.storage, 'test-member-alice')
+    app.storage.tx((db) => {
+      for (let n = 0; n < 300; n++)
+        storeUserMessage(db, { chatId: chat, senderId, content: `old row ${n}.`, mid: `old-${n}` })
+    })
+    await gateway.send(msg('mid-1', 'invented words'))
+    expect(JSON.stringify(model.requests[0]!.messages).match(/old row/g)!.length).toBeLessThan(5)
+  })
+})
+
+describe('a chat with its context off, or no history', () => {
+  const cases = [
+    ['two crashed questions', 2, ''],
+    ['four crashed questions', 4, ''],
+    ['one crashed question and earlier gateway text', 1, 'text sent before them']
+  ] as const
+  const settings = [
+    ['features.context', false],
+    ['context.maxMessages', 0]
+  ] as const
+
+  it.each(settings.flatMap(([key, value]) => cases.map((each) => [key, ...each, value] as const)))(
+    '%s: reads every message it settles (%s)',
+    async (key, _, left, earlier, value) => {
+      let asked = ''
+      const core = await startTestCore({
+        runner: {
+          async run({ messages }) {
+            asked = JSON.stringify(messages)
+            return runResult('reply')
+          }
+        }
+      })
+      const chatId = core.activate(CHAT)
+      setSetting(core.storage, { level: 'chat', scope: chatId, key, value, actor: 'test' })
+      const mids = Array.from({ length: left }, (_, n) => `mid-crashed-${n}`)
+      for (const mid of mids) crashed(core, chatId, mid)
+      await core.turns.handle({
+        type: 'turn',
+        marker: { platform: 'whatsapp', kind: 'group', chat: CHAT, sender: 'test-member-alice', mid: 'mid-new' },
+        text: 'invented words',
+        earlier,
+        attachments: [],
+        stream: false,
+        includeUsage: false
+      })
+      for (const mid of mids) {
+        expect(asked).toContain(`invented text ${mid}`)
+        expect(row(core, mid)).toBe('dropped')
+      }
+      expect(asked).toContain(earlier)
+    }
+  )
 })
 
 describe('a command that committed before its turn was lost', () => {

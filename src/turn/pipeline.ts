@@ -60,9 +60,11 @@ import {
   photoReplyEpochCurrent,
   readPhotoRequest
 } from '../storage/web-photo.js'
+import { when } from '../tools/commands.js'
 import type { Alerter } from './alerts.js'
 import { type DeliveryKind, deliverySettings, mayDeliver } from './deliver.js'
 import { chainingOn, readChain } from './group-context.js'
+import { committedCommands, describeLostWork, type LostWork, lostWork, takeOverLostWork } from './lost-work.js'
 import { isManagedGroup, managedSettings } from './managed-group.js'
 import { type PhotoBriefOutcome, photoOfferSentence, photoOutcomeBrief, splitNotSentLine } from './photo-brief.js'
 import { isPhotoCancellation } from './photo-cancel.js'
@@ -97,6 +99,7 @@ import type {
   WindowMessage
 } from './types.js'
 import {
+  type Apart,
   claimOwn,
   claimPending,
   pendingOf,
@@ -226,6 +229,8 @@ export interface TurnServiceDeps {
   storage: Storage
   research?: ResearchOffers
   config: Pick<Config, 'turn' | 'llm' | 'records'> & {
+    /** The zone a due time is read in. */
+    format?: Partial<Pick<Config['format'], 'timeZone'>>
     gateway?: Partial<Pick<Config['gateway'], 'jobs' | 'selfIds'>>
     tools?: Partial<Pick<Config['tools'], 'maxCallsPerTurn' | 'timeBudgetMs'>>
   }
@@ -293,6 +298,8 @@ export interface TurnService {
 
 /** A message that holds a slash command anywhere, by the parser's own shape. An unknown name runs alone too. */
 const COMMAND_TEXT = /(?:^|[ \t\r\n])\/[a-z][a-z0-9]*(?=$|\s|[.,!?;:](?=\s|$))/i
+/** How long a command-shaped message that a crash left waits for its own repeat, from its arrival. */
+const LEFT_ALONE_MS = 10 * 60_000
 
 /** Only the already-verified raw self mention may be stripped from the normalized stored text. */
 function admittedActionText(text: string, packName: string, hash: string): string | null {
@@ -306,6 +313,8 @@ function admittedActionText(text: string, packName: string, hash: string): strin
 }
 
 interface Waiter {
+  /** Set when its turn opens: what an earlier turn of this message committed before it was lost. */
+  lost?: LostWork | undefined
   agentPerson?: TurnContext['agentPerson']
   mid: string
   senderId: string
@@ -336,7 +345,7 @@ interface ChatQueue {
 }
 
 interface Outcome {
-  /** Code wrote the reply in place of a flagged one, so it answers no earlier message. */
+  /** Code wrote the reply, for a flagged one or for a lost turn's work, so it answers no earlier message. */
   byCode?: boolean
   state: 'delivered' | 'declined' | 'failed'
   content?: string
@@ -443,6 +452,11 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
   const queues = new Map<string, ChatQueue>()
   let draining = false
   const runningPhotos = new Set<string>()
+
+  const apartNow = (): Apart => ({
+    runsAlone: (content) => COMMAND_TEXT.test(content),
+    since: new Date(now().getTime() - LEFT_ALONE_MS).toISOString()
+  })
 
   async function execute(
     turnId: string,
@@ -618,7 +632,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             windowDays: config.records.windowDays,
             maxMessages: readLimit,
             excludeAbandonedPortable: deps.mayRunPortableReminder !== undefined,
-            ...(since ? { since, turnId } : {}),
+            ...(since ? { since } : {}),
+            turnId,
+            batch: batch.length,
+            apart: apartNow(),
             // A managed group's window ends at its own message before the limit applies, and holds another
             // message only when that one was answered.
             ...(newest.photoBinding || ownGroupMessage ? { throughMid: newest.mid } : {}),
@@ -708,8 +725,6 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           .parse(JSON.parse(researchRow.findings))
           .sources.map((source) => source.url)
     }
-    // Keyed by the message, so that a repeat replays what a lost turn's command committed.
-    const callKey = `msg:${chat.chatId}:${newest.mid}`
     let handoverReceipts: string[] = []
     let handover = false
     let handoverText = ''
@@ -728,7 +743,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       } else if (offer && answer === 'accepted' && text.trim().toLowerCase() !== '/pdf' && deps.commands) {
         const command = deps.commands.match('/pdf', context)[0]
         if (command) {
-          const result = await deps.commands.runDirect({ ...command, callKey, acceptsOffer: true }, context)
+          const result = await deps.commands.runDirect({ ...command, acceptsOffer: true }, context)
           if (!result.ok) return failDirect(result, 'report_pdf failed')
           handover = result.receipts.length > 0
           handoverReceipts = result.receipts
@@ -743,13 +758,19 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     }
     const allowMemberTools = !researchRow && !handover && !newest.portableReminder && !notice
     const matched = allowMemberTools ? (deps.commands?.match(text, context) ?? []) : []
-    const direct = matched.filter((command) => command.kind === 'direct')
-    const commands = matched.filter((command) => command.kind !== 'direct')
+    // What a lost turn committed is not done again. A command whose own tool committed is answered by code.
+    const spent = committedCommands(matched, newest.lost?.receipts ?? [])
+    const open = matched.filter((command) => !spent.done.has(command))
+    const direct = open.filter((command) => command.kind === 'direct')
+    const commands = open.filter((command) => command.kind !== 'direct')
+    const describe = (receipts: typeof spent.answered) =>
+      storage.read((db) => describeLostWork(db, receipts, (iso) => when(iso, config.format?.timeZone ?? 'UTC')))
     let built: BuiltPrompt
     let vision: ReplyVision | undefined
     let run: RunResult
     let modelMs = 0
     let photoBudget: TurnToolBudget | undefined
+    let already: ReturnType<typeof describe> | undefined
     let photoRun: RunResult | undefined
     let briefOutcome: PhotoBriefOutcome = 'no_request'
     let photoSubject: string | undefined
@@ -1057,10 +1078,17 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       record: { lengthBypass: 'command_list' },
       shape: { lengthBypass: true }
     }
+    if (spent.done.size) {
+      const done = describe(spent.answered)
+      answers.push(done.text)
+      directReceipts.push(...done.receiptIds)
+      // Code's words about an earlier turn answer no other stored message.
+      outcome.byCode = true
+    }
+    if (!commands.length && answers.length + direct.length) stamp('built')
     if (deps.commands && direct.length) {
-      if (!commands.length) stamp('built')
       for (const [index, command] of direct.entries()) {
-        const result = await deps.commands.runDirect({ ...command, callKey, index }, context)
+        const result = await deps.commands.runDirect({ ...command, index }, context)
         if (!result.ok) {
           failDirect(result, `the command ${command.name} failed`)
           answers.push('**That Did Not Work**\nTry Again In A Minute')
@@ -1350,6 +1378,19 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           run = codeRun([findings.summary, ...findings.keyFindings.map((finding) => `- ${finding.text}`)].join('\n'))
         } else {
           const tools = allowMemberTools ? (deps.tools?.offered(context) ?? []) : []
+          // A model that runs after a lost turn is told what that turn committed.
+          already = newest.lost ? describe(newest.lost.receipts) : undefined
+          const asked = built.messages.at(-1)
+          if (already && asked?.role === 'user') {
+            // Until nothing changes: removing one tag can leave another, and none may close the block.
+            let body = already.text
+            let before: string
+            do {
+              before = body
+              body = body.replace(/<\/?already_done[^>]*>/gi, '')
+            } while (body !== before)
+            asked.content += `\n\nThese changes were already made for this message. Do not make them again.\n<already_done untrusted="true">\n${body}\n</already_done>`
+          }
           if (photoRequested) {
             const offersPhoto = tools.some((tool) => tool.schema.name === 'send_photo')
             const brief = photoOutcomeBrief(offersPhoto ? 'no_request' : briefOutcome, photoSubject)
@@ -1485,6 +1526,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         }
       }
       if (directReceipts.length) run.receipts.unshift(...directReceipts)
+      // A file that a lost turn made still goes out with the reply.
+      run.receipts.push(...(already?.receiptIds.filter((id) => !run.receipts.includes(id)) ?? []))
       if (photoBudget) run.receipts = [...new Set([...run.receipts, ...photoBudget.receipts])]
       if (photoRun) run = combinePhotoRuns(photoRun, run)
       // Older runner seams may only return calls; the callback owns calls from current runners.
@@ -1801,7 +1844,28 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     return outcome
   }
 
-  async function runTurn(chat: Chat, batch: Waiter[], cancelled: AbortSignal): Promise<void> {
+  /** The waiters whose message is still open. A turn that ran while one waited may have answered it. */
+  function stillOpen(chatId: string, batch: Waiter[]): Waiter[] {
+    let open: Waiter[]
+    try {
+      open = storage.read((db) => {
+        const state = db.prepare('SELECT state FROM inbound_message WHERE chat_id = ? AND mid = ?').pluck()
+        return batch.filter((waiter) => state.get(chatId, waiter.mid) === 'received')
+      })
+    } catch {
+      // Opening the turn meets the same fault and handles it.
+      return batch
+    }
+    for (const waiter of batch) {
+      if (open.includes(waiter)) continue
+      for (const settler of waiter.settlers) settler.resolve({ content: '', replayed: true })
+    }
+    return open
+  }
+
+  async function runTurn(chat: Chat, waiting: Waiter[], cancelled: AbortSignal): Promise<void> {
+    const batch = stillOpen(chat.chatId, waiting)
+    if (batch.length === 0) return
     const turnId = newId()
     const newest = batch[batch.length - 1] as Waiter
     const revoked = (): boolean =>
@@ -1830,6 +1894,10 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     let rejectError: unknown
     let reply: TurnReply = { content: '', turnId, replayed: false }
     try {
+      // A repeat that reopens a message a lost turn had acted on. Read before the turn takes the message.
+      if (!newest.scheduled && !newest.photoBinding) {
+        newest.lost = storage.read((db) => lostWork(db, chat.chatId, newest.mid))
+      }
       // 1. Receive: the opening turn record.
       openTurn(
         storage,
@@ -1841,6 +1909,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           mids: batch.map((waiter) => waiter.mid),
           ...(newest.photoBinding ? { photoRouteId: newest.photoBinding.routeId } : {}),
           also: (db) => {
+            if (newest.lost) takeOverLostWork(db, chat.chatId, newest.lost, turnId)
             if (newest.photoAttempt) {
               if (!claimPhotoAttempt(db, newest.photoAttempt, turnId, newest.photoAttempt.fence, now))
                 throw new Error('owned photo event is unavailable')
@@ -1856,9 +1925,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             } else {
               // A repeat can join a batch behind a newer message, so the newest waiter may hold an older one.
               const mids = batch.map((waiter) => waiter.mid)
-              claimPending(db, chat.chatId, turnId, mids, deps.mayRunPortableReminder !== undefined, (content) =>
-                COMMAND_TEXT.test(content)
-              )
+              claimPending(db, chat.chatId, turnId, mids, deps.mayRunPortableReminder !== undefined, apartNow())
             }
           }
         },
@@ -2535,12 +2602,18 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       // attachment; a durable retry after interruption cannot reconstruct or replace it.
       const admittedAttachments =
         status.status === 'retry' ? attachments?.filter((attachment) => 'path' in attachment) : attachments
+      // A repeat that has work to report runs alone, so that no newer message's answer is lost with it.
+      const reports =
+        status.status === 'retry' &&
+        !scheduled &&
+        !photoBinding &&
+        storage.read((db) => lostWork(db, key.chatId, key.mid) !== undefined)
       return enqueue(chat, {
         mid: key.mid,
         senderId: key.senderId,
         ...(agentPerson ? { agentPerson } : {}),
         ...(scheduled ? { scheduled } : {}),
-        ...(command ? { command } : {}),
+        ...(command || reports ? { command: true } : {}),
         ...(typedRouteId ? { typedRouteId } : {}),
         ...(grantEpoch !== undefined ? { grantEpoch } : {}),
         ...(allowedAs ? { allowedAs } : {}),
