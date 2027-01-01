@@ -31,7 +31,7 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
-from deploy.cli import compose, install, launcher, main, start, whatsapp  # noqa: E402
+from deploy.cli import compose, install, launcher, main, prompt, start, whatsapp  # noqa: E402
 from deploy.cli.result import CommandError, operational_error, prereq_error  # noqa: E402
 
 IMAGE = "sha256:" + "a" * 64
@@ -670,6 +670,23 @@ class JourneyTests(Base):
             run.process.send_signal(number)
             run.expect("Resume with: aira start")
             self.assertEqual(run.finish(), 0)
+
+    def test_a_signal_just_before_the_wait_for_a_key_is_not_lost(self):
+        # Python runs a handler only between two steps of its own. A signal that lands right before an endless wait
+        # would stay unseen until the next key, so no single wait may be endless.
+        waits = []
+
+        def select_once(read, _write, _error, timeout):
+            waits.append(timeout)
+            return ([], [], []) if len(waits) < 3 else (read, [], [])
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        os.write(writer, b"\r")
+        with patch.object(prompt.select, "select", select_once):
+            self.assertEqual(prompt.read_key(reader), "enter")
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(all(wait is not None and wait <= 1 for wait in waits), waits)
 
     def test_a_question_cannot_be_suspended_in_single_key_mode(self):
         self.installed()

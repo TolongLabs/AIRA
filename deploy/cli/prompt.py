@@ -18,6 +18,7 @@ import unicodedata
 WIDTH = 60
 # How long the bytes of an escape sequence may lag behind its first byte. A lone Esc is silent for longer.
 ESCAPE_WAIT_S = 0.1
+SIGNAL_LOOK_S = 0.5
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 HOME_COMMAND = re.compile(r"\baira [a-z]+(?: (?:prepare|remove|status|--[a-z]+|gateway))*? --home "
                           r"""(?:'[^']*'|"[^"]*"|[^\s'"])+|"""
@@ -370,8 +371,10 @@ def keys_mode(fd: int):
 
 
 def _byte(fd: int, timeout: float | None) -> bytes | None:
-    if not select.select([fd], [], [], timeout)[0]:
-        return None
+    # A signal that lands right before the wait is seen only after it, so an endless wait goes in short slices.
+    while not select.select([fd], [], [], SIGNAL_LOOK_S if timeout is None else timeout)[0]:
+        if timeout is not None:
+            return None
     try:
         value = os.read(fd, 1)
     except OSError as error:
