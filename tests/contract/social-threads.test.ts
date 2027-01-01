@@ -504,3 +504,36 @@ it('attaches only the typed carousel video for duration probing', () => {
     }
   ])
 })
+
+describe('a Threads redirect for a post that is not there', () => {
+  it.each([
+    [
+      'post',
+      'https://www.threads.com/@poster_one/post/DGone',
+      'https://www.threads.com/?error=invalid_post',
+      'missing_post'
+    ],
+    ['short', 'https://www.threads.com/t/DGone', 'https://www.threads.com/?error=invalid_post', 'missing_post'],
+    ['relative', 'https://www.threads.com/@poster_one/post/DGone', '/?error=invalid_post', 'missing_post'],
+    ['login', 'https://www.threads.com/@poster_one/post/DGone', 'https://www.threads.com/login?next=x', 'http_302'],
+    ['other error', 'https://www.threads.com/@poster_one/post/DGone', '/?error=invalid_user', 'http_302'],
+    ['extra query', 'https://www.threads.com/@poster_one/post/DGone', '/?error=invalid_post&login=1', 'http_302'],
+    [
+      'other host',
+      'https://www.threads.com/@poster_one/post/DGone',
+      'https://example.com/?error=invalid_post',
+      'http_302'
+    ],
+    ['short login', 'https://www.threads.com/t/DGone', 'https://www.threads.com/login', 'redirect']
+  ])('%s link', async (_name, url, location, reason) => {
+    const viewer = buildViewer(
+      { timeoutMs: 1000, maxTextChars: 1500, cacheTtlMs: 0, maxCacheEntries: 2, ytDlpPath: 'unused' },
+      {
+        fetcher: vi.fn(async () => new Response(null, { status: 302, headers: { location } })),
+        lookup: async () => ['8.8.8.8'],
+        warn: vi.fn()
+      }
+    )
+    expect(await viewer.lookup(parseSocialPostUrl(url)!)).toMatchObject({ status: 'failed', reason })
+  })
+})
