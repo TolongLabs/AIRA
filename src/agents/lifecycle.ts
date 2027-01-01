@@ -61,6 +61,12 @@ function lapse(db: Db, at: string) {
     `UPDATE agent_session SET state='idle',state_at=? WHERE state='needs_you'
     AND NOT EXISTS (SELECT 1 FROM agent_message WHERE session_id=agent_session.session_id AND state='open')`
   ).run(at)
+  // The saved order of a group list holds session ids, and no later page uses it after 30 minutes.
+  db.prepare(
+    `UPDATE agent_outbox SET reason=NULL WHERE moment='slash' AND page IS NOT NULL AND reason IS NOT NULL
+    AND CASE WHEN json_valid(reason) THEN coalesce(json_extract(reason,'$.at'),'') ELSE '' END<=?
+    AND chat_id IN (SELECT chat_id FROM chat WHERE type='group')`
+  ).run(new Date(Date.parse(at) - 30 * minute).toISOString())
   db.prepare(
     `UPDATE agent_outbox SET state='cancelled',finished_at=? WHERE state IN ('pending','failed')
     AND (text_expires_at<=? OR (moment='confirm' AND NOT EXISTS (
