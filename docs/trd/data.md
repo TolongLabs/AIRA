@@ -38,6 +38,15 @@ copied is specified in [Persistence](storage.md). This module owns what the tabl
 | `access_scope`, `access_seen`, `access_change`, `access_block`, `access_chat`, `access_meta` | Managed WhatsApp access: scopes, message-id marks and decision history                                       | [Access Requests](access-requests.md) |
 | `inbound_message`, `schema_migration`, `backup_run`, `file`                                  | Inbound requests by chat and gateway message id, applied migrations, snapshot runs, files on the data volume | [Persistence](storage.md)             |
 | `standalone_delivery`                                                                        | One-time standalone delivery claims and acknowledgement state                                                | [Persistence](storage.md)             |
+| `memory_cursor`, `memory_embedding`, `memory_fts`                                            | Episode position, unused embeddings and the full-text index                                                  | [Memory](memory.md)                   |
+| `research_job`                                                                               | Research jobs, findings and PDF offers                                                                       | [Research](research.md)               |
+| `group_context`                                                                              | Group messages kept for context chaining                                                                     | [Persistence](storage.md)             |
+| `lesson_*`, `library_*`                                                                      | Lessons and the shared library                                                                               | [Tools](tools.md)                     |
+| `social_lookup`, `social_turn_lookup`                                                        | Redacted social link lookups                                                                                 | [Records](records.md)                 |
+| `autofetch_*`                                                                                | Group media deliveries, their keys and repeat claims                                                         | [System](system.md)                   |
+| `web_photo_*`, `ordinary_text_receipt`, `assistant_native_quote`                             | Requested photo delivery and native quote proof                                                              | [Persistence](storage.md)             |
+| `owner_message`                                                                              | Owner message submissions                                                                                    | [Persistence](storage.md)             |
+| `site_job`                                                                                   | Routines created on the site, bound to a chat                                                                | [Owner Site](site.md)                 |
 
 ![The data model: every table by domain, with columns, keys and foreign keys](../diagrams/data-erd.svg)
 
@@ -50,7 +59,7 @@ Record tables and logs never hold a WhatsApp id. Code maps each one to an intern
 
 - **Chat.** `chat` maps a chat's WhatsApp id to an internal `chat_id`. Every other table uses the internal id. The
   first message from an unseen chat creates its row as `pending`. A pending chat gets no reply: the turn ends at
-  admission check 1 in [Reliability](reliability.md#turn-admission), with an operator alert. The owner site, the
+  admission check 2 in [Reliability](reliability.md#turn-admission), with an operator alert. The owner site, the
   migration or an operator command sets a chat `active`.
 - **Subject.** `identity` maps each WhatsApp id of a person to one `subject_id`. A sender seen for the first time
   gets a new subject. Two ids of one person are joined by the site or the migration, never by a model.
@@ -100,8 +109,8 @@ The primary key is `(level, scope, key)`. Deleting a row at a level restores inh
 | `features.social`             | Boolean                                                                                                                | `true`                  |
 | `features.identify`           | Boolean: allow reverse-image hints in this chat                                                                        | `false`                 |
 | `features.photos`             | Boolean                                                                                                                | `true`                  |
-| `photos.maxPerSenderPer10Min` | Integer: photo preparations one sender may start in 10 minutes                                                         | `6`                     |
-| `photos.maxPerChatPerHour`    | Integer: photo preparations one chat may start in an hour                                                              | `30`                    |
+| `photos.maxPerSenderPer10Min` | Integer: photo preparations one sender may start in 10 minutes                                                         | `20`                    |
+| `photos.maxPerChatPerHour`    | Integer: photo preparations one chat may start in an hour                                                              | `60`                    |
 | `features.media`              | Boolean                                                                                                                | `true`                  |
 | `features.memory`             | Boolean: memory for this chat ([Memory](memory.md#per-chat-switch))                                                    | `true`                  |
 | `features.autoEffort`         | Boolean: off, the pinned effort; on, a route per turn ([Models](models.md#effort-routes))                              | `true`                  |
@@ -136,6 +145,9 @@ hierarchy. Clearing the chat override restores the inherited value. The main fea
 available operations still determine whether a platform can run. Setting a switch cannot enable a provider.
 
 The dashboard uses the [state ownership matrix](dashboard-state.md) for scope, activation, audit and recovery.
+
+**Gap:** `model` and `features.proactive` are accepted and stored, but no core code reads them. Both are reserved and
+have no effect yet.
 
 Each optional chat feature is one `features.*` key. A tool or behaviour names the key that enables it.
 
