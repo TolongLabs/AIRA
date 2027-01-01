@@ -1,7 +1,7 @@
 name: Bug
 description: Report something broken
 title: 'fix(<scope>): '
-labels: [needs-triage, 'type:fix']
+labels: [needs-triage, 'type:bug']
 body:
   - type: markdown
     attributes:
