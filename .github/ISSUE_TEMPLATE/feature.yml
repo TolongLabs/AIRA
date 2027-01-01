@@ -1,7 +1,7 @@
 name: Feature
 description: Ask for something new
 title: 'feat(<scope>): '
-labels: [needs-triage, 'type:feat']
+labels: [needs-triage, 'type:feature']
 body:
   - type: textarea
     id: what

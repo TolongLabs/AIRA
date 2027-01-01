@@ -1,4 +1,5 @@
-# Every issue has an owner; whoever opens it still picks the right person; this only catches a miss.
+# Every issue has an owner and a type label (docs/references/git-workflow.md#issues). Whoever opens it still picks both;
+# this only catches a miss.
 
 name: assign-issues
 
@@ -33,3 +34,31 @@ jobs:
             assignee="$FALLBACK"
           fi
           gh api -X POST "repos/$GH_REPO/issues/$ISSUE_NUMBER/assignees" -f "assignees[]=$assignee" --silent
+
+  label:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Add the type label of the title if none is set
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          labels="$(gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER" --jq '.labels[].name')"
+          if grep -q '^type:' <<< "$labels"; then
+            exit 0
+          fi
+          format='^([a-z]+)(\([^)]*\))?!?: '
+          type=
+          if [[ "$TITLE" =~ $format ]]; then type="${BASH_REMATCH[1]}"; fi
+          case "$type" in
+            feat) label=type:feature ;;
+            fix) label=type:bug ;;
+            build | chore | ci | docs | perf | refactor | revert | style | test) label=type:chore ;;
+            *) label=needs-triage ;;
+          esac
+          gh api -X POST "repos/$GH_REPO/issues/$ISSUE_NUMBER/labels" -f "labels[]=$label" --silent

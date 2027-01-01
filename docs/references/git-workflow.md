@@ -148,6 +148,19 @@ separate trusted App reports it, this is a local hold, not server enforcement, a
 Every issue has an assignee. Whoever opens it picks the right person; `.github/workflows/assign-issues.yml` only catches
 a miss when an issue opens or reopens unassigned.
 
+Every issue has one type label. The issue forms add it. `gh issue create` skips the forms, so pass it yourself, for
+example `gh issue create --title "fix(auth): ..." --label type:bug --assignee <login>`:
+
+| Title Starts With | Label          |
+| ----------------- | -------------- |
+| `feat`            | `type:feature` |
+| `fix`             | `type:bug`     |
+| Any other type    | `type:chore`   |
+
+Another type label is fine when it fits the work better. The same workflow adds the label of the table when an issue
+opens or reopens without one, or `needs-triage` when the title has no such type. Add `needs-triage` yourself only when
+nobody has decided yet what to do with the issue.
+
 ## Naming
 
 ### Commits
@@ -196,7 +209,7 @@ what the pull request list, the notification, and the reviewer see first.
 | `.github/workflows/ci.yml` `scan`      | A secret in the history (gitleaks)                                                     |
 | `.github/workflows/ci.yml` `image`     | An image that does not build or cannot be pulled anonymously                           |
 | `.github/workflows/ci.yml` `qa-deploy` | Nothing at merge; on `main`, a failed host rehearsal blocks promotion                  |
-| `.github/workflows/assign-issues.yml`  | An unassigned issue — assigns the author or owner                                      |
+| `.github/workflows/assign-issues.yml`  | An issue without an owner or a type label — adds both                                  |
 | `.github/workflows/pr-header.yml`      | A pull request missing its header or visual                                            |
 | `.github/pull_request_template.md`     | Nothing; it reminds you                                                                |
 | `.github/ISSUE_TEMPLATE/`              | Blank issues, and titles with no type                                                  |
