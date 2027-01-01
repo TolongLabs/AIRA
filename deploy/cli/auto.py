@@ -39,6 +39,8 @@ VERIFIER_TAG = "aira-updater:verifier-"
 # reference of a pull of its own.
 PIN_PREFIX = "aira-standalone-"
 BACKUP_RE = re.compile(r"[0-9a-f]{32}")
+# Holds of a standalone installation that a run clears once it passes the check that set them.
+PASSING = ("docker_unreachable", "service_not_running", "unsafe_storage")
 # How setup's two sentences about updates begin.
 SENTENCE = "AIRA updates itself"
 STAYS_MANUAL = "Updates stay manual"
@@ -476,6 +478,11 @@ def _record(state, made, committed, digest, uses):
     if not isinstance(made, dict) or not BACKUP_RE.fullmatch(str(made.get("backupId"))):
         return
     pins = [pin for pin in made.get("pins") or [] if isinstance(pin, str) and pin.startswith(PIN_PREFIX)]
+    # A settlement can repeat while the attempt stays open: nothing that it learned before is lost.
+    before = next((old for old in state["made"] if old["backupId"] == made["backupId"]), None)
+    if before:
+        pins = before["pins"] + [pin for pin in pins if pin not in before["pins"]]
+        committed = committed or before["committed"]
     entry = {"backupId": made["backupId"], "pins": pins, "committed": committed, "digest": digest}
     earlier = [old for old in state["made"] if old["backupId"] != entry["backupId"]]
     if committed:  # A pin that an earlier attempt made and this update uses is now this update's.
@@ -584,10 +591,12 @@ def _settle(home, state, result):
     if reason == "locked":
         action = "deferred"
     core = _running(home)
-    install_id = (install.read_manifest(home) or install.Manifest()).installId
-    uses = [update._pin_ref(install_id, attempt.get("from") or "", "prev"),
-            update._pin_ref(install_id, attempt["imageId"], "next")]
-    _record(state, outcome.get("made"), bool(core) and core["imageId"] == attempt["imageId"], attempt["digest"], uses)
+    if _standalone(home):
+        install_id = install.read_manifest(home).installId
+        uses = [update._pin_ref(install_id, attempt.get("from") or "", "prev"),
+                update._pin_ref(install_id, attempt["imageId"], "next")]
+        runs_it = bool(core) and core["running"] and core["imageId"] == attempt["imageId"]
+        _record(state, outcome.get("made"), runs_it, attempt["digest"], uses)
     if action == "deferred":
         state["tries"][version] = max(0, state["tries"].get(version, 1) - 1)
         state.update(attempt=None, notBefore=int(time.time()) + DELAY_S)
@@ -632,11 +641,18 @@ def _recover(home, state, lock_fd, request):
     result = None
     if _journal(home):
         tree, args = _recovery(home, state, attempt)
+        if not attempt and _standalone(home):
+            args = ["--finish"]  # A manual update's journal: the runtime move is the same from any release's code.
         result = _install(home, tree, args, lock_fd)
     if attempt:
         _settle(home, state, result)
     else:
         _last(state, (result or {}).get("action", "recovery_failed"), (result or {}).get("reason"))
+        core = (result or {}).get("action") == "committed" and _standalone(home) and _running(home)
+        if core:  # Committed, and the runtime did not move. The image is unverified: never adopted.
+            version = _image_version(core["imageId"])
+            state["finish"] = {"version": version and "v" + version, "imageId": core["imageId"], "tries": 0,
+                               "unowned": True}
     if _journal(home):
         state["last"]["reason"] = (result or {}).get("reason") or state["last"]["reason"]
         if request:
@@ -659,10 +675,18 @@ def _complete(home, state, lock_fd):
         _write(home / "deploy-outcome.json",
                {"schemaVersion": 1, "to": entry["version"], "imageId": entry["imageId"], "action": "committed"})
         # Only its own image holds this release's host files.
-        result = (_install(home, _tree(home, "finish", entry["imageId"]), ["--finish"], lock_fd) or {}
-                  if _have(entry["imageId"]) else {})
+        image = state["verifier"]["imageId"] if entry.get("unowned") else entry["imageId"]
+        result = (_install(home, _tree(home, "finish", image), ["--finish"], lock_fd) or {}
+                  if _have(image) else {})
+        if not result.get("action"):  # The line can be lost after the outcome was written.
+            outcome = _outcome(home) or {}
+            if outcome.get("imageId", entry["imageId"]) == entry["imageId"] and outcome.get("action") == "deployed":
+                result = outcome
         if result.get("reason") == "locked":
             _last(state, "open", "locked", entry["version"])
+        elif result.get("action") == "deployed" and entry.get("unowned"):
+            state["finish"] = None
+            _last(state, "finished", None, entry["version"])
         elif result.get("action") == "deployed":
             _last(state, "deployed", None, entry["version"])
             _success(home, state, entry)
@@ -714,15 +738,19 @@ def _discover(home, state, lock_fd, request):
         _hold(state, reason, version, lines)
         end("hold", reason, version)
 
+    standalone = _standalone(home)
+    # A standalone installation shows why it waits; a host keeps the hold that it has.
+    stop = (lambda reason: held(reason, None)) if standalone else (lambda reason: end("hold", reason))
     core = _running(home)
     if not core or not core["running"]:
-        return end("hold", "service_not_running")
+        return stop("service_not_running")
     if _overlaps(home, core):
-        return end("hold", "unsafe_storage")
+        return stop("unsafe_storage")
+    if standalone and (state["hold"] or {}).get("reason") in PASSING:
+        state["hold"] = None
     verifier = state["verifier"]
     if not verifier or _docker(["image", "inspect", "--format", "{{.Id}}", verifier["imageId"]])[0] != 0:
         return held("verifier_missing", None)
-    standalone = _standalone(home)
     question = {"installed": _installed(home, core), "records": state["records"], "container": _container(home),
                 **({"target": request["version"]} if request else {})}
 
@@ -810,14 +838,21 @@ def run_once(home):
     except CommandError:
         return {"result": "busy", "reason": None}
     try:
+        state = load(home)  # First: a newer state is left alone before anything else is done.
         deadline = time.monotonic() + DOCKER_WAIT_S
         while _docker(["version", "--format", "{{.Server.Version}}"])[0] != 0:
             if time.monotonic() >= deadline:
+                if _standalone(home):
+                    _hold(state, "docker_unreachable", None)
+                    _last(state, "failed", "docker_unreachable")
+                    save(home, state)
                 raise operational_error("docker_unreachable", "Docker did not answer.", "update", "Run aira doctor.",
                                         True)
             time.sleep(5)
         _docker(["rm", "-f", _container(home)])
-        state = load(home)
+        if _standalone(home) and (state["hold"] or {}).get("reason") == "docker_unreachable":
+            state["hold"] = None
+            save(home, state)
         request = _private(folder(home) / "request.json")
         # A request that an entry or the last result already names was taken up: a crash must not repeat it.
         used = {(state[key] or {}).get("requestId") for key in ("attempt", "finish", "last")}
@@ -962,6 +997,7 @@ def bootstrap(home, version, digest):
     _version(version)
     if not DIGEST_RE.fullmatch(digest or ""):
         raise _refuse("invalid_args", "Give the verified digest as sha256:<64 hex>.")
+    load(home)
     _require_lingering()
     lock = _Lock(home)
     lock.acquire()
@@ -1005,6 +1041,7 @@ def bootstrap(home, version, digest):
 def enrol(home):
     """A standalone installation has no bootstrap: the running image, trusted as setup trusts it, is the first
     verifier."""
+    load(home)
     _require_lingering()
     if not _systemctl("show-environment")[0]:
         raise _refuse("user_manager_unavailable", "No systemd user manager is reachable.",
@@ -1068,9 +1105,28 @@ def after_setup(home):
     return sentence(home)
 
 
+def installer_home(args):
+    """The folder that the internal installer may work on, else None: it takes all its options, and installs only for
+    the open attempt that the updater recorded."""
+    if not args.install:
+        return None
+    home = install.canonical(args.install)
+    if args.finish:
+        return home
+    if not (args.release and args.image_id and args.from_image and args.record_url):
+        return None
+    try:
+        attempt = load(home)["attempt"] or {}
+        tag = json.loads(install.read_owned_text(Path(args.release), 128 * 1024))["tag"]
+    except (CommandError, OSError, ValueError, KeyError, TypeError):
+        return None
+    return home if (attempt.get("version"), attempt.get("imageId")) == (tag, args.image_id) else None
+
+
 def manual(home, call):
     """Run a manual `aira update` that the timer cannot overlap. A successful one leaves no host work of the updater."""
-    if not folder(home).is_dir() or not _standalone(home):
+    manifest = install.read_manifest(home)
+    if not (manifest and manifest.mode == "standalone" and manifest.management == "stable" and _current(home)):
         return call()
     lock = _Lock(home)
     try:
@@ -1078,6 +1134,11 @@ def manual(home, call):
     except CommandError:
         raise _refuse("update_running", "The updater is working.", "Run aira update status, then retry.") from None
     try:
+        state = load(home)
+        if state["attempt"]:  # Settle it first, or the new release would be read as its failure.
+            _recover(home, state, lock.fd, None)
+            if load(home)["attempt"]:
+                raise _refuse("update_open", "An update is not settled.", "Run aira update run, then retry.")
         result = call()
         if result["outcome"] == "ok" and not any(w.endswith(update.NOT_MOVED) for w in result["warnings"]):
             with contextlib.suppress(CommandError, OSError):
@@ -1120,8 +1181,8 @@ def remove(home):
 
 
 def on(home):
-    _require_lingering()
     state = load(home)
+    _require_lingering()
     if not _current(home):
         if _standalone(home):
             return enrol(home)
@@ -1133,7 +1194,12 @@ def on(home):
 
 def off(home):
     """Pause. Recovery keeps running. Returns whether an update is under way."""
-    load(home)  # A newer state is left to the launcher that understands it.
+    try:
+        load(home)
+    except (CommandError, OSError, ValueError, TypeError, AttributeError) as err:
+        # A newer state is left to the launcher that understands it. A damaged one must not keep updates running.
+        if isinstance(err, CommandError) and err.code == "updater_newer":
+            raise
     install.ensure_private_dir(folder(home))
     _write(folder(home) / "auto.off", {})
     lock = _Lock(home)
