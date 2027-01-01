@@ -1050,31 +1050,53 @@ def enrol(home):
     lock.acquire()
     try:
         state = load(home)
-        core = _running(home)
-        if not core or not core["running"]:
-            raise _refuse("service_stopped", "The service is not running.", "Run aira setup, then retry.")
-        if _overlaps(home, core):
-            raise _refuse("unsafe_storage", "Data of this install lies inside its updater folder.",
-                          "Move it out of the updater folder.")
-        image_id = core["imageId"]
-        if not (_labelled(image_id, HOST_LABEL) and _labelled(image_id, STANDALONE_LABEL)):
-            raise _refuse("label", "The running release has no standalone updater.", "Run aira update, then retry.")
-        installed = _installed(home, core)
-        if not installed["version"] or not installed["digests"]:
-            raise _refuse("registry_digest_missing", "The running image is not a published release.",
-                          "Run aira update, then retry.")
-        version = "v" + installed["version"]
-        tree = _tree(home, version, image_id)
-        state.update(verifier={"imageId": image_id, "digest": installed["digests"][0], "version": version},
-                     adopting=None, hold=None)
-        save(home, state)
-        _point(home, tree)
-        _docker(["image", "tag", image_id, VERIFIER_TAG + state["installId"]])
-        _write_units(home, state)
-        (folder(home) / "auto.off").unlink(missing_ok=True)
-        _enable(state)
+        with install.DeployLock(home):  # No manual install moves the image between the checks and the tag.
+            _enrol(home, state)
     finally:
         lock.release()
+
+
+def _enrol(home, state):
+    """Paused until everything is in place. A failure leaves no `current` and no unit, so nothing reads as on."""
+    manifest = install.read_manifest(home)
+    if manifest.management != "stable":
+        raise _refuse("ci_managed", "CI manages this standalone installation.")
+    if manifest.stage != "installed":
+        raise _refuse("install_incomplete", "The standalone installation is not complete.", "Run aira setup.")
+    if _journal(home):
+        raise _refuse("update_open", "An update is not settled.", "Run aira update, then retry.")
+    core = _running(home)
+    if not core or not core["running"]:
+        raise _refuse("service_stopped", "The service is not running.", "Run aira setup, then retry.")
+    if _overlaps(home, core):
+        raise _refuse("unsafe_storage", "Data of this install lies inside its updater folder.",
+                      "Move it out of the updater folder.")
+    image_id = core["imageId"]
+    if image_id != manifest.imageId:
+        raise _refuse("image_mismatch", "The running image is not the installed one.", "Run aira update, then retry.")
+    if not (_labelled(image_id, HOST_LABEL) and _labelled(image_id, STANDALONE_LABEL)):
+        raise _refuse("label", "The running release has no standalone updater.", "Run aira update, then retry.")
+    installed = _installed(home, core)
+    if not installed["version"] or not installed["digests"]:
+        raise _refuse("registry_digest_missing", "The running image is not a published release.",
+                      "Run aira update, then retry.")
+    version = "v" + installed["version"]
+    tree = _tree(home, version, image_id)
+    state.update(verifier={"imageId": image_id, "digest": installed["digests"][0], "version": version},
+                 adopting=None, hold=None)
+    _write(folder(home) / "auto.off", {})
+    save(home, state)
+    try:
+        _out(["image", "tag", image_id, VERIFIER_TAG + state["installId"]])
+        _point(home, tree)
+        _write_units(home, state)
+        _enable(state)
+        (folder(home) / "auto.off").unlink()
+    except BaseException:
+        with contextlib.suppress(OSError, CommandError):
+            (folder(home) / "current").unlink(missing_ok=True)
+            _drop_units(home, state)
+        raise
 
 
 def updating(home):
@@ -1102,6 +1124,8 @@ def after_setup(home):
         return f"{STAYS_MANUAL}: {err.message}"
     except (OSError, ValueError, compose.RunError):
         return f"{STAYS_MANUAL}: the updater could not be set up."
+    except KeyboardInterrupt:  # The installation is finished; only this optional step was not.
+        return f"{STAYS_MANUAL}: interrupted. Turn them on with: aira update on"
     return sentence(home)
 
 
@@ -1151,8 +1175,48 @@ def manual(home, call):
         lock.release()
 
 
+def _drop_units(home, state):
+    """This installation's units, by the ownership rule of the notice units. Returns a warning for one left."""
+    units = notices._unit_dir()
+    service, timer = units / (_unit(state) + ".service"), units / (_unit(state) + ".timer")
+    if not (os.path.lexists(service) or os.path.lexists(timer)):
+        return []
+    if not notices._ours(service, home):
+        return [f"The units {_unit(state)} were left: they could not be read or name another folder."]
+    _systemctl("disable", "--now", timer.name)
+    for path in (timer, service, units / "timers.target.wants" / timer.name):
+        path.unlink(missing_ok=True)
+    _systemctl("daemon-reload")
+    return []
+
+
+def _delete_folder(home):
+    """What the updater wrote: its files, and the trees that carry its mark. The state goes last."""
+    own, trees = folder(home), folder(home) / "trees"
+    if trees.is_dir() and not trees.is_symlink():
+        for tree in trees.iterdir():
+            if _made_here(tree):
+                shutil.rmtree(tree)
+        with contextlib.suppress(OSError):
+            trees.rmdir()
+    for pattern in ("auto.off", "request.json", "current", "current.tmp", "installer.log", ".installer-*",
+                    ".auto.*", ".request.json.*", "auto.json", "auto.lock"):
+        for path in own.glob(pattern):
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+    try:
+        own.rmdir()
+    except OSError:
+        return [f"{own} was kept: it holds files that the updater did not write."]
+    return []
+
+
 def remove(home):
-    """Delete the units, the verifier tag and `updater/`. Returns a warning for a unit that was left."""
+    """Delete the units, the verifier tag and what the updater wrote. Returns warnings for what was left."""
+    load(home)
+    not_enrolled = _refuse("not_enrolled", "This installation has no updater to remove.")
+    if not os.path.isfile(folder(home) / "auto.json"):
+        raise not_enrolled
     lock = _Lock(home)
     try:
         lock.acquire(timeout_s=0)
@@ -1160,22 +1224,21 @@ def remove(home):
         raise _refuse("update_running", "The updater is working.", "Run aira update status, then retry.") from None
     try:
         state = load(home)
+        if not state["verifier"]:
+            raise not_enrolled
         if state["attempt"] or _journal(home):
             raise _refuse("update_open", "An update is not settled.", "Run aira update run, then retry.")
-        units, warnings = notices._unit_dir(), []
-        service, timer = units / (_unit(state) + ".service"), units / (_unit(state) + ".timer")
-        if os.path.lexists(service) or os.path.lexists(timer):
-            if notices._ours(service, home):
-                _systemctl("disable", "--now", timer.name)
-                for path in (timer, service, units / "timers.target.wants" / timer.name):
-                    path.unlink(missing_ok=True)
-                _systemctl("daemon-reload")
-            else:
-                warnings.append(f"The units {_unit(state)} were left: they could not be read or name another folder.")
-        if state["verifier"]:
-            _docker(["image", "rm", VERIFIER_TAG + state["installId"]])
-        shutil.rmtree(folder(home))
-        return warnings
+        if state["finish"]:
+            raise _refuse("update_open", "Host work of an update is unfinished.", "Run aira update, then retry.")
+        if os.path.lexists(folder(home) / "request.json"):
+            raise _refuse("request_pending", "A request still waits for the updater.",
+                          "Run aira update run, then retry.")
+        if _overlaps(home, _running(home)):
+            raise _refuse("unsafe_storage", "Data of this install lies inside its updater folder.",
+                          "Move it out of the updater folder.")
+        warnings = _drop_units(home, state)
+        _docker(["image", "rm", VERIFIER_TAG + state["installId"]])
+        return warnings + _delete_folder(home)
     finally:
         lock.release()
 
