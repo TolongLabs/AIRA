@@ -21,28 +21,18 @@
     {
       "col": 0,
       "id": "updaterTimer",
-      "label": "aira-updater.timer",
+      "label": "aira-update-*.timer",
       "row": 0,
-      "sources": [
-        {
-          "path": "deploy/host/aira-updater.timer"
-        }
-      ],
       "sublabel": "every 15 min",
       "type": "backend"
     },
     {
       "col": 1,
       "id": "updaterSvc",
-      "label": "aira-updater.service",
+      "label": "aira-update-*.service",
       "row": 0,
       "size": [144, 72],
-      "sources": [
-        {
-          "path": "deploy/host/aira-updater.service"
-        }
-      ],
-      "sublabel": "release-driven update",
+      "sublabel": "installs releases",
       "type": "backend"
     },
     {
@@ -159,7 +149,7 @@
     },
     {
       "from": "updaterSvc",
-      "label": "pulls and recreates",
+      "label": "rehearses, switches",
       "to": "core"
     },
     {

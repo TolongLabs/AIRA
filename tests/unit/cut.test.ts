@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { type Answer, main } from '../../scripts/release/cut.js'
-import { notesProblems, requiresOperator } from '../../scripts/release/notes.js'
+import { notesProblems, operatorLines } from '../../scripts/release/notes.js'
 import { type Exec, realOps } from '../../scripts/release/ops.js'
 import { ASSET, READY_TYPE, RELEASE_AUTHOR, RELEASE_BRANCH } from '../../scripts/release/promote.js'
 import { type Facts, main as gate, makeRun, type ReviewRecord, type Run } from '../../scripts/review-gate.js'
@@ -476,33 +476,62 @@ describe('release notes', () => {
     expectHold(cut(), reason)
   })
 
-  it.each([
-    ['feat!: break', 'src/a.ts', '2.0.0'],
-    ['fix: migrate', 'src/storage/migrations/9.sql', '1.8.1'],
-    ['fix: unit', 'deploy/host/a.service', '1.8.1'],
-    ['chore: updater', 'scripts/updater/a.ts', '1.8.1'],
-    ['chore: patch', 'deploy/gateway/a.patch', '1.8.1']
-  ])('requires Manual: for %s in %s', (message, path, version) => {
-    land(message, path)
-    if (message.startsWith('chore')) land('fix: a fault')
-    notes(version)
+  const noted = (version: string, action: string) => {
+    notes(version, releaseNotesFile(version, action))
     candidate(version)
-    expectHold(cut(), 'manual_line_missing')
-    notes(version, releaseNotesFile(version, 'Manual: run the steps.'))
-    candidate(version)
-    expect(cut().reasons).toEqual([])
+    return cut().reasons
+  }
+
+  it('requires Manual: for a breaking change, and Afterwards: does not do', () => {
+    land('feat!: break', 'src/a.ts')
+    expect(noted('2.0.0', 'None.')).toEqual(['manual_line_missing'])
+    expect(noted('2.0.0', 'Afterwards: run the steps.')).toEqual(['manual_line_missing'])
+    expect(noted('2.0.0', 'Manual: run the steps.')).toEqual([])
   })
 
-  it('accepts only None. or Manual: lines that the updater reads', () => {
+  it.each(['Manual: run the steps.', 'Afterwards: run the steps.'])(
+    'requires an operator line for a gateway change: %s',
+    (action) => {
+      land('chore: patch', 'deploy/gateway/a.patch')
+      land('fix: a fault')
+      expect(noted('1.8.1', 'None.')).toEqual(['operator_line_missing'])
+      expect(noted('1.8.1', action)).toEqual([])
+    }
+  )
+
+  it.each(['src/storage/migrations/9.sql', 'deploy/host/a.service', 'scripts/updater/a.ts'])(
+    'needs no operator line for %s',
+    (path) => {
+      land('fix: a fault', path)
+      expect(noted('1.8.1', 'None.')).toEqual([])
+    }
+  )
+
+  it('accepts only None. or operator lines that hosts read', () => {
     const problems = (action: string) => notesProblems(releaseNotesFile('1.8.1', action), '1.8.1')
     expect(problems('None.')).toEqual([])
     expect(problems('Manual: run it.\nThen check the log.')).toEqual([])
-    for (const action of ['- Manual: run it.', 'Restart it.', 'None.\nManual: run it.', 'manual: run it.']) {
+    expect(problems('Afterwards: run it.')).toEqual([])
+    for (const action of [
+      '- Manual: run it.',
+      'Restart it.',
+      'None.\nManual: run it.',
+      'manual: run it.',
+      '- Afterwards: run it.',
+      'None.\nAfterwards: run it.',
+      'afterwards: run it.',
+      'Manual: run it.\n  Afterwards: run it.'
+    ]) {
       expect(problems(action), action).toEqual(['notes_operator_action'])
     }
     expect(problems('')).toEqual(['notes_section_empty:operator-action'])
     expect(notesProblems(`${releaseNotesFile('1.8.1')}\nmanual\n`, '1.8.1')).toEqual(['notes_operator_action'])
-    expect(requiresOperator(releaseNotesFile('1.8.1'))).toBe(false)
+    expect(notesProblems(`${releaseNotesFile('1.8.1')}\nAfterwards: run it.\n`, '1.8.1')).toEqual([
+      'notes_operator_action'
+    ])
+    expect(operatorLines(releaseNotesFile('1.8.1'))).toEqual({ manual: [], afterwards: [] })
+    const both = releaseNotesFile('1.8.1', 'Manual: one.\r\nAfterwards: two.\nManual: three.  ')
+    expect(operatorLines(both)).toEqual({ manual: ['one.', 'three.'], afterwards: ['two.'] })
   })
 
   it.each([
@@ -704,8 +733,22 @@ describe('last release', () => {
     state.latest = 'v1.8.1'
     notes('1.8.2')
     candidate('1.8.2')
-    return { version: '1.8.1', tag: 'v1.8.1', commit: baseline.commit, digest: `sha256:${'d'.repeat(64)}` }
+    return {
+      version: '1.8.1',
+      tag: 'v1.8.1',
+      commit: baseline.commit,
+      digest: `sha256:${'d'.repeat(64)}`,
+      predecessor: { version: '1.8.0', digest: `sha256:${'c'.repeat(64)}` },
+      operator: { manual: [], afterwards: [] }
+    }
   }
+
+  it('holds after a record without the new fields', () => {
+    const { predecessor: _, operator: __, ...record } = released()
+    state.asset = JSON.stringify(record)
+    state.signed = [record]
+    expectHold(cut(), 'last_release_unproven')
+  })
 
   it('ships after a release with a signed record', () => {
     const record = released()
@@ -714,7 +757,7 @@ describe('last release', () => {
     expect(cut().reasons).toEqual([])
   })
 
-  it.each<[string, (record: Record<string, string>) => void]>([
+  it.each<[string, (record: Record<string, unknown>) => void]>([
     ['no record', () => {}],
     ['an unsigned record', (record) => (state.asset = JSON.stringify(record))],
     [
@@ -798,7 +841,8 @@ describe('after the review said proceed', () => {
       git('tag', 'v1.8.1', baseline.commit)
       git('push', '-q', 'origin', 'v1.8.1')
       const digest = `sha256:${'d'.repeat(64)}`
-      const record = { version: '1.8.1', tag: 'v1.8.1', commit: baseline.commit, digest }
+      const added = { predecessor: { version: '1.8.0', digest }, operator: { manual: [], afterwards: [] } }
+      const record = { version: '1.8.1', tag: 'v1.8.1', commit: baseline.commit, digest, ...added }
       Object.assign(state, { latest: 'v1.8.1', asset: JSON.stringify(record), signed: [record] })
       notes('1.8.2')
       candidate('1.8.2')

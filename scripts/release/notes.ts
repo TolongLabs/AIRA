@@ -49,16 +49,29 @@ export function notesProblems(text: string, version: string): string[] {
   return problems
 }
 
-// The timer updater reads every line of the release body, so a stray one anywhere would make it skip the release.
-const updaterLines = (text: string) => text.split(/\r?\n/).filter((line) => /^\s*manual(:|\s*$)/i.test(line))
+// A host reads every line of the release body, so a stray one anywhere would change what it does with the release.
+const strayLines = (text: string) =>
+  text.split(/\r?\n/).filter((line) => /^\s*(manual(:|\s*$)|afterwards:)/i.test(line))
 
-/** Either exactly `None.`, or every line the updater would act on is a `Manual:` line under Operator Action. */
+const OPERATOR_LINE = /^(Manual|Afterwards): (.*\S)/
+
+const declared = (action: string) =>
+  action.split('\n').flatMap((line) => {
+    const [, prefix, rest] = OPERATOR_LINE.exec(line) ?? []
+    return prefix ? [{ prefix, rest: rest!.trim() }] : []
+  })
+
+/** Either exactly `None.`, or every line a host would act on is an operator line under Operator Action. */
 function operatorAction(text: string, action: string): boolean {
-  const declared = action.split('\n').filter((line) => /^Manual: \S/.test(line))
-  const all = updaterLines(text)
-  if (action === 'None.') return all.length === 0
-  return declared.length > 0 && all.length === declared.length && !/^None\.$/m.test(action)
+  const lines = declared(action).length
+  const all = strayLines(text).length
+  if (action === 'None.') return all === 0
+  return lines > 0 && all === lines && !/^None\.$/m.test(action)
 }
 
-/** Whether valid notes tell the operator to act. */
-export const requiresOperator = (text: string) => /^Manual: \S/m.test(sections(text).get('Operator Action') ?? '')
+/** The operator lines of valid notes without their prefix, as the release record carries them. */
+export function operatorLines(text: string): { manual: string[]; afterwards: string[] } {
+  const lines = declared(sections(text).get('Operator Action') ?? '')
+  const of = (prefix: string) => lines.filter((line) => line.prefix === prefix).map((line) => line.rest)
+  return { manual: of('Manual'), afterwards: of('Afterwards') }
+}

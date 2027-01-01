@@ -9,9 +9,14 @@ One hand-written file per release, `docs/releases/<version>.md`, tells an operat
 2. Name the version in the heading, date it, and fill every section. Write `None.` where there is nothing to say.
 3. Merge it to `main` before the cut. A patch needs a file too.
 
-Under Operator Action, write `None.` when the operator has nothing to do. Otherwise start a line with `Manual:` and the
-action, with no list marker. The timer updater then skips the release. A breaking change, a database migration, or a
-changed host unit, timer updater or gateway patch requires that line. Start no other line with `Manual:`.
+Under Operator Action, write `None.` when the operator has nothing to do. Otherwise write one line for each action,
+with no list marker:
+
+- `Manual:` and the action, for what must happen before the core changes. Hosts hold the release until the owner applies
+  it. A breaking change requires it.
+- `Afterwards:` and the action, for what is safe to postpone. The release installs.
+
+A change in `deploy/gateway/` requires one of the two. Start no other line with `Manual:` or `Afterwards:`.
 
 `promote` publishes this file, followed by the changelog entry, as the release body.
 
@@ -89,7 +94,7 @@ Keep it outside the repository. `live.file` is read relative to the decision fil
 
 ## Operator Action
 
-<!-- None. or a line that begins with the word Manual and a colon. -->
+<!-- None. or one line for each action, beginning with the word Manual or Afterwards and a colon. -->
 
 ## Evidence
 

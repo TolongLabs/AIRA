@@ -6,6 +6,7 @@ import {
   CANDIDATE_TYPE,
   createPromotion,
   type Inputs,
+  LEGACY,
   type Ops,
   PENDING,
   type PullRequest,
@@ -19,7 +20,7 @@ import {
   TransportError,
   WriteRejected
 } from '../../scripts/release/promote.js'
-import { createRealOps } from '../../scripts/updater/ops.js'
+import { isManualLine } from '../../scripts/updater/find.js'
 import { releaseNotesFile } from '../support/release-notes.js'
 
 const sha = (letter: string) => letter.repeat(40)
@@ -31,6 +32,18 @@ const AMD = hex('2')
 const ARM = hex('3')
 const OLD = hex('4')
 const OTHER = hex('5')
+const OLDER = hex('6')
+const NO_LINES = { manual: [] as string[], afterwards: [] as string[] }
+/** The ready record of v1.8.0, the predecessor of the release under test. */
+const PREVIOUS = {
+  version: '1.8.0',
+  tag: 'v1.8.0',
+  commit: PRIOR,
+  digest: OLD,
+  predecessor: { version: '1.7.0', digest: OLDER },
+  operator: NO_LINES
+}
+const REHEARSED = `Rehearse from 1.8.0 ${OLD}`
 const SHA_TAG = `sha-${COMMIT.slice(0, 7)}`
 const inputs: Inputs = { tag: 'v1.8.1', commit: COMMIT, digest: INDEX }
 const changelog = `# Changelog
@@ -49,16 +62,16 @@ const NOTES = 'docs/releases/1.8.1.md'
 const child = (architecture: string, digest: string) => ({ digest, platform: { os: 'linux', architecture } })
 const OUTPUT = '${{ needs.image-index.outputs.digest }}'
 const CI = '.github/workflows/ci.yml'
-/** A deploy job that pulls by the digest the same run's index job published, as the host deploy of issue 598 does. */
+/** A job that rehearses the digest the same run's index job published. */
 const byDigest = (value = OUTPUT, needs = '[image-index]') => `jobs:
-  deploy:
+  qa-deploy:
     needs: ${needs}
     steps:
       - env:
           INDEX_DIGEST: ${value}
         run: |
-          bun scripts/deploy-host.ts --version "sha-\${GITHUB_SHA::7}" \\
-            --digest "$INDEX_DIGEST" --install "$HOME/aira"
+          bun tests/install/host-upgrade.ts \\
+            --candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST" --report report.json
 `
 const index = {
   mediaType: 'application/vnd.oci.image.index.v1+json',
@@ -97,7 +110,8 @@ const job = (name: string, attempt: number, startedAt: number, completedAt: numb
   attempt,
   conclusion: conclusion as string | null,
   startedAt: startedAt as number | null,
-  completedAt: completedAt as number | null
+  completedAt: completedAt as number | null,
+  steps: name === 'qa-deploy' ? [{ name: REHEARSED, conclusion: 'success' as string | null }] : []
 })
 
 /** GitHub and the registry in memory. Every effective write goes into `writes`; `log` keeps the order. */
@@ -115,7 +129,7 @@ function world() {
       [NOTES]: releaseNotesFile('1.8.1')
     } as Record<string, string>,
     tags: new Map([['v1.8.0', PRIOR]]),
-    releases: [release('v1.8.0')],
+    releases: [release('v1.8.0', ['release-record.json'])],
     images: new Map([
       ['v1.8.0', OLD],
       ['v1.8', OLD],
@@ -126,8 +140,8 @@ function world() {
     provenance: new Map(
       [INDEX, AMD, ARM].map((digest) => [digest, { workflow: 'ci.yml', commit: COMMIT, run: 7, attempt: 1 }])
     ),
-    records: new Map<string, unknown[]>(),
-    assets: new Map<string, string>(),
+    records: new Map<string, unknown[]>([[`${READY_TYPE} ${OLD}`, [PREVIOUS]]]),
+    assets: new Map([['v1.8.0', JSON.stringify(PREVIOUS)]]),
     pulls: [pull()],
     runs: [
       {
@@ -141,7 +155,7 @@ function world() {
         conclusion: 'success'
       }
     ] as ReturnType<Ops['ciRuns']>,
-    jobs: new Map([[7, [job('image-index', 1, 10, 20), job('deploy', 1, 30, 40)]]]),
+    jobs: new Map([[7, [job('image-index', 1, 10, 20), job('qa-deploy', 1, 30, 40)]]]),
     writes: [] as string[],
     log: [] as string[],
     interruptAfter: 0,
@@ -461,17 +475,17 @@ describe('refusals before the first write', () => {
     ['still running', (w: World) => (w.state.runs[0]!.status = 'in_progress')],
     ['for a pull request', (w: World) => (w.state.runs[0]!.event = 'pull_request')],
     [
-      'with a failed deploy job',
-      (w: World) => w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('deploy', 1, 30, 40, 'failure')])
+      'with a failed qa-deploy job',
+      (w: World) => w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('qa-deploy', 1, 30, 40, 'failure')])
     ],
-    ['without a deploy job', (w: World) => w.state.jobs.set(7, [job('image-index', 1, 10, 20)])],
-    ['without an image-index job', (w: World) => w.state.jobs.set(7, [job('deploy', 1, 30, 40)])]
+    ['without a qa-deploy job', (w: World) => w.state.jobs.set(7, [job('image-index', 1, 10, 20)])],
+    ['without an image-index job', (w: World) => w.state.jobs.set(7, [job('qa-deploy', 1, 30, 40)])]
   ])('refuses exact CI that is %s, whatever a neighbour commit shows', (_, change) => {
     refuses((w) => {
       change(w)
       w.state.runs.push({ ...w.state.runs[0]!, id: 8, headSha: PRIOR, status: 'completed', conclusion: 'success' })
       w.state.runs.at(-1)!.event = 'push'
-      const neighbour = [job('image-index', 1, 1, 2), job('deploy', 1, 3, 4)]
+      const neighbour = [job('image-index', 1, 1, 2), job('qa-deploy', 1, 3, 4)]
       w.state.jobs.set(
         8,
         neighbour.map((entry) => ({ ...entry, run: 8, headSha: PRIOR }))
@@ -799,7 +813,7 @@ describe('a lost or refused tag creation', () => {
 
 describe('the deployed build', () => {
   const rebuilt = (w: World) => {
-    w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('image-index', 2, 50, 60), job('deploy', 2, 70, 80)])
+    w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('image-index', 2, 50, 60), job('qa-deploy', 2, 70, 80)])
     w.state.images.set(SHA_TAG, OTHER)
   }
 
@@ -822,14 +836,14 @@ describe('the deployed build', () => {
 
   it('refuses a deployment that started before the newest index job completed', () => {
     const w = world()
-    w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('deploy', 1, 30, 40), job('image-index', 2, 50, 60)])
+    w.state.jobs.set(7, [job('image-index', 1, 10, 20), job('qa-deploy', 1, 30, 40), job('image-index', 2, 50, 60)])
     expect(() => w.run()).toThrow(/No successful main push CI run/)
     expect(w.state.writes).toEqual([])
   })
 
   it('takes the first attempt of an index job that a re-run only copied', () => {
     const w = world()
-    w.state.jobs.set(7, [job('image-index', 2, 10, 20), job('image-index', 1, 10, 20), job('deploy', 2, 30, 40)])
+    w.state.jobs.set(7, [job('image-index', 2, 10, 20), job('image-index', 1, 10, 20), job('qa-deploy', 2, 30, 40)])
     w.run()
     expect(JSON.parse(w.state.assets.get('v1.8.1')!)).toMatchObject({ ciRun: 7, ciAttempt: 1 })
   })
@@ -976,15 +990,15 @@ describe('a restart after an unresolved channel write', () => {
   })
 })
 
-describe('the deploy job at the release commit', () => {
+describe('the qa-deploy job at the release commit', () => {
   const stops = (ci: string) => {
     const w = world()
     w.state.files[CI] = ci
-    expect(() => w.run()).toThrow(/deploy_not_by_digest/)
+    expect(() => w.run()).toThrow(/qa_deploy_not_by_digest/)
     expect(w.state.writes).toEqual([])
   }
 
-  it('accepts the deploy job of this repository', () => {
+  it('accepts the qa-deploy job of this repository', () => {
     const w = world()
     w.state.files[CI] = readFileSync(CI, 'utf8')
     w.run()
@@ -994,18 +1008,20 @@ describe('the deploy job at the release commit', () => {
   it.each([
     ['another value', byDigest('${{ needs.image-build.outputs.digest }}')],
     ['no dependency on the index job', byDigest(OUTPUT, '[check]')],
-    ['a tag only', byDigest().replace('--digest "$INDEX_DIGEST"', '')],
-    ['a commented command', byDigest().replace('bun scripts', '# bun scripts')],
-    ['an echoed command', byDigest().replace('bun scripts', 'echo bun scripts')],
+    ['a tag only', byDigest().replace('--candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST"', '')],
+    ['another repository', byDigest().replace('tolonglabs/aira@', 'other/aira@')],
+    ['the baseline digest only', byDigest().replace('--candidate', '--baseline')],
+    ['a commented command', byDigest().replace('bun tests', '# bun tests')],
+    ['an echoed command', byDigest().replace('bun tests', 'echo bun tests')],
     ['a disabled step', byDigest().replace('      - env:', '      - if: false\n        env:')],
     ['a disabled step as an expression', byDigest().replace('      - env:', '      - if: ${{ false }}\n        env:')],
     ['a disabled job', byDigest().replace('    needs:', '    if: false\n    needs:')],
-    ['no deploy job', 'jobs: {}']
+    ['no qa-deploy job', 'jobs: {}']
   ])('refuses %s', (_, ci) => stops(ci))
 
   it('accepts the digest written inline', () => {
     const w = world()
-    w.state.files[CI] = byDigest().replace('"$INDEX_DIGEST"', `"${OUTPUT}"`)
+    w.state.files[CI] = byDigest().replace('$INDEX_DIGEST', OUTPUT)
     w.run()
     expect(w.state.writes).toEqual(ALL)
   })
@@ -1220,7 +1236,7 @@ describe('the CI evidence', () => {
 
   it('refuses a deploy job of an earlier attempt than the index job', () => {
     stops(
-      (w) => w.state.jobs.set(7, [job('image-index', 2, 10, 20), job('deploy', 1, 30, 40)]),
+      (w) => w.state.jobs.set(7, [job('image-index', 2, 10, 20), job('qa-deploy', 1, 30, 40)]),
       /No successful main push CI run/
     )
   })
@@ -1477,18 +1493,98 @@ describe('hand-written release notes', () => {
   it.each([
     ['None.', false],
     ['Manual: restart the timer.', true]
-  ])('publishes the notes, then the changelog entry, which the updater reads: %s', async (action, manual) => {
+  ])('publishes the notes, then the changelog entry, which the updater reads: %s', (action, manual) => {
     const w = world()
     w.state.files[NOTES] = releaseNotesFile('1.8.1', action)
     w.run()
     const { body } = w.state.releases.at(-1)!
     expect(body).toBe(`${releaseNotesFile('1.8.1', action).trim()}\n\n${releaseNotes(changelog, '1.8.1')}`)
     expect(body.split('\n')).toContain(action)
-    const updater = createRealOps({
-      repository: 'example/repo',
-      coreUrl: 'http://127.0.0.1:1',
-      fetch: async () => Response.json({ tag_name: 'v1.8.1', body: body.replace(/\n/g, '\r\n') })
-    } as unknown as Parameters<typeof createRealOps>[0])
-    expect((await updater.newestRelease())?.manual).toBe(manual)
+    expect(body.replace(/\n/g, '\r\n').split(/\r?\n/).some(isManualLine)).toBe(manual)
+  })
+})
+
+describe('the predecessor and operator lines of a record', () => {
+  const recorded = (w: World) => JSON.parse(w.state.assets.get('v1.8.1')!)
+  const refuses = (change: (w: World) => void, message: RegExp) => {
+    const w = world()
+    change(w)
+    expect(() => w.run()).toThrow(message)
+    expect(w.state.writes).toEqual([])
+  }
+  const previous = (w: World, record: object) => {
+    w.state.assets.set('v1.8.0', JSON.stringify(record))
+    w.state.records.set(`${READY_TYPE} ${OLD}`, [record])
+  }
+
+  it('signs the proven predecessor and the lines without their prefix', () => {
+    const w = world()
+    const action = 'Manual: move the key.\nAfterwards: restart the gateway.\nThen read the log.'
+    w.state.files[NOTES] = releaseNotesFile('1.8.1', action)
+    w.run()
+    const added = {
+      predecessor: { version: '1.8.0', digest: OLD },
+      operator: { manual: ['move the key.'], afterwards: ['restart the gateway.'] }
+    }
+    expect(recorded(w)).toMatchObject(added)
+    for (const type of [CANDIDATE_TYPE, READY_TYPE])
+      expect(w.state.records.get(`${type} ${INDEX}`)).toEqual([expect.objectContaining(added)])
+  })
+
+  it('records empty lists when the notes ask for nothing', () => {
+    const w = world()
+    w.run()
+    expect(recorded(w).operator).toEqual(NO_LINES)
+  })
+
+  it('takes the highest older published release, never a draft, a prerelease or itself on a rerun', () => {
+    const w = world()
+    w.state.releases.unshift(release('v1.7.0'), { ...release('v1.8.9'), draft: true })
+    w.state.releases.push({ ...release('v1.8.0-rc.1'), prerelease: true })
+    w.run()
+    w.run()
+    expect(recorded(w).predecessor).toEqual({ version: '1.8.0', digest: OLD })
+    expect(w.state.writes).toEqual(ALL)
+  })
+
+  it.each<[string, (w: World) => void]>([
+    ['no older release', (w) => (w.state.releases = [])],
+    ['no record asset', (w) => (w.state.releases[0]!.assets = [])],
+    ['an unreadable record', (w) => w.state.assets.set('v1.8.0', 'x')],
+    ['an unsigned record', (w) => w.state.records.clear()],
+    ['a differing signed record', (w) => w.state.records.set(`${READY_TYPE} ${OLD}`, [{ ...PREVIOUS, digest: OTHER }])],
+    ['a record of another version', (w) => previous(w, { ...PREVIOUS, version: '1.7.0' })],
+    ['a record of another commit', (w) => previous(w, { ...PREVIOUS, commit: COMMIT })],
+    ['a record without the new fields', (w) => previous(w, { ...PREVIOUS, predecessor: undefined })]
+  ])('refuses a predecessor with %s', (_, change) => refuses(change, /predecessor/))
+
+  it('accepts a record without the new fields only as the pinned legacy baseline', () => {
+    const { predecessor: _, operator: __, ...bare } = PREVIOUS
+    for (const [digest, passes] of [
+      [OLD, true],
+      [OTHER, false]
+    ] as const) {
+      const w = world()
+      previous(w, bare)
+      const prepare = () => createPromotion(w.ops, inputs, BUDGET.deadlineMs, { version: '1.8.0', digest }).prepare()
+      if (passes) expect(prepare().candidate.predecessor).toEqual({ version: '1.8.0', digest: OLD })
+      else expect(prepare).toThrow(/predecessor/)
+    }
+  })
+
+  it('pins v1.9.0 as the legacy baseline', () => {
+    expect(LEGACY).toEqual({
+      version: '1.9.0',
+      digest: 'sha256:6d96c3cb1dfd1d3064caaa1aafd041f12095fe68359ac5977eb25a939d2e60de'
+    })
+  })
+
+  it.each<[string, { name: string; conclusion: string }[]]>([
+    ['no step', []],
+    ['another version', [{ name: `Rehearse from 1.7.0 ${OLD}`, conclusion: 'success' }]],
+    ['another digest', [{ name: `Rehearse from 1.8.0 ${OTHER}`, conclusion: 'success' }]],
+    ['a skipped step', [{ name: REHEARSED, conclusion: 'skipped' }]]
+  ])('refuses a rehearsal with %s', (_, steps) => {
+    refuses((w) => (w.state.jobs.get(7)![1]!.steps = steps), /did not rehearse from 1\.8\.0/)
   })
 })

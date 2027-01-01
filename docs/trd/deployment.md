@@ -20,7 +20,7 @@ one night.
 | `image-index`   | Assembles the exact proved manifests as `sha-<7>`, and moves `edge` if the commit is the head   | Push to `main` only                   |
 | `image`         | Requires every native job and, on `main`, the index                                             | After the native jobs                 |
 | `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                  | After `image`, always                 |
-| `deploy`        | [Deploys](#deploy) the pushed image on the host, through the self-hosted runner                 | Push to `main` only                   |
+| `qa-deploy`     | [Rehearses](#release-rehearsal) a host update from the latest release to this exact index       | Push to `main` only                   |
 | `release`       | Opens or refreshes the one release pull request; it never tags or publishes                     | Weekly, or manual                     |
 | `promote`       | Publishes one exact, verified release commit, or resumes an interrupted publication             | Manual, on `main`                     |
 | `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges             | Daily, or manual                      |
@@ -35,10 +35,29 @@ A push to `main` with several commits has one run, for its last commit. A branch
   `promote` can also be started by hand.
 - No workflow uses `pull_request_target`, and no privileged job follows a pull request through `workflow_run`.
 - Every action is pinned to a full commit SHA, with its version in a comment.
+- No job names a self-hosted runner or an environment. No workflow reaches a host; each host installs published
+  releases itself.
+- `promote.yml` keeps its file name. Hosts trust the ready record only from that signer path, and a test pins it.
 - In `ci.yml` and `graph.yml`, every `run` step uses `bash` with `pipefail`, and takes a command substitution only
   through an assignment. A failed command then stops the step instead of reading as an empty answer.
 - A test reads the workflows and fails when one of these rules is broken. It proves what the files ask for. It does not
-  prove a platform setting, such as which workflows may reach a runner or an environment.
+  prove a platform setting, such as which workflows may reach a runner.
+
+### Release Rehearsal
+
+`qa-deploy` is the evidence that a release installs, gathered before anyone can publish it. It runs after `image-index`
+on a push to `main`, on a GitHub-hosted amd64 machine, with read permissions only and a 45-minute limit.
+
+- The candidate is exactly the `digest` output of the run's `image-index` job. The baseline is the latest published
+  release: its tag, and the digest its `release-record.json` names. Both are pulled by digest.
+- `tests/install/host-upgrade.ts` runs with these cases required: `upgrade`, `bad-candidate`, `fails-after-switch`,
+  `killed-switch`, `killed-paused`, `open-work`, `failed-unit`, `site-down`, `epoch`, `dies-after-migration` and
+  `updater-tick`. A required case that did not run or did not pass fails the job. The other cases run by hand before a
+  cut.
+- The step that runs it is named `Rehearse from <version> <digest>` after the baseline.
+  [Promotion](#exact-promotion) reads that name.
+- It proves amd64 only. The GitHub release and its signature, the model, the gateway with its photo helper and
+  `systemctl` are simulated. No release runs on a real host before it is public.
 
 ### Graph Refresh Schedule
 
@@ -117,7 +136,7 @@ nothing is published before this gate. Only a [reproduced graph refresh](#reprod
 shards on a pull request, and `image` accepts a skipped shard only then. A push to `main` always runs the full gate,
 because its images are published. Each push to `main` has its own run, which a later push neither cancels nor
 replaces. When a later commit is already the head, the older run publishes its `sha-<7>` image and leaves `edge` alone.
-Its image jobs pass, but its deploy job defers as `superseded` and is red.
+Each run rehearses its own index.
 See [Exact Promotion](#exact-promotion) for how a release uses that image.
 
 ## Release Image
@@ -161,10 +180,12 @@ A cut is one reviewed release candidate. Preparing it and publishing it are sepa
   holds a feature is a minor release, and accounts for every included change. A `Release-As` override needs a written
   reason.
 - **Release notes:** `docs/releases/<version>.md` lands on `main` before the cut. It is dated and has these sections:
-  Impact, Fixes, Compatibility, Limitations, Migration, Backup, Recovery, Operator Action and Evidence. When the operator
-  must act, a line starting with `Manual:` stands alone under Operator Action, and the timer updater then skips the
-  release. Otherwise the section says `None.` The release body that `promote` publishes is this file at the release
-  commit, a blank line and the changelog entry.
+  Impact, Fixes, Compatibility, Limitations, Migration, Backup, Recovery, Operator Action and Evidence. The release
+  body that `promote` publishes is this file at the release commit, a blank line and the changelog entry.
+- **Operator lines:** Operator Action says `None.` or holds one line for each action. `Manual:` is for what must happen
+  before the core changes: hosts hold that release until the owner applies it. `Afterwards:` is for what is safe to
+  postpone: the release installs and the line stays in the host's status. No other line of the file starts with
+  `Manual:` or `Afterwards:`.
 - **Decision:** within 24 hours of a new or changed candidate the owner records ship or hold, the reason and the next
   decision date. No decision means hold.
 
@@ -178,8 +199,8 @@ holds, and otherwise lists what is missing:
    `(hash)`) is a prefix of exactly one commit in the range, and a link's text matches its address. Every releasable
    commit is the generated link that ends one of its bullets; a `(hash)` alone covers nothing.
 3. The release notes exist on the base, are complete and headed `# AIRA <version>`, carry a real date, and carry
-   `Manual:` when the range has a breaking change, a database migration, or a changed host unit, timer updater or
-   gateway patch.
+   `Manual:` when the range has a breaking change, and `Manual:` or `Afterwards:` when it changes `deploy/gateway/`.
+   A database migration, a host unit or the updater needs neither.
 4. The [review record](../references/git-workflow.md#review-record) for this exact head and base says `proceed`.
 5. The [live checks](harness.md#live-checks) of [ADR-0176](../decisions/0176-run-live-checks-before-a-release.md) passed on
    this candidate. The decision names the result file, its hash, and the head, base and tree it was run for. For both
@@ -192,6 +213,8 @@ holds, and otherwise lists what is missing:
 7. The last release is proven. After `v1.8.0`, its `release-record.json` names the tag's version and commit and equals the
    signed ready record that [promotion](#exact-promotion) verifies. `v1.8.0` must be at
    `4a13492b6d17f331742b63df83305e3b9f4af41f`, pinned in the checker. Any other release without a record holds.
+   A record without `predecessor` and `operator` also holds, except that of the
+   [legacy baseline](#exact-promotion).
 8. Just before the answer, all of this reads the same again: the release pull requests with their draft state and base,
    `main`, the review result, the latest release, its tag and record, and the decision, review record and result files.
    A difference holds as `moved`.
@@ -225,7 +248,7 @@ a published version. Merging a release pull request publishes nothing.
 
 **Trust limit.** People and jobs that can write this repository's packages or refs are trusted: they could move
 `stable` directly. Promotion stops where it detects their interference, but cannot prevent it. That includes a
-`sha-<7>` tag substituted during a deploy, and a git tag moved after the last read.
+`sha-<7>` tag substituted during a promotion, and a git tag moved after the last read.
 
 It verifies all of this before the first write of every run:
 
@@ -235,12 +258,12 @@ It verifies all of this before the first write of every run:
    published version, it is still the latest release, and its body equals the [release body](#release-cuts) built from
    the commit, byte for byte, with only line endings normalised.
 3. A run of `.github/workflows/ci.yml` for a push of exactly that commit to `main` owns the newest successful
-   `image-index` job. That run succeeded, and its `deploy` job succeeded and started after that job completed. A
+   `image-index` job. That run succeeded, and its `qa-deploy` job succeeded and started after that job completed. A
    green run of a neighbouring commit proves nothing. Every returned job names that run and commit, and no attempt
-   later than the run's; otherwise the job stops. Promotion requires a deploy that pulls by digest: in `ci.yml` at
-   the release commit, `deploy` needs `image-index` and passes its `digest` output to the `--digest` option of
-   `scripts/deploy-host.ts`, or the job stops with `deploy_not_by_digest`. A disabled job or step, and a line that
-   only prints the command, do not count. A commit from before that deploy job therefore cannot be promoted.
+   later than the run's; otherwise the job stops. Promotion requires a rehearsal of that digest: in `ci.yml` at the
+   release commit, `qa-deploy` needs `image-index` and passes its `digest` output to the `--candidate` option of
+   `tests/install/host-upgrade.ts`, or the job stops with `qa_deploy_not_by_digest`. A disabled job or step, and a
+   line that only prints the command, do not count. A commit from before that job therefore cannot be promoted.
 4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit
    resolves to the named index. The index and both children carry provenance signed by this repository's `ci.yml`,
    on `main`, for that commit, naming that run and the attempt that built the index. A re-run copies a kept job into
@@ -251,6 +274,25 @@ It verifies all of this before the first write of every run:
 6. The commit has one merged release pull request, labelled `autorelease: pending`, or `autorelease: tagged` once the
    release is published. Existing candidate records, ready records and the release asset equal what this run expects. A
    ready record without a published release is a conflict.
+7. The predecessor is proven. It is the highest published release older than this version, and its
+   `release-record.json` passes the check of [cut rule 7](#release-cuts): it names the tag's version and commit and
+   equals every signed ready record of its digest. The successful `qa-deploy` job of point 3 has a successful step
+   `Rehearse from <version> <digest>` with that version and digest. A missing or unproven predecessor, or a rehearsal
+   from another baseline, stops the job. The CHANGELOG and image tags never choose it.
+
+**What a record adds.** The candidate record, the ready record and `release-record.json` also carry:
+
+```json
+{
+  "predecessor": { "version": "1.9.0", "digest": "sha256:…" },
+  "operator": { "manual": ["…"], "afterwards": ["…"] }
+}
+```
+
+`operator` holds the [operator lines](#release-cuts) of the notes at the release commit, without their prefix. A list
+is empty when there is none. **Legacy baseline:** only `v1.9.0`, at
+`sha256:6d96c3cb1dfd1d3064caaa1aafd041f12095fe68359ac5977eb25a939d2e60de`, may be a predecessor without these two
+fields.
 
 Every `gh`, registry and attestation answer must match a strict shape. Absent means the exact not-found answer for that
 reference. Anything else unexpected, including an empty body or a malformed digest, stops the job.
@@ -274,15 +316,15 @@ before the job reports success, is not seen either.
 Then it writes in this order. Before each write it reads the destination, checks points 1 and 2 again, and reads back
 everything written so far:
 
-| Step | Write                                                                              | If It Is Already There                   |
-| ---- | ---------------------------------------------------------------------------------- | ---------------------------------------- |
-| 1    | A signed candidate record: version, tag, commit, tree, CI run and attempt, digests | It must match exactly                    |
-| 2    | Image tag `vX.Y.Z`                                                                 | Same digest: go on. Another digest: stop |
-| 3    | The git ref `refs/tags/vX.Y.Z` at the commit                                       | Same commit: go on. Another commit: stop |
-| 4    | The GitHub release for that tag, with the [release body](#release-cuts)            | Same commit: go on. Another commit: stop |
-| 5    | Image tag `vX.Y`                                                                   | Same digest: go on                       |
-| 6    | Image tag `stable`                                                                 | Same digest: go on                       |
-| 7    | A signed ready record, also attached to the release as `release-record.json`       | It must match exactly                    |
+| Step | Write                                                                            | If It Is Already There                   |
+| ---- | -------------------------------------------------------------------------------- | ---------------------------------------- |
+| 1    | A signed candidate record: the release, its CI run, digests and the added fields | It must match exactly                    |
+| 2    | Image tag `vX.Y.Z`                                                               | Same digest: go on. Another digest: stop |
+| 3    | The git ref `refs/tags/vX.Y.Z` at the commit                                     | Same commit: go on. Another commit: stop |
+| 4    | The GitHub release for that tag, with the [release body](#release-cuts)          | Same commit: go on. Another commit: stop |
+| 5    | Image tag `vX.Y`                                                                 | Same digest: go on                       |
+| 6    | Image tag `stable`                                                               | Same digest: go on                       |
+| 7    | A signed ready record, also attached to the release as `release-record.json`     | It must match exactly                    |
 
 - **The tag comes first.** Just before, the job reads `main` and the version tag again. Just before the release, its
   last reads are the version image digest and the tag commit. It creates the ref through the
@@ -332,7 +374,8 @@ The container's user has the same uid, so the core writes the data folder and th
 | Off-host copy       | An encrypted repository on another machine                                                                                                                                                                  |
 | Core port           | `127.0.0.1:${AIRA_PORT}`, published to loopback only. 9881 after cutover; a spare port beside the old core                                                                                                  |
 | Site API port       | `${AIRA_SITE_BIND}:${AIRA_SITE_PORT}`, the private-network address only; loopback beside the old core                                                                                                       |
-| Updater units       | `aira-updater.timer` (every 15 minutes, hard-coded in the unit) with `aira-updater.service`, for the release-driven timer path                                                                              |
+| Updater units       | `aira-update-<installId>.service` and `.timer` in the user's systemd folder; see [Host Updater](#host-updater)                                                                                              |
+| Updater state       | `~/aira/updater/`: state, locks, the pause file, the host trees and the `current` pointer                                                                                                                   |
 | Schedule units      | Path, timer and service units; the path unit watches a hard-coded folder (see below)                                                                                                                        |
 | Runner service      | Host unit for the subscription transport only (see below)                                                                                                                                                   |
 
@@ -812,32 +855,131 @@ Run by the operator on the host, with each step that changes the host confirmed 
    `AIRA_VERSION=<commit>`.
 4. `docker compose --env-file .env up -d`, then poll `GET /health` until ready.
 5. Verify the live site and run a marked synthetic turn through the deployed image with isolated storage.
-6. Install the updater's units with `AIRA_COMPOSE_FILE` and `AIRA_CORE_URL` pointing at this install. Its timer is
-   enabled once a release image exists in the registry.
+6. Enrol the install in [host updates](#bootstrap).
 
 ## Deploy
 
-A push to `main` runs the `deploy` job on the host's own runner, labelled `aira-dev2`, after every image job passed.
-Deploys run one at a time under the host's `deploy.lock`, through `scripts/deploy-host.ts`. A deploy that defers or
-fails exits non-zero, so that commit is not green and cannot be promoted.
+A host-managed install installs public releases by itself ([ADR-0292](../decisions/0292-hosts-install-public-releases-by-themselves.md)).
+Nothing connects to the host: a user timer reads the published releases, checks the next one and runs the installer that
+the release image carries, `scripts/deploy-host.ts`. The host needs Docker, Python 3 and a systemd user manager with
+lingering, not Node or Bun. A standalone install keeps its [own update](#standalone-stable-update), and refuses every
+subcommand below.
 
 The rule behind every step: **the running core serves until its successor has proved itself on a copy, and the switch
 is one short step.** The gateway sends a request again for 14 seconds, so the port may be closed for at most 12.
+
+### Release Image Payload
+
+The image carries label `io.tolonglabs.aira.host=1` and the host tree in `/app/host/`, assembled by
+`scripts/host-tree.mjs`, which fails on a missing file. It holds the compiled installer, guard and helpers, their two
+packages, the install files, the host units, the built dashboard settings bundle and the host CLI. The updater copies the
+image's own `node` into the tree. The installer, guard and helpers run with it; the host's Node is never used.
+
+The label, the installer's options and result line, the record fields and the answer of `find.js` are fixed between
+releases. A change to any of them raises the label, and older hosts then hold.
+
+### Host Updater
+
+The units carry the install's id, as the notice units do. The service runs `updater/current/aira update run` of this
+install, never `~/.local/bin/aira`. It has `Type=oneshot`, `KillMode=process`, `TimeoutStartSec=90min`,
+`Restart=on-abnormal` and `RestartSec=60`; the timer has `OnStartupSec=1min` and `OnCalendar=*:0/15`. Neither unit changes
+after it is written. Only the updater writes the pointer `updater/current`, a link to a tree in `updater/trees/<tag>/`.
+Every `systemctl --user` call sets `XDG_RUNTIME_DIR=/run/user/<uid>` and drops `DBUS_SESSION_BUS_ADDRESS`.
+
+| Command                                                         | Effect                                                           |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `aira update run`                                               | The timer's entry: recover, else look for the next release       |
+| `aira update status`                                            | Timer, last run, age of an attempt, last good check and any hold |
+| `aira update on`, `off`                                         | Resume or pause. Paused, the timer still recovers                |
+| `aira update apply vX.Y.Z [--accept-gap] [--accept-photo-loss]` | Install this release. Naming it approves its holds               |
+| `aira update bootstrap vX.Y.Z --digest sha256:<64 hex>`         | [Enrol](#bootstrap) an install                                   |
+
+`on` refuses without lingering. `off` says when an update is under way; that one finishes. `apply` and `bootstrap` write
+a request, start the same unit and follow it, so that an attended run has the same recovery as an unattended one.
+
+**One run**, under `updater/auto.lock` from start to end:
+
+1. Wait up to 2 minutes for Docker.
+2. **Recover.** If a deploy journal exists or an attempt is open, run the installer with `--finish`, record the outcome
+   and end. This needs no network, and happens also while paused.
+3. Complete a committed release whose host work is unfinished.
+4. End when paused or inside a delay, unless the owner asked.
+5. [Find](#finding-a-release) the next release. Write a hold if there is one, and end.
+6. Pull by digest. Require the label, the repository digest and the record's commit.
+7. Find again. Anything but the identical answer ends the run; nothing of the release has run.
+8. Copy `/app/host/` and `node` into `updater/trees/<tag>/`, and sync the files and folders to disk.
+9. Record the attempt and count it. Then run the installer:
+   `<tree>/node <tree>/scripts/deploy-host.js --release <file> --image-id <id> --from <running image id>
+--record-url <url> --install <folder>`.
+
+The installer inherits the `auto.lock` descriptor, so no other run acts while it lives; its own children do not get it.
+The whole installer runs under a limit of 45 minutes that survives the updater's death (`limit.py`), and its output goes
+to a file, so no broken pipe stops a switch.
+
+**Outcome.** The installer writes `deploy-outcome.json` durably before it removes its journal.
+
+| What the run finds                              | What it records                            |
+| ----------------------------------------------- | ------------------------------------------ |
+| A journal, or a lock timeout                    | The attempt stays open                     |
+| `deferred`                                      | Not counted; the next try is an hour later |
+| The new image runs, outcome `deployed`          | Done                                       |
+| The new image runs, anything else               | **Committed, host work incomplete**        |
+| `failed`                                        | Counted; after 3 the version is rejected   |
+| The old image runs, `rolled_back` or no outcome | Rejected at once                           |
+| Nothing runs                                    | The attempt stays open                     |
+
+Committed releases with unfinished host work get `--finish` on up to 3 runs, then a hold. A verified next release still
+installs. A rejected version installs again only by `apply`.
+
+**After a complete install** the new image runs `find.js self-test` without a network, and the new tree reads the state.
+Only when both pass do `updater/current` and the stored verifier image id move to the new release. Else the old updater
+and verifier stay. The verifier runs by that stored id, never by a tag; a local tag `aira-updater:verifier-<installId>`
+only keeps the image from pruning. A missing image holds. Two trees at most are kept, besides those an open attempt names.
+
+### Finding A Release
+
+`dist/scripts/updater/find.js` runs in the verifier image with `--pull never --read-only --tmpfs /tmp --cap-drop ALL`, no
+mount, no token and no variable of the install, for 120 seconds at most. It reads the public releases and answers one
+JSON line. The records come from each release's `release-record.json`, which is cached by digest.
+
+- **Up to date** only when the newest published release, by version and digest, is what runs here.
+- Else follow `predecessor` from the newest down to the installed version and digest without a gap. The last link is the
+  candidate. A missing link, a conflict, a gap or an incomplete list holds, with that reason.
+- Only the candidate's signature is checked, before anything of it runs: the issuer is exactly
+  `https://token.actions.githubusercontent.com`, the signer is exactly this repository's `promote.yml` on `main` (the
+  library matches a pattern, so the strings are compared too), the type is `release-ready/v1`, the subject is the image
+  and digest, and the signed predicate equals the asset as a whole document without a repeated key. Every listed record
+  must verify and be equal.
+- A newest release with no record yet is still being published: no hold.
+- A `Manual:` line in the signed record or in the release text holds. The text can add a hold and never removes one.
+  Adding `Manual: withdrawn, …` withdraws a release. A seen hold stays in the state, by digest, until the owner approves
+  it with `apply`.
+- A gap waits for the owner. `apply --accept-gap` goes over it or backwards, and says that a migration only promises that
+  the previous release still runs. Going backwards also rejects the version that is left.
+
+### Bootstrap
+
+An install that has no updater yet is enrolled once, by the owner on the host, from a tree unpacked from the image. The
+digest is verified on another machine first. `bootstrap` requires lingering, pulls by the typed digest, verifies the
+record with that image, unpacks the tree, writes the units paused (`updater/auto.off`), and then installs over the known
+gap through the same unit. A failed switch rolls back as any other, and recovery stays active. `aira update on` starts
+the unattended updates.
 
 ### Prepare
 
 Nothing here changes production. Any failure removes what the deploy made and leaves the running core alone.
 
-1. **Target.** The full commit must be the head of `main`, else `superseded`. The check repeats before the freeze, after
-   the backup of step 9, and as the last step before the kill. The last one takes at most 3 seconds; an error or another
-   head abandons the switch. Before the lock, the `.env` read and any record, the install folder and every file and
+1. **Target.** The release's public record must still be the exact bytes that were verified, and name this commit, else
+   `superseded`. The check repeats before the freeze, after the backup of step 9, and as the last step before the kill.
+   The last one takes at most 3 seconds; an error, a deleted release or other bytes abandon the switch. Before the lock, the `.env` read and any record, the install folder and every file and
    folder the deploy writes must be this user's own and not links (`unsafe_install`). The log and the lock are opened
    without following links. The data folder is the mount source of the running container. Neither it nor the recovery
    folder below it may be a link; backups and the removal of partial files go through the opened folder.
 2. **Running core.** Exactly one running container, named by its id and start time from here on. Its image, `/data`,
    configuration and port mounts must equal what the installed Compose files resolve to, else defer as
    `install_drift`. No container at all is [first provisioning](#first-provisioning). Any other state defers.
-3. **Image.** Pull by the digest from `image-index`, under one 20-minute budget. `AIRA_BUILD_SHA` must be the commit.
+3. **Image.** The updater pulled it. The installer gets its image id, and `--from` must be the image that runs, checked
+   under `deploy.lock`, else defer as `image_changed`. `AIRA_BUILD_SHA` must be the record's commit.
    Tag the running image `rollback-<hex>`, so nothing can remove it. Containers are always checked by image id, never
    by tag.
 4. **Room.** Free disk must cover two database copies plus twice the core's own stop threshold, else defer as
@@ -870,7 +1012,7 @@ that never became ready has used no attempt of a job.
 
 ### Switch
 
-7. **Idle.** Wait up to `AIRA_WAIT_FOR_IDLE_MS` (default 120000) for zero active turns. An unknown count is not zero.
+7. **Idle.** Wait up to two minutes (`DEFAULT_WAIT_FOR_IDLE_MS`) for zero active turns. An unknown count is not zero.
 8. **Arm the guard.** Write the journal, then start the [guard](#guard-and-recovery), before the first command that
    affects the running core.
 9. **Freeze and look.** Check the image, mounts and ports again. Pause the exact container. Read its database for
@@ -892,14 +1034,17 @@ that never became ready has used no attempt of a job.
     `deployed_host_files_failed`; the new core stays. Each unit gets back the exact state word of `is-enabled`, so a
     runtime enablement stays a runtime one. The restore is read back: if a file or unit still differs, the reason is
     `restore_incomplete` and an owner must look.
-14. **Finish.** Check the site. Keep the previous image, remove older ones, append one line to `deploys.jsonl` and
-    report to ntfy. A site that does not answer is `deployed_site_failed`: an alert for the owner, not a rollback.
+14. **Finish.** Check the site. Keep the previous image, remove older ones and append one line to `deploys.jsonl`. A
+    site that does not answer is `deployed_site_failed`: a line in the output, not a rollback.
+
+`--finish --install <folder>` settles an open journal and, when the committed release runs, repeats steps 13 and 14
+without the removal of images. It never pulls, switches or goes on to a deploy.
 
 **If the new core is not ready in step 11,** list the containers and probe the port in the same look. A ready answer
 commits it. If the listing fails, keep the journal and end as `rollback_failed`: an unknown core is never given up. Only
 a look that succeeded and a probe that failed give it up. Then remove that exact container, confirm that it is gone,
 restore the files of step 10, and create, look and start the previous version. It counts only when that container
-answers. The previous version is left running even when it is slow. `AIRA_HEALTH_TIMEOUT_MS` from the kill covers the
+answers. The previous version is left running even when it is slow. One minute (`DEFAULT_HEALTH_TIMEOUT_MS`) from the kill covers the
 rollback and its start; after it the outcome is `rollback_failed`. A kill that has not taken effect is sent again by the
 rollback. The frozen core is never thawed after the `killing` phase. No data is restored: a migration keeps the previous
 release working. See [Persistence](storage.md#migrations).
@@ -928,7 +1073,7 @@ Every start of a core in the switch, the rollback, the repair, provisioning and 
 3. `docker start <id>`. A failed start is not repeated on that container, because Docker then runs it without its
    published port. After a start without a clear answer nothing is removed until a listing succeeded, and a container
    that runs with its port is treated as started: it keeps the rest of its window. Else it is removed, and steps 1 to 3
-   run again while the port is not yet free. No retry begins after the deadline. The head of `main` is read before every
+   run again while the port is not yet free. No retry begins after the deadline. The target of step 1 is read before every
    retry of the public start, and before every start of the repair and of provisioning.
 
 `docker compose create` runs with `--no-recreate`, so a create that the daemon finishes late leaves a container that is
@@ -953,10 +1098,11 @@ giving it up and creating the previous one, and 5 for the previous version's sta
   start, when the listing fails after the window, or when the deploy dies and the guard or the next deploy recovers.
   Nothing is killed to keep the budget.
 - **Outside the budget:** the core is frozen before the kill, for a backup of at most 5 seconds and two reads of the
-  head of at most 3 seconds each. The port accepts connections then, and answers none.
+  target of at most 3 seconds each. The port accepts connections then, and answers none.
 
-**Notifications** are collected and sent after the outcome and the lock release, so none delays a start. A
-notification that fails or hangs changes nothing.
+**No messages.** Nothing is sent anywhere. Alerts are lines in the installer's output and the unit's journal, written
+after the outcome and the lock release. Nobody is told when a host waits or fails: `aira update status` and
+`aira status` show it.
 
 ### Open Work
 
@@ -1024,8 +1170,8 @@ joins that network, and a deploy never touches that project or takes the core's 
   be read, it is unpaused and the journal is kept. A condemned container is never unpaused. The core writes
   `core.accepting` before it opens its port. A log over 1 MB counts as unread, because Docker rotates logs. The previous
   version is never killed. What is left: a line that Docker loses would make a core that took work look unused.
-- The next deploy finds an open journal before it does anything else. A committed one is closed. Otherwise it does what
-  the guard does, and stops as `recovered` or `rollback_failed`. Only this path reports to ntfy; the guard cannot.
+- The next run finds an open journal before it does anything else. A committed one is closed. Otherwise it does what
+  the guard does, and stops as `recovered` or `rollback_failed`.
 - A journal is private, holds a hash for each file it covers, and is opened without following links. Its kind, `switch`
   or `provision`, fixes its fields. One that is incomplete, mismatched or names an unexpected path is refused, and
   deploys stop until an owner looks.
@@ -1036,7 +1182,7 @@ joins that network, and a deploy never touches that project or takes the core's 
 
 ### First Provisioning
 
-With no container and no database, there is nothing to protect. Install the files, check the head of `main`, start the
+With no container and no database, there is nothing to protect. Install the files, check the target, start the
 version and check it. The data folder that Compose resolves must hold no database, else the run ends as
 `unsafe_install`, and the image it resolves must be the staged one. If the process dies, the next run adopts a running container of the recorded image once it
 answers ready. One that never answers is left, as `rollback_failed`. It is never killed. A dead run that left no running
@@ -1053,17 +1199,16 @@ container is cleaned up: its containers and files are removed, and nothing is st
 - While the legacy photo route is on, defer as `photo_route_active` unless a
   [corrected gateway helper is live](#corrected-gateway-helper-evidence). An older helper drops every message of an
   authorized sender that arrives while the core does not answer, not only a photo request. The owner can accept that
-  loss with `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
-- Never rerun an old deploy job. A run from before this contract executes its own old script.
+  loss only with `--accept-photo-loss` on an attended `apply`.
 - Logs name a failed command and its exit code, or a fixed category, never its output.
-- **The repository is public.** The runner takes only the `deploy` job, only on a push to `main`, inside the
-  `production` environment and the `aira-deploy` concurrency group. Outside workflows need the owner's approval to run.
-- The user timer follows release tags and shares the `flock`. It does nothing while the journal of an interrupted deploy
-  exists: with no core running it could not tell that `main` manages the host.
+- A host that waits, fails or is down after a failed rollback is noticed only by someone who looks.
+- For `rollback_failed`, the owner stops the core with `docker compose -f ~/aira/compose.yml stop aira` and runs
+  `aira update run`.
 
-**The rehearsal command** is `bun tests/install/host-upgrade.ts --image <running image>`. It runs the real script
-against disposable containers under constant synthetic traffic, kills it at the worst points, and fails when a message
-is lost, repeated or answered twice. The model, the owner service, `systemctl` and the head of `main` are fakes.
+**The rehearsal command** is `bun tests/install/host-upgrade.ts --candidate <release image>`. It runs the installer and the
+updater unpacked from that image against disposable containers under constant synthetic traffic, kills them at the worst
+points, and fails when a message is lost, repeated or answered twice. The model, the owner service, `systemctl`, the
+published releases and their signature are fakes.
 
 #### Corrected Gateway Helper Evidence
 

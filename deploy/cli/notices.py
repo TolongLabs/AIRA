@@ -715,6 +715,7 @@ def add_parser(update_parser, globals_):
     entries["pin"].add_argument("version", nargs="?")
     entries["pin"].add_argument("--clear", action="store_true")
     entries["snooze"].add_argument("days", type=int, choices=SNOOZE_DAYS)
+    return actions
 
 
 def _act(action, args, home):

@@ -1,0 +1,811 @@
+"""Host-managed updates (docs/trd/deployment.md#host-updater), host stdlib only.
+
+One user timer runs ``aira update run``: recover first, then find the next release, check it and run the installer
+that its image carries. The state, every hold and its reason are in ``<install>/updater/auto.json``. Nothing is sent
+to anyone.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+from . import compose, install, notices
+from .result import CommandError, conflict_error, error_envelope, ok_envelope, operational_error
+
+COMMANDS = ("run", "status", "on", "off", "apply", "bootstrap")
+IMAGE = "ghcr.io/tolonglabs/aira"
+HOST_LABEL = "io.tolonglabs.aira.host"
+FIND = "dist/scripts/updater/find.js"
+UNIT_PREFIX = "aira-update-"
+VERIFIER_TAG = "aira-updater:verifier-"
+CONTAINER = ("run", "--rm", "--pull", "never", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL")
+INSTALLER_S = 45 * 60
+DOCKER_WAIT_S = 120
+FIND_S = 120
+FOLLOW_S = 100 * 60
+TRIES = 3
+DELAY_S = 3600
+VERSION_RE = re.compile(r"v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+ENV_KEYS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_CONFIG_HOME",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
+
+
+def _refuse(code, message, recovery=""):
+    return conflict_error(code, message, stage="update", recovery=recovery)
+
+
+def _env():
+    """A short list of variables, with this user's own manager and no caller's session bus."""
+    env = {key: os.environ[key] for key in ENV_KEYS if key in os.environ}
+    env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+    return env
+
+
+def _docker(args, timeout_s=30):
+    try:
+        code, out, _ = compose.run(["docker", *args], timeout_s=timeout_s, env=_env())
+    except compose.RunError:
+        return -1, ""
+    return code, out.strip()
+
+
+def _out(args, timeout_s=30):
+    code, out = _docker(args, timeout_s)
+    if code != 0:
+        raise operational_error("docker_unreachable", "A Docker command failed.", "update", "Run aira doctor.", True)
+    return out
+
+
+def _systemctl(*args):
+    try:
+        code, out, _ = compose.run(["systemctl", "--user", *args], timeout_s=30, env=_env())
+    except compose.RunError:
+        return False, ""
+    return code == 0, out.strip()
+
+
+def _lingering():
+    try:
+        _, out, _ = compose.run(["loginctl", "show-user", str(os.getuid()), "--property=Linger"], timeout_s=10,
+                                env=_env())
+    except compose.RunError:
+        return False
+    return out.strip() == "Linger=yes"
+
+
+# --- Files ----------------------------------------------------------------------------------------------------------
+
+def folder(home):
+    return home / "updater"
+
+
+def _private(path):
+    try:
+        return json.loads(install.read_owned_text(path, 4 * 1024 * 1024))
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        raise _refuse("config_invalid", f"{path.name} cannot be read.", "Inspect it before anything else.") from None
+
+
+def _write(path, value):
+    install.atomic_write_text(path, json.dumps(value, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def load(home):
+    state = _private(folder(home) / "auto.json")
+    return {"schemaVersion": 1, "installId": uuid.uuid4().hex, "verifier": None, "attempt": None, "finish": None,
+            "tries": {}, "rejected": {}, "held": {}, "records": {}, "hold": None, "notBefore": None, "last": None,
+            "lastCheck": None, "afterwards": None, **(state or {})}
+
+
+def save(home, state):
+    install.ensure_private_dir(folder(home))
+    _write(folder(home) / "auto.json", state)
+
+
+def _journal(home):
+    return os.path.lexists(home / "deploy-journal.json")
+
+
+def _outcome(home):
+    try:
+        return _private(home / "deploy-outcome.json")
+    except CommandError:
+        return None
+
+
+def _consume(home):
+    (folder(home) / "request.json").unlink(missing_ok=True)
+
+
+class _Lock(install.DeployLock):
+    """Held for a whole run, and handed to the installer, so that no other run acts while it lives."""
+
+    def __init__(self, home):
+        super().__init__(home)
+        install.ensure_private_dir(folder(home))
+        self.path = folder(home) / "auto.lock"
+
+
+def _current(home):
+    link = folder(home) / "current"
+    return Path(os.readlink(link)) if link.is_symlink() else None
+
+
+def _point(home, tree):
+    temporary = folder(home) / "current.tmp"
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(tree)
+    os.replace(temporary, folder(home) / "current")
+    install.fsync_dir(folder(home))
+
+
+# --- The running core and the releases -------------------------------------------------------------------------------
+
+def _running(home):
+    """The install's one container, or None."""
+    labels = ("service=aira", f"project.working_dir={home}", "oneoff=False")
+    filters = [word for label in labels for word in ("--filter", f"label=com.docker.compose.{label}")]
+    ids = _out(["ps", "-a", "-q", "--no-trunc", *filters]).split()
+    if len(ids) != 1:
+        return None
+    image, ref, status = (json.loads(line) for line in _out(
+        ["inspect", "--format", "{{json .Image}}\n{{json .Config.Image}}\n{{json .State.Status}}", ids[0]]
+    ).split("\n"))
+    return {"imageId": image, "ref": ref, "running": status == "running"}
+
+
+def _installed(core):
+    tag = core["ref"].rpartition(":")[2]
+    digests = json.loads(_out(["image", "inspect", "--format", "{{json .RepoDigests}}", core["imageId"]])) or []
+    return {"version": tag[1:] if VERSION_RE.fullmatch(tag) else None,
+            "digests": [d.partition("@")[2] for d in digests if d.startswith(IMAGE + "@")]}
+
+
+def find(image_id, request):
+    """Ask the release check inside the verified image. It gets no mount and no variable of the install."""
+    name = f"aira-find-{os.getpid()}"
+    argv = ["docker", *CONTAINER, "-i", "--name", name, image_id, "node", FIND, "find"]
+    try:
+        done = subprocess.run(argv, input=json.dumps(request), capture_output=True, text=True, timeout=FIND_S,
+                              env=_env(), check=False)
+        answer = json.loads(done.stdout.strip().split("\n")[-1])
+        if answer["result"] in ("up_to_date", "candidate", "hold", "pending", "unavailable"):
+            return answer
+    except subprocess.TimeoutExpired:
+        _docker(["rm", "-f", name])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {"result": "unavailable", "reason": "check_failed"}
+
+
+def _pull(digest):
+    ref = f"{IMAGE}@{digest}"
+    deadline = time.monotonic() + compose.DOCKER_PULL_BUDGET_MS / 1000
+    for attempt in range(compose.DOCKER_PULL_ATTEMPTS):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        first = compose.DOCKER_PULL_FIRST_ATTEMPT_MS / 1000
+        if _docker(["pull", ref], min(first, left) if attempt == 0 else left)[0] == 0:
+            return ref
+    raise operational_error("image_pull_failed", "The release image could not be pulled.", "update",
+                            "Check Docker and registry access.", True)
+
+
+def _checked_image(digest, commit=None):
+    """The image id of the pulled release, or the reason it cannot be installed by this updater."""
+    ref = _pull(digest)
+    image_id, labels, env, digests = (json.loads(line) for line in _out(
+        ["image", "inspect", "--format",
+         "{{json .Id}}\n{{json .Config.Labels}}\n{{json .Config.Env}}\n{{json .RepoDigests}}", ref]).split("\n"))
+    if (labels or {}).get(HOST_LABEL) != "1":
+        return None, "label"
+    if f"{IMAGE}@{digest}" not in (digests or []) or (commit and f"AIRA_BUILD_SHA={commit}" not in (env or [])):
+        return None, "wrong_image"
+    return image_id, None
+
+
+# --- Trees -----------------------------------------------------------------------------------------------------------
+
+def _sync(tree):
+    for path, folders, files in os.walk(tree):
+        for name in files:
+            file = os.path.join(path, name)
+            if os.path.islink(file):
+                continue
+            fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        install.fsync_dir(path)
+
+
+def _tree(home, tag, image_id):
+    """`/app/host/` and the image's own node, in `updater/trees/<tag>/`, written through to disk."""
+    trees = folder(home) / "trees"
+    install.ensure_private_dir(trees)
+    tree = trees / tag
+    mark = tree / ".image"
+    if mark.is_file() and mark.read_text(encoding="utf-8") == image_id:
+        return tree
+    if tree == _current(home):
+        raise _refuse("tree_in_use", "The updater's own tree holds another image of this version.")
+    shutil.rmtree(tree, ignore_errors=True)
+    staging = Path(tempfile.mkdtemp(prefix=".tree-", dir=trees))
+    container = _out(["create", image_id])
+    try:
+        _out(["cp", f"{container}:/app/host/.", str(staging)], 300)
+        _out(["cp", f"{container}:/usr/local/bin/node", str(staging / "node")], 300)
+    finally:
+        _docker(["rm", "-f", container])
+    (staging / ".image").write_text(image_id, encoding="utf-8")
+    _sync(staging)
+    staging.rename(tree)
+    install.fsync_dir(trees)
+    install.fsync_dir(folder(home))
+    return tree
+
+
+def _prune(home, state, newest):
+    """The updater's tree and the newest one, and what an open attempt names."""
+    keep = {_current(home), newest, *(Path(entry["tree"]) for entry in (state["attempt"], state["finish"]) if entry)}
+    for tree in (folder(home) / "trees").iterdir():
+        if tree not in keep:
+            shutil.rmtree(tree, ignore_errors=True)
+
+
+def _adopt(home, state, attempt):
+    """After a complete install: the updater and the verifier move only when the new ones pass their self-test."""
+    tree, image_id = Path(attempt["tree"]), attempt["imageId"]
+    passed = _docker([*CONTAINER, "--network", "none", image_id, "node", FIND, "self-test"], FIND_S)[0] == 0
+    if passed:
+        argv = [sys.executable, "-I", "-B", str(tree / "aira"), "--home", str(home), "update", "status", "--json"]
+        try:
+            passed = compose.run(argv, timeout_s=60, env=_env())[0] == 0
+        except compose.RunError:
+            passed = False
+    state["selfTest"] = None if passed else attempt["version"]
+    if passed:
+        state["verifier"] = {"imageId": image_id, "digest": attempt["digest"], "version": attempt["version"]}
+        save(home, state)
+        _point(home, tree)
+        _docker(["image", "tag", image_id, VERIFIER_TAG + state["installId"]])
+    _prune(home, state, tree)
+
+
+# --- The installer ---------------------------------------------------------------------------------------------------
+
+def installer_command(tree):
+    return [str(tree / "node"), str(tree / "scripts" / "deploy-host.js")]
+
+
+def _install(home, tree, args, lock_fd):
+    """Run the tree's installer under a limit that outlives this process. Its result line, or None."""
+    log = folder(home) / "installer.log"
+    command = ["python3", "-I", "-S", str(tree / "scripts" / "updater" / "limit.py"), str(INSTALLER_S),
+               *installer_command(tree), *args, "--install", str(home)]
+    with open(log, "wb") as output:
+        os.fchmod(output.fileno(), 0o600)
+        try:
+            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=_env(),
+                             pass_fds=(lock_fd,), start_new_session=True).wait()
+        except OSError:
+            return None
+    text = log.read_text(encoding="utf-8", errors="replace")
+    try:
+        sys.stderr.write(text)
+    except OSError:
+        pass
+    for line in reversed(text.split("\n")):
+        if line.startswith('{"action"'):
+            try:
+                return json.loads(line)
+            except ValueError:
+                break
+    return None
+
+
+# --- One run ---------------------------------------------------------------------------------------------------------
+
+def _last(state, result, reason=None, version=None, request=None):
+    state["last"] = {"at": int(time.time()), "result": result, "reason": reason, "version": version,
+                     "requestId": request}
+    return state["last"]
+
+
+def _success(home, state, attempt):
+    version = attempt["version"]
+    state.update(attempt=None, finish=None, hold=None, notBefore=None,
+                 afterwards={"version": version, "lines": attempt["afterwards"]})
+    state["tries"].pop(version, None)
+    state["rejected"].pop(version, None)
+    state["held"].pop(attempt["digest"], None)
+    if attempt.get("leaving"):
+        state["rejected"][attempt["leaving"]] = "left_by_owner"
+    save(home, state)
+    _adopt(home, state, attempt)
+
+
+def _settle(home, state, result):
+    """What became of the open attempt, from the durable outcome, the journal and the image that runs."""
+    attempt = state["attempt"]
+    version, request = attempt["version"], attempt.get("requestId")
+    outcome = _outcome(home) or {}
+    action, reason = outcome.get("action"), outcome.get("reason")
+
+    def note(label, why=reason):
+        return _last(state, label, why, version, request)
+
+    if _journal(home) or (result or {}).get("reason") == "locked" or reason == "locked":
+        return note("open", "locked" if reason == "locked" else "journal_open")
+    core = _running(home)
+    if action == "deferred":
+        state["tries"][version] = max(0, state["tries"].get(version, 1) - 1)
+        state.update(attempt=None, notBefore=int(time.time()) + DELAY_S)
+        return note("deferred")
+    if core and core["running"] and core["imageId"] == attempt["imageId"]:
+        if action == "deployed":
+            note("deployed", None)
+            return _success(home, state, attempt)
+        state.update(attempt=None, finish={**attempt, "tries": 0}, hold=None)
+        return note("committed", "host_work_incomplete")
+    if not core or not core["running"]:
+        return note("open", "service_not_running")
+    state["attempt"] = None
+    if action == "failed":
+        if state["tries"].get(version, 0) >= TRIES:
+            state["rejected"][version] = reason or "failed"
+        return note("failed")
+    state["rejected"][version] = "rolled_back" if action == "rolled_back" else "interrupted"
+    return note(state["rejected"][version])
+
+
+def _recover(home, state, lock_fd, request):
+    attempt = state["attempt"]
+    result = None
+    if _journal(home):
+        tree = Path(attempt["tree"]) if attempt else _current(home)
+        if not tree:
+            raise _refuse("repair_required", "A deploy journal exists and no updater tree does.",
+                          "Run aira update bootstrap.")
+        result = _install(home, tree, ["--finish"], lock_fd)
+    if attempt:
+        _settle(home, state, result)
+    else:
+        _last(state, (result or {}).get("action", "recovery_failed"), (result or {}).get("reason"))
+    if _journal(home):
+        state["last"]["reason"] = (result or {}).get("reason") or state["last"]["reason"]
+        if request:
+            state["last"].update(result="repair_required", requestId=request["id"])
+            _consume(home)
+    save(home, state)
+
+
+def _complete(home, state, lock_fd):
+    """The rest of a committed release, on up to three runs."""
+    entry = state["finish"]
+    result = _install(home, Path(entry["tree"]), ["--finish"], lock_fd) or {}
+    action = result.get("action")
+    if result.get("reason") == "locked":
+        _last(state, "open", "locked", entry["version"])
+    elif action == "deployed":
+        _last(state, "deployed", None, entry["version"])
+        _success(home, state, entry)
+    elif action == "recovered":
+        state["finish"] = None
+        _last(state, "superseded", None, entry["version"])
+    else:
+        entry["tries"] += 1
+        if entry["tries"] >= TRIES:
+            state["hold"] = {"reason": "host_work_incomplete", "version": entry["version"]}
+        _last(state, "committed", "host_work_incomplete", entry["version"])
+    save(home, state)
+
+
+def _hold(state, reason, version, lines=None):
+    state["hold"] = {"reason": reason, "version": version, **({"lines": lines} if lines else {})}
+
+
+def _discover(home, state, lock_fd, request):
+    asked = request["id"] if request else None
+
+    def end(result, reason=None, version=None):
+        _last(state, result, reason, version, asked)
+        if request:
+            _consume(home)
+        save(home, state)
+
+    def held(reason, version, lines=None):
+        _hold(state, reason, version, lines)
+        end("hold", reason, version)
+
+    core = _running(home)
+    if not core or not core["running"]:
+        return end("hold", "service_not_running")
+    verifier = state["verifier"]
+    if not verifier or _docker(["image", "inspect", "--format", "{{.Id}}", verifier["imageId"]])[0] != 0:
+        return held("verifier_missing", None)
+    question = {"installed": _installed(core), "records": state["records"],
+                **({"target": request["version"]} if request else {})}
+
+    def ask():
+        answer = find(verifier["imageId"], question)
+        state["records"].update(answer.pop("records", None) or {})
+        state["held"].update(answer.get("held") or {})
+        return answer
+
+    answer = ask()
+    version = answer.get("tag") or (answer.get("version") and "v" + answer["version"])
+    if answer["result"] != "unavailable":
+        state["lastCheck"] = int(time.time())
+    if answer["result"] == "up_to_date":
+        state["hold"] = None
+        return end("up_to_date", None, version)
+    if answer["result"] in ("pending", "unavailable"):
+        return end(answer["result"], answer.get("reason"), version)
+    if answer["result"] == "hold":
+        return held(answer.get("reason"), version)
+    digest = answer["digest"]
+    if request:
+        if request.get("digest") and request["digest"] != digest:
+            return end("refused", "digest_mismatch", version)
+        if not answer["follows"] and not request["acceptGap"]:
+            return end("refused", "gap", version)
+    elif version in state["rejected"]:
+        return held("rejected", version)
+    elif state["held"].get(digest) or answer.get("manual"):
+        return held("manual", version, state["held"].get(digest) or answer["manual"])
+
+    image_id, refusal = _checked_image(digest, answer["commit"])
+    if refusal:
+        return held(refusal, version)
+    # From here the release's code may run, so the answer must still be the same, to the byte.
+    if ask() != answer:
+        return end("deferred", "release_changed", version)
+    tree = _tree(home, version, image_id)
+    record = tree / "release.json"
+    install.atomic_write_text(record, answer["record"])
+    (home / "deploy-outcome.json").unlink(missing_ok=True)
+    leaving = question["installed"]["version"]
+    older = leaving and [int(n) for n in answer["version"].split(".")] < [int(n) for n in leaving.split(".")]
+    state["tries"][version] = state["tries"].get(version, 0) + 1
+    state["attempt"] = {"version": version, "digest": digest, "imageId": image_id, "from": core["imageId"],
+                        "tree": str(tree), "startedAt": int(time.time()), "afterwards": answer["afterwards"],
+                        "requestId": asked, "leaving": "v" + leaving if older else None}
+    if request:
+        state["rejected"].pop(version, None)
+    save(home, state)
+    _consume(home)
+    result = _install(home, tree, [
+        "--release", str(record), "--image-id", image_id, "--from", core["imageId"],
+        "--record-url", answer["recordUrl"],
+        *(["--accept-photo-loss"] if request and request.get("acceptPhotoLoss") else []),
+    ], lock_fd)
+    _settle(home, state, result)
+    save(home, state)
+
+
+def run_once(home):
+    """One run of the unit. Returns the state's last result."""
+    lock = _Lock(home)
+    try:
+        lock.acquire(timeout_s=0)
+    except CommandError:
+        return {"result": "busy", "reason": None}
+    try:
+        deadline = time.monotonic() + DOCKER_WAIT_S
+        while _docker(["version", "--format", "{{.Server.Version}}"])[0] != 0:
+            if time.monotonic() >= deadline:
+                raise operational_error("docker_unreachable", "Docker did not answer.", "update", "Run aira doctor.",
+                                        True)
+            time.sleep(5)
+        state = load(home)
+        request = _private(folder(home) / "request.json")
+        # Recovery comes first, needs no network and happens also while paused.
+        if _journal(home) or state["attempt"]:
+            _recover(home, state, lock.fd, request)
+        elif state["finish"] and state["finish"]["tries"] < TRIES and not request:
+            _complete(home, state, lock.fd)
+        elif not request and os.path.lexists(folder(home) / "auto.off"):
+            return {"result": "paused", "reason": None}
+        elif not request and (state["notBefore"] or 0) > time.time():
+            return {"result": "waiting", "reason": None}
+        else:
+            try:
+                _discover(home, state, lock.fd, request)
+            except CommandError as err:
+                # The reason stays visible, and an attended run ends instead of being started again.
+                state = load(home)
+                _last(state, "failed", err.code, None, request and request["id"])
+                _consume(home)
+                save(home, state)
+                raise
+        return load(home)["last"]
+    finally:
+        lock.release()
+
+
+# --- Units and attended runs -----------------------------------------------------------------------------------------
+
+def _unit(state):
+    return UNIT_PREFIX + state["installId"]
+
+
+def _write_units(home, state):
+    """The two units are written once and never change; only `updater/current` does."""
+    units = notices._unit_dir()
+    service, timer = units / (_unit(state) + ".service"), units / (_unit(state) + ".timer")
+    if os.path.lexists(service) and not notices._ours(service, home):
+        raise _refuse("install_ambiguous", "A unit with this installation id names another folder.")
+    words = (sys.executable, str(folder(home) / "current" / "aira"), "--home", str(home), "update", "run")
+    units.mkdir(parents=True, exist_ok=True, mode=0o700)
+    install.atomic_write_text(service, (
+        "[Unit]\nDescription=AIRA updater\nConditionUser=!root\nStartLimitIntervalSec=0\n\n"
+        "[Service]\nType=oneshot\nKillMode=process\nTimeoutStartSec=90min\nRestart=on-abnormal\nRestartSec=60\n"
+        f"ExecStart={' '.join(notices._quote(word) for word in words)}\n"))
+    install.atomic_write_text(timer, (
+        "[Unit]\nDescription=AIRA updater schedule\n\n"
+        "[Timer]\nOnStartupSec=1min\nOnCalendar=*:0/15\n\n"
+        "[Install]\nWantedBy=timers.target\n"))
+
+
+def _enable(state):
+    if not (_systemctl("daemon-reload")[0] and _systemctl("enable", "--now", _unit(state) + ".timer")[0]):
+        raise _refuse("user_manager_unavailable", "The updater timer could not be enabled.",
+                      "Check the systemd user manager of this account.")
+
+
+def _require_lingering():
+    if not _lingering():
+        raise _refuse("lingering_required", "Without lingering nothing runs after a boot.",
+                      "Run loginctl enable-linger for this account.")
+
+
+def _require_updater(home, state):
+    service = notices._unit_dir() / (_unit(state) + ".service")
+    if not _current(home) or not service.is_file():
+        raise _refuse("not_enrolled", "This installation has no updater yet.", "Run aira update bootstrap.")
+
+
+def _follow(home, state, request):
+    """Start the unit, so that an attended run has the same recovery, and follow its state to the end."""
+    unit = _unit(state) + ".service"
+    deadline = time.monotonic() + FOLLOW_S
+    idle = 0
+    while time.monotonic() < deadline:
+        last = load(home)["last"]
+        if last and last["requestId"] == request["id"]:
+            return last
+        active = _systemctl("is-active", unit)[1] in ("active", "activating")
+        pending = (_private(folder(home) / "request.json") or {}).get("id") == request["id"]
+        idle = 0 if active else idle + 1
+        if not active and (pending or idle == 1):
+            _systemctl("start", "--no-block", unit)
+        if idle > 90:
+            break
+        time.sleep(2)
+    raise operational_error("update_unfinished", "The update has no result yet.", "update",
+                            "Run aira update status; the timer recovers it.", True)
+
+
+def _request(home, command, version, **more):
+    request = {"id": uuid.uuid4().hex, "command": command, "version": version, "acceptGap": False,
+               "acceptPhotoLoss": False, **more}
+    _write(folder(home) / "request.json", request)
+    return request
+
+
+def _version(value):
+    if not VERSION_RE.fullmatch(value or ""):
+        raise _refuse("invalid_args", "Give one version as vX.Y.Z.")
+    return value
+
+
+GAP_WARNING = ("A migration only promises that the previous release still runs. If this update fails after its "
+               "migration, AIRA may be down until you restore a backup.")
+
+
+def apply(home, version, accept_gap, accept_photo_loss):
+    state = load(home)
+    _require_updater(home, state)
+    save(home, state)
+    request = _request(home, "apply", _version(version), acceptGap=accept_gap, acceptPhotoLoss=accept_photo_loss)
+    return _follow(home, state, request)
+
+
+def bootstrap(home, version, digest):
+    """Enrol an install that has no updater: verify by the typed digest, unpack, write the units paused, then install."""
+    _version(version)
+    if not DIGEST_RE.fullmatch(digest or ""):
+        raise _refuse("invalid_args", "Give the verified digest as sha256:<64 hex>.")
+    _require_lingering()
+    lock = _Lock(home)
+    lock.acquire()
+    try:
+        state = load(home)
+        if state["attempt"]:
+            raise _refuse("repair_required", "An update is open.", "Run aira update run.")
+        core = _running(home)
+        if not core or not core["running"]:
+            raise _refuse("service_stopped", "The service is not running.", "Start it, then retry.")
+        image_id, refusal = _checked_image(digest)
+        if refusal:
+            raise _refuse(refusal, "This image cannot be installed by this updater.")
+        answer = find(image_id, {"installed": _installed(core), "target": version, "records": {}})
+        if answer["result"] != "candidate" or answer["digest"] != digest:
+            reason = answer.get("reason") or "digest_mismatch"
+            raise _refuse("release_unverified", f"The release record did not verify ({reason}).")
+        tree = _tree(home, version, image_id)
+        state["verifier"] = {"imageId": image_id, "digest": digest, "version": version}
+        save(home, state)
+        _point(home, tree)
+        _docker(["image", "tag", image_id, VERIFIER_TAG + state["installId"]])
+        _write_units(home, state)
+        _write(folder(home) / "auto.off", {})
+        request = _request(home, "bootstrap", version, digest=digest, acceptGap=True)
+        _enable(state)
+    finally:
+        lock.release()
+    return _follow(home, state, request)
+
+
+def on(home):
+    _require_lingering()
+    state = load(home)
+    if not _current(home):
+        raise _refuse("not_enrolled", "This installation has no updater yet.", "Run aira update bootstrap.")
+    _write_units(home, state)
+    _enable(state)
+    (folder(home) / "auto.off").unlink(missing_ok=True)
+
+
+def off(home):
+    """Pause. Recovery keeps running. Returns whether an update is under way."""
+    install.ensure_private_dir(folder(home))
+    _write(folder(home) / "auto.off", {})
+    lock = _Lock(home)
+    try:
+        lock.acquire(timeout_s=0)
+    except CommandError:
+        return True
+    lock.release()
+    return False
+
+
+# --- Report ----------------------------------------------------------------------------------------------------------
+
+def _next_command(state):
+    hold = state["hold"]
+    if not hold:
+        return None
+    if hold["reason"] == "gap" and hold["version"]:
+        return f"aira update apply {hold['version']} --accept-gap"
+    if hold["reason"] in ("manual", "rejected") and hold["version"]:
+        return f"aira update apply {hold['version']}"
+    return "aira update status"
+
+
+def status(home):
+    """What the owner sees. Asks the local Docker and user manager; sends nothing."""
+    state = load(home)
+    unit = _unit(state) + ".timer"
+    try:
+        core = _running(home)
+        installed = core["ref"].rpartition(":")[2] if core else None
+    except CommandError:
+        installed = None
+    attempt = state["attempt"]
+    return {
+        "installed": installed,
+        "paused": os.path.lexists(folder(home) / "auto.off"),
+        "timer": {"enabled": _systemctl("is-enabled", unit)[1] or "unknown",
+                  "active": _systemctl("is-active", unit)[1] or "unknown"},
+        "updater": (state["verifier"] or {}).get("version"),
+        "lastRun": state["last"],
+        "lastGoodCheck": state["lastCheck"],
+        "attempt": attempt and {"version": attempt["version"],
+                                "ageSeconds": max(0, int(time.time()) - attempt["startedAt"])},
+        "unfinished": state["finish"] and state["finish"]["version"],
+        "hold": state["hold"],
+        "next": _next_command(state),
+        "rejected": state["rejected"],
+        "afterwards": state["afterwards"],
+        "selfTestFailed": state.get("selfTest"),
+    }
+
+
+def on_status(home, warnings):
+    """`aira status`: say when the updater waits or failed. Never fails status."""
+    if not os.path.lexists(folder(home) / "auto.json"):
+        return
+    try:
+        state = load(home)
+    except (CommandError, OSError, ValueError):
+        warnings.append("The updater state cannot be read; see aira update status.")
+        return
+    if _journal(home):
+        warnings.append("An update is not settled; see aira update status.")
+    elif state["hold"]:
+        warnings.append(f"Updates wait ({state['hold']['reason']}); see aira update status.")
+
+
+# --- Command ---------------------------------------------------------------------------------------------------------
+
+def add_parsers(actions, globals_):
+    helps = {"run": "The timer's entry: recover, else install the next release.",
+             "status": "Show the timer, the last run and any hold.", "on": "Resume automatic updates.",
+             "off": "Pause automatic updates.", "apply": "Install one release now.",
+             "bootstrap": "Enrol a host-managed installation."}
+    for name, text in helps.items():
+        parser = actions.add_parser(name, help=text)
+        globals_(parser, True)
+        if name in ("apply", "bootstrap"):
+            parser.add_argument("version")
+        if name == "apply":
+            parser.add_argument("--accept-gap", action="store_true", help="Go over a gap, or backwards.")
+            parser.add_argument("--accept-photo-loss", action="store_true",
+                                help="Accept that a photo route without a holding helper drops messages.")
+        if name == "bootstrap":
+            parser.add_argument("--digest", required=True, help="The digest verified on another machine.")
+
+
+def _host(args):
+    """The folder of a host-managed install. Standalone installs keep `aira update`."""
+    home, _ = install.resolve_home(args.home)
+    manifest = install.read_manifest(home)
+    if manifest and manifest.mode == "standalone":
+        raise _refuse("capability_unavailable", "This is a standalone installation; it has its own update.",
+                      "Run aira update.")
+    if not manifest and not install.looks_like_install(home):
+        raise operational_error("not_installed", "No installation was selected.", "discover", "Select it with --home.")
+    install._mode(home, manifest)
+    install.check_owned(home, "installation")
+    return home
+
+
+def run(args, op):
+    home = _host(args)
+    command = args.update_command
+    warnings, last = [], None
+    if command == "run":
+        last = run_once(home)
+    elif command == "apply":
+        if args.accept_gap:
+            warnings.append(GAP_WARNING)
+            sys.stderr.write(GAP_WARNING + "\n")
+        last = apply(home, args.version, args.accept_gap, args.accept_photo_loss)
+    elif command == "bootstrap":
+        last = bootstrap(home, args.version, args.digest)
+        warnings.append("Automatic updates are paused; run aira update on when aira update status looks right.")
+    elif command == "on":
+        on(home)
+    elif command == "off" and off(home):
+        warnings.append("An update is under way; it finishes.")
+    report = status(home)
+    if last:
+        report["result"] = {key: last.get(key) for key in ("result", "reason", "version")}
+    failed = last and (last["result"] in ("rolled_back", "interrupted", "failed", "repair_required", "recovery_failed",
+                                          "rollback_failed", "open")
+                       or (command in ("apply", "bootstrap") and last["result"] != "deployed"))
+    if failed:
+        err = operational_error("update_not_installed",
+                                f"The update did not complete: {last['result']} {last.get('reason') or ''}".strip(),
+                                "update", "Run aira update status.")
+        result = error_envelope("update", op, err, warnings=warnings)
+    else:
+        result = ok_envelope("update", op, warnings=warnings)
+    result["updater"] = report
+    return result

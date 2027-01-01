@@ -25,6 +25,8 @@ RUN bun install --frozen-lockfile
 RUN bun run build
 # The owner site (docs/trd/site.md#serving-the-site), built here and served by the core under /app/.
 RUN cd site && bun install --frozen-lockfile && bun run build
+# What a host takes from this image to install it (docs/trd/deployment.md#release-image-payload).
+RUN node scripts/host-tree.mjs /repo/host
 
 # glibc onedir distributions; hashes match the pinned release's SHA2-256SUMS.
 FROM debian:bookworm-slim AS ytdlp
@@ -96,6 +98,7 @@ RUN set -eu; \
 FROM node:24-slim
 LABEL io.tolonglabs.aira.standalone-contract=1
 LABEL io.tolonglabs.aira.whatsapp-runtime=1
+LABEL io.tolonglabs.aira.host=1
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg fonts-noto-core fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ytdlp /opt/yt-dlp /opt/yt-dlp
@@ -115,6 +118,7 @@ COPY --from=build /repo/characters/example ./characters/example
 COPY --from=build /repo/config.yml ./config.yml
 COPY --from=build /repo/live/social.yml ./live/social.yml
 COPY --from=build /repo/site/dist ./site/dist
+COPY --from=build /repo/host ./host
 USER node
 VOLUME ["/data"]
 EXPOSE 9881

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { realOps } from '../../scripts/release/ops.js'
-import { BUDGET, CANDIDATE_TYPE, READY_TYPE } from '../../scripts/release/promote.js'
+import { ASSET, BUDGET, CANDIDATE_TYPE, READY_TYPE } from '../../scripts/release/promote.js'
 import { releaseNotesFile } from '../support/release-notes.js'
 import { tmpDir } from '../support/tmp.js'
 
@@ -65,10 +65,10 @@ function prepare(tagCommit: string) {
     'docs/releases/1.6.1.md': file,
     '.github/workflows/ci.yml': [
       'jobs:',
-      '  deploy:',
+      '  qa-deploy:',
       '    needs: [image-index]',
       '    steps:',
-      '      - run: bun scripts/deploy-host.ts --digest "${{ needs.image-index.outputs.digest }}"',
+      '      - run: bun tests/install/host-upgrade.ts --candidate "ghcr.io/tolonglabs/aira@${{ needs.image-index.outputs.digest }}"',
       ''
     ].join('\n')
   }
@@ -92,6 +92,18 @@ function prepare(tagCommit: string) {
     started_at: `2026-11-26T${start}:00Z`,
     completed_at: `2026-11-26T${end}:00Z`
   })
+  const prior = `sha256:${'9'.repeat(64)}`
+  const previous = {
+    version: '1.6.0',
+    tag: 'v1.6.0',
+    commit: later,
+    digest: prior,
+    predecessor: { version: '1.5.0', digest: prior },
+    operator: { manual: [], afterwards: [] }
+  }
+  const rehearsal = { name: `Rehearse from 1.6.0 ${prior}`, conclusion: 'success' }
+  const older = { tag_name: 'v1.6.0', draft: false, prerelease: false, body: '', assets: [{ name: ASSET }] }
+  const verifiedPrevious = [{ verificationResult: { statement: { predicate: previous } } }]
   const pull = {
     number: 9,
     merged_at: '2026-11-26T09:00:00Z',
@@ -107,13 +119,23 @@ function prepare(tagCommit: string) {
   ]
   const answers: [string, unknown][] = [
     ['compare/', { status: 'ahead' }],
+    ['matching-refs/tags/v1.6.0', [{ ref: 'refs/tags/v1.6.0', object: { type: 'commit', sha: later } }]],
     ['matching-refs', [{ ref: 'refs/tags/v1.6.1', object: { type: 'commit', sha: tagCommit } }]],
     ['releases/latest', release],
-    ['releases?', [[release]]],
+    ['releases?', [[release, older]]],
     ['git/ref/heads/main', { object: { type: 'commit', sha: later } }],
-    ['/jobs?', [{ total_count: 2, jobs: [job('image-index', '10:00', '10:01'), job('deploy', '10:02', '10:03')] }]],
+    [
+      '/jobs?',
+      [
+        {
+          total_count: 2,
+          jobs: [job('image-index', '10:00', '10:01'), { ...job('qa-deploy', '10:02', '10:03'), steps: [rehearsal] }]
+        }
+      ]
+    ],
     ['workflows/ci.yml/runs', [{ total_count: 1, workflow_runs: [run] }]],
     ['commits/', [pull]],
+    [`attestations/${prior}`, [{ attestations: [{}] }]],
     ['attestations/', [{ attestations: [] }]]
   ]
   const index = {
@@ -129,7 +151,8 @@ require('node:fs').appendFileSync(process.env.CALLS, process.argv[1].split('/').
 ${body}
 `
   const bin = {
-    gh: `if (args[0] === 'attestation') console.log(JSON.stringify(${JSON.stringify(verification)}))
+    gh: `if (args[0] === 'release') console.log(JSON.stringify(${JSON.stringify(previous)}))
+else if (args[0] === 'attestation') console.log(JSON.stringify(args[2].endsWith('${prior}') ? ${JSON.stringify(verifiedPrevious)} : ${JSON.stringify(verification)}))
 else console.log(JSON.stringify(${JSON.stringify(answers)}.find(([part]) => args.at(-1).includes(part))[1]))`,
     git: `if (args[0] === 'rev-parse') console.log('${'e'.repeat(40)}')
 else process.stdout.write(${JSON.stringify(files)}[args[1].split(':')[1]])`,
@@ -169,7 +192,13 @@ describe('release promotion workflow', () => {
     expect(result.stderr).toBe('')
     expect(result.exit).toBe(0)
     expect(result.output).toBe(`digest=${digest}\nsigned=false\n`)
-    expect(JSON.parse(result.read('candidate.json'))).toMatchObject({ tag: 'v1.6.1', commit: sha, digest })
+    expect(JSON.parse(result.read('candidate.json'))).toMatchObject({
+      tag: 'v1.6.1',
+      commit: sha,
+      digest,
+      predecessor: { version: '1.6.0' },
+      operator: { manual: [], afterwards: [] }
+    })
     expect(result.calls).toContain(`head_sha=${sha}`)
     expect(result.calls).not.toContain(later)
     expect(result.calls).not.toMatch(/release create|imagetools create/)

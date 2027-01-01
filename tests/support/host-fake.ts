@@ -287,7 +287,6 @@ export function createFake(overrides: Partial<Controls> = {}) {
   const config = (): DeployHostConfig => ({
     version: TARGET,
     commit: COMMIT,
-    digest: DIGEST,
     installDir,
     repoDir,
     waitForIdleMs: 6000,

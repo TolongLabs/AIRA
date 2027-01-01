@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from . import (
-    agents_cli, backup, compose, configure, diagnostics, hermes, hermes_versions,
+    agents_cli, auto, backup, compose, configure, diagnostics, hermes, hermes_versions,
     install, launcher, login, notices, operations, pack, prompt, start, update, whatsapp,
 )
 from .result import (
@@ -141,7 +141,8 @@ def build_parser():
     update_parser = sub.add_parser("update", help="Verify and switch a standalone stable release.")
     _globals(update_parser, True)
     update_parser.add_argument("--image", help="Explicit loaded compatible fixture image.")
-    notices.add_parser(update_parser, _globals)
+    actions = notices.add_parser(update_parser, _globals)
+    auto.add_parsers(actions, _globals)
     restore = sub.add_parser("restore", help="Verify and copy a backup to a new private directory.")
     _globals(restore, True)
     restore.add_argument("--backup-id", required=True)
@@ -335,6 +336,7 @@ def main(argv=None, repo_root=None):
             home, _, report = _report(args)
             result = _envelope("status", op, report)
             notices.on_status(home, result["warnings"])
+            auto.on_status(home, result["warnings"])
         elif command == "doctor":
             result = diagnostics.run_doctor(args, op)
         elif command == "logs":
@@ -352,6 +354,8 @@ def main(argv=None, repo_root=None):
             result = whatsapp.run_whatsapp(args, op)
         elif command == "update" and args.update_command == "notices":
             result = notices.run(args, op)
+        elif command == "update" and args.update_command in auto.COMMANDS:
+            result = auto.run(args, op)
         elif command == "agents":
             result = agents_cli.run_agents(args, op)
         elif command == "update":

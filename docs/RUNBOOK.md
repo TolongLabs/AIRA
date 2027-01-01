@@ -7,8 +7,8 @@ For a new standalone installation, use the [installation and troubleshooting gui
 private dashboard, host CLI, compatible Hermes attachment and explicit stable-image updates. Standalone uses its
 own owner credential; do not copy the legacy owner-service configuration into it.
 
-The procedures below describe the existing legacy host. A push to `main`
-deploys to it automatically. See [`docs/trd/deployment.md`](trd/deployment.md#deploy).
+The procedures below describe the existing legacy host. A push to `main` deploys nothing. The host installs
+published releases by itself. See [`docs/trd/deployment.md`](trd/deployment.md#deploy).
 
 ## Host Layout
 
@@ -62,10 +62,10 @@ and revision checks. After changing deployment configuration, use System Health 
 
 ## Deploy
 
-A merge to `main` deploys by itself. The deploy tries the new version on a copy of the data, waits for an idle moment
-and then switches in one short step. The [deploy contract](trd/deployment.md#deploy) has the full sequence. A red
-`deploy` job does not say what runs: `deployed_host_files_failed` and `deployed_site_failed` are red with the new core
-live. Read the outcome and check the running image.
+A merge to `main` publishes images and deploys nothing; a [release](trd/deployment.md#release-cuts) reaches the host.
+The deploy tries the new version on a copy of the data, waits for an idle moment and then switches in one short step.
+The [deploy contract](trd/deployment.md#deploy) has the full sequence. An outcome alone does not say what runs:
+`deployed_host_files_failed` and `deployed_site_failed` leave the new core live. Check the running image.
 
 Each run adds one line to `deploys.jsonl` in the install folder. The one exception is a run that the first check refuses
 as `unsafe_install`, for the install folder or for a host file and the folders above it: it writes nothing there. The
@@ -73,7 +73,7 @@ timer path writes `/var/lib/aira/deploys.jsonl`.
 
 | Outcome                                              | What It Means                                         | What to Do                                                               |
 | ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
-| `deferred`                                           | Nothing changed. The reason says why.                 | Fix the reason if it stays. The next push tries again.                   |
+| `deferred`                                           | Nothing changed. The reason says why.                 | Fix the reason if it stays. A later run tries again.                     |
 | `failed`                                             | The deploy stopped on a fault. See the reason.        | `journal_unreadable`, `unsafe_install` and `journal_open` need an owner. |
 | `rolled_back`                                        | The previous version runs again.                      | Fix the new version.                                                     |
 | `rollback_failed`                                    | No version is proven ready, or a kill has not landed. | Check the host now. The journal stays.                                   |
@@ -126,24 +126,26 @@ start it. The deploy defers again within 20 seconds. Keep the journal and the ro
 
 ### Deploy By Hand
 
-Run this on the host, from a checkout of the head of `main`. Add `--recover` only for a stopped core.
+Run this on the host. It installs one published release through the updater's own unit, with its recovery. A host that
+has no updater yet is [enrolled](trd/deployment.md#bootstrap) first.
 
 ```sh
-bun install --frozen-lockfile --production --ignore-scripts
-bun build scripts/dashboard-settings-host.ts --target=node --format=esm \
-  --outfile="$HOME/aira-dashboard-settings.mjs"
-bun scripts/deploy-host.ts --version "sha-$(git rev-parse HEAD | cut -c1-7)" --commit "$(git rev-parse HEAD)" \
-  --digest "$INDEX_DIGEST" --settings-bundle "$HOME/aira-dashboard-settings.mjs" --install "$HOME/aira"
+aira update status
+aira update apply vX.Y.Z
 ```
 
-`INDEX_DIGEST` is the digest from the `image-index` job of that commit.
+- `--accept-gap` goes over a missing release, or backwards. A migration only promises that the previous release still
+  runs, so a failed update may then need a backup.
+- `--accept-photo-loss` deploys while the photo route has no holding helper. Messages in that time are lost.
+- For `rollback_failed`, stop the core with `docker compose -f ~/aira/compose.yml stop aira`, then run
+  `aira update run`.
+- `aira update off` pauses the timer's updates; recovery keeps running.
 
 ## Health Check
 
 Poll `GET /health` until ready. Start-up validation and the readiness endpoint are specified in
-[`docs/trd/reliability.md`](trd/reliability.md) and [`docs/trd/site.md`](trd/site.md). To change how long a deploy
-waits for idle or health, set `AIRA_WAIT_FOR_IDLE_MS` or `AIRA_HEALTH_TIMEOUT_MS` in the deploy environment; the
-`config.yml` keys of the same names have no effect.
+[`docs/trd/reliability.md`](trd/reliability.md) and [`docs/trd/site.md`](trd/site.md). How long a deploy
+waits for idle or health is fixed in the release; no variable and no `config.yml` key changes it.
 
 ## Backups
 

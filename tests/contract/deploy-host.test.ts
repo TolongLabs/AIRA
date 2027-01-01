@@ -1,5 +1,15 @@
 // The host deploy against a host in memory, by the numbered steps of docs/trd/deployment.md#deploy.
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -7,7 +17,6 @@ import {
   parseArgs,
   SLOW_START_MS,
   SWITCH_READY_MS,
-  sendNtfy,
   updateEnvContent,
   writeInstallEnv
 } from '../../scripts/deploy-host.js'
@@ -544,21 +553,24 @@ describe('first provisioning', () => {
 })
 
 describe('arguments', () => {
-  const base = ['--version', TARGET, '--commit', COMMIT, '--settings-bundle', '/tmp/x.mjs']
+  const base = ['--release', '/tmp/r.json', '--image-id', 'i', '--from', 'f', '--record-url', 'http://r']
 
-  it('reads the commit, digest, bundle and recover flag', () => {
-    expect(parseArgs([...base, `--digest=${DIGEST}`, '--install', '/srv/aira', '--recover'])).toEqual({
-      version: TARGET,
-      commit: COMMIT,
-      digest: DIGEST,
-      settingsBundle: '/tmp/x.mjs',
+  it('reads what the updater passes, and the owner flags', () => {
+    expect(parseArgs([...base, '--install', '/srv/aira', '--recover', '--accept-photo-loss'])).toEqual({
+      release: '/tmp/r.json',
+      imageId: 'i',
+      from: 'f',
+      recordUrl: 'http://r',
       install: '/srv/aira',
-      recover: true
+      finish: false,
+      recover: true,
+      acceptPhotoLoss: true
     })
-    expect(parseArgs(base).recover).toBe(false)
+    expect(parseArgs(base)).toMatchObject({ recover: false, acceptPhotoLoss: false })
+    expect(parseArgs(['--finish', '--install', '/srv/aira'])).toMatchObject({ finish: true, release: '' })
   })
 
-  it.each(['--version', '--commit', '--settings-bundle'])('requires %s', (name) => {
+  it.each(['--release', '--image-id', '--from', '--record-url'])('requires %s', (name) => {
     const at = base.indexOf(name)
     expect(() => parseArgs([...base.slice(0, at), ...base.slice(at + 2)])).toThrow(`${name} is required`)
   })
@@ -609,29 +621,53 @@ describe('writeInstallEnv', () => {
   })
 })
 
-describe('sendNtfy', () => {
-  it('skips when AIRA_NTFY_URL is unset and posts when set', async () => {
-    const calls: { url: string; method: string; body: string }[] = []
-    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      calls.push({
-        url: String(input),
-        method: init?.method ?? 'GET',
-        body: String(init?.body ?? '')
-      })
-      return new Response('ok', { status: 200 })
-    }) as typeof fetch
+describe('a release on the host', () => {
+  const outcome = (dir: string) => JSON.parse(readFileSync(join(dir, 'deploy-outcome.json'), 'utf8'))
 
-    await sendNtfy(undefined, 'skipped', fakeFetch)
-    await sendNtfy('', 'skipped', fakeFetch)
-    expect(calls).toEqual([])
+  it('defers when another image runs than the updater saw, and stages nothing', async () => {
+    const fake = createFake()
+    const result = await fake.run({ from: TARGET_IMAGE })
+    expect(result).toMatchObject({ action: 'deferred', reason: 'image_changed' })
+    expect(fake.calls).not.toContain('stage')
+  })
 
-    await sendNtfy('https://ntfy.example.com/aira', 'Deploy of sha-1234567 succeeded', fakeFetch)
-    expect(calls).toEqual([
-      {
-        url: 'https://ntfy.example.com/aira',
-        method: 'POST',
-        body: 'Deploy of sha-1234567 succeeded'
-      }
-    ])
+  it.each([
+    ['deployed', {}],
+    ['rolled_back', { newReadyMs: Number.POSITIVE_INFINITY }],
+    ['deferred', { turns: [1] }]
+  ])('records the outcome of a run that ends as %s', async (action, controls) => {
+    const fake = createFake(controls)
+    await fake.run()
+    expect(outcome(fake.installDir)).toMatchObject({ action, to: TARGET })
+  })
+
+  it('has the outcome on disk when the journal is gone and nothing else has happened', async () => {
+    const fake = createFake()
+    let seen: unknown
+    fake.ops.hostFiles.install = async () => {
+      seen = existsSync(join(fake.installDir, 'deploy-journal.json')) ? 'journal' : outcome(fake.installDir)
+    }
+    await fake.run()
+    expect(seen).toMatchObject({ action: 'committed', imageId: TARGET_IMAGE })
+  })
+
+  it('finishes a committed release without a stage, a switch or a prune', async () => {
+    const fake = createFake({ hostFiles: false })
+    expect((await fake.run()).action).toBe('deployed_host_files_failed')
+    const before = fake.calls.length
+    fake.ops.hostFiles.install = async () => {}
+    const result = await fake.run({ finish: true })
+    expect(result).toMatchObject({ action: 'deployed', to: TARGET })
+    const calls = fake.calls.slice(before)
+    expect(calls.filter((call) => /^(stage|kill|create|start|prune|targetCurrent)/.test(call))).toEqual([])
+    expect(outcome(fake.installDir)).toMatchObject({ action: 'deployed' })
+  })
+
+  it('keeps the recorded rollback when a finish has nothing to do', async () => {
+    const fake = createFake({ newReadyMs: Number.POSITIVE_INFINITY })
+    await fake.run()
+    const result = await fake.run({ finish: true })
+    expect(result.action).toBe('recovered')
+    expect(outcome(fake.installDir)).toMatchObject({ action: 'rolled_back' })
   })
 })

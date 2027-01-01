@@ -331,7 +331,7 @@ def render_human(envelope: dict) -> None:
             sys.stdout.write(f"  recovery: {check['recovery']}\n")
     for warning in envelope.get("warnings", []):
         sys.stdout.write(f"warning: {warning}\n")
-    for key in ("config", "setting", "attach", "update", "notices", "backup", "agents"):
+    for key in ("config", "setting", "attach", "update", "updater", "notices", "backup", "agents"):
         if key in envelope:
             sys.stdout.write(f"{key}: " + json.dumps(envelope[key], indent=2, sort_keys=True) + "\n")
     if "pack" in envelope:

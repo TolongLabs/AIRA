@@ -26,8 +26,19 @@ export async function writeAtomic(path: string, data: string | Buffer, mode: num
     }
     await chmod(tmp, mode)
     await rename(tmp, path)
+    await syncFolder(dirname(path))
   } finally {
     await rm(tmp, { force: true })
+  }
+}
+
+/** Makes a rename or a removal in this folder survive a power loss. */
+export async function syncFolder(path: string): Promise<void> {
+  const folder = await open(path, constants.O_RDONLY | constants.O_DIRECTORY)
+  try {
+    await folder.sync()
+  } finally {
+    await folder.close()
   }
 }
 
@@ -51,7 +62,15 @@ export async function checkParents(path: string, root: string): Promise<void> {
 
 export async function checkInstall(installDir: string): Promise<void> {
   await checkOwn(installDir, 'folder')
-  for (const name of ['.env', 'compose.yml', 'config.yml', 'deploy-journal.json', 'deploys.jsonl', 'deploy.lock'])
+  for (const name of [
+    '.env',
+    'compose.yml',
+    'config.yml',
+    'deploy-journal.json',
+    'deploys.jsonl',
+    'deploy.lock',
+    'deploy-outcome.json'
+  ])
     await checkOwn(join(installDir, name), 'file')
   await checkOwn(join(installDir, 'deploy-rehearsal'), 'folder')
 }

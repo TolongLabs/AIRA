@@ -1,8 +1,9 @@
 // The units, the launcher and the bridge (docs/trd/deployment.md#deploy, step 13). They are installed after the
 // commit, so they are not in the journal: a failure restores them here and the new core stays.
+import { spawn } from 'node:child_process'
 import { chmod, lstat, readFile, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { createSpawnRun, DOCKER_TIMEOUT_MS, execChecked, type RunFn } from './ops.js'
+import { createSpawnRun, DOCKER_TIMEOUT_MS, execChecked, type RunFn, userManagerEnv } from './ops.js'
 import { checkOwn, checkParents, errorMessage, quietRun, SafeError, writeAtomic } from './safe.js'
 
 /** A failed install whose restore did not give back what was there. An owner must look. */
@@ -18,7 +19,7 @@ export interface HostFiles {
 export interface HostFilesOptions {
   home: string
   repoDir: string
-  /** The dashboard settings bundle the workflow built. */
+  /** The dashboard settings bundle built with the host tree. */
   bundle: string
   run?: RunFn
 }
@@ -67,7 +68,7 @@ function installList(options: HostFilesOptions): { source: string; target: strin
 }
 
 export function createHostFiles(options: HostFilesOptions): HostFiles {
-  const raw = options.run ?? createSpawnRun()
+  const raw = options.run ?? createSpawnRun(spawn, { env: userManagerEnv(process.env) })
   const run = quietRun(raw)
   const launcher = join(options.home, '.local', 'bin', 'aira')
   const targets = () => [...installList(options).map((item) => item.target), launcher]
