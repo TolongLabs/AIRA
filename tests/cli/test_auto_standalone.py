@@ -3,6 +3,7 @@ the host-managed tests. The installer's own transaction is tested in test_update
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -321,7 +322,7 @@ class PruneTests(unittest.TestCase):
 
     def test_i9_removes_the_staging_folder_of_a_backup_that_was_cut_short(self):
         record = self.made(2, committed=False)
-        staging = self.backups / f".{record['backupId']}.abc.staging"
+        staging = self.backups / f".{record['backupId']}.abcdefgh.staging"
         staging.mkdir()
         self.seed(record, self.made(1), self.made(3))
         self.installs()
@@ -344,14 +345,27 @@ class DockerAnswerTests(unittest.TestCase):
             with self.subTest(code=code), mock.patch.object(auto.compose, "run", lambda *a, **k: (1, "", err)):
                 self.assertEqual(REAL_DOCKER(["image", "inspect", "x"])[0], code)
 
-    def test_i6_a_pin_is_recorded_as_made_only_when_it_is_confirmed_absent(self):
-        for err, made in (("No such image: x", ["p:t"]), ("Cannot connect to the Docker daemon.", [])):
-            run = {"made": {"pins": []}}
-            with self.subTest(err=err), mock.patch.object(auto.compose, "run", lambda *a, **k: (1, "", err)), \
-                    mock.patch.object(auto.update, "_ensure_pin", lambda *a: None), \
+    def test_i6_only_docker_naming_the_image_proves_that_it_is_absent(self):
+        for err in ("Cannot connect to the Docker daemon.", "dial unix /x.sock: connect: no such file or directory",
+                    "Error response from daemon: No such image: other:t"):
+            with self.subTest(err=err), mock.patch.object(auto.compose, "run", lambda *a, **k: (1, "", err)):
+                self.assertEqual(REAL_DOCKER(["image", "inspect", "p:t"])[0], -1)
+
+    def test_i6_an_uncertain_name_is_neither_recorded_nor_tagged(self):
+        absent = "Error response from daemon: No such image: p:t"
+        for err, made, tagged in ((absent, ["p:t"], 1), ("Cannot connect to the Docker daemon.", [], 0),
+                                  ("connect: no such file or directory", [], 0)):
+            run, commands = {"made": {"pins": []}}, []
+
+            def docker(argv, **_):
+                commands.append(argv[1:3])
+                return (1, "", err) if argv[2] == "inspect" else (0, "", "")
+
+            with self.subTest(err=err), mock.patch.object(auto.compose, "run", docker), \
                     mock.patch.object(auto.update, "_write_outcome", lambda *a: None):
-                auto.update._pin(Path("/nowhere"), OLD_IMAGE, "p:t", run)
-            self.assertEqual(run["made"]["pins"], made)
+                with contextlib.suppress(CommandError):
+                    auto.update._pin(Path("/nowhere"), OLD_IMAGE, "p:t", run)
+            self.assertEqual((run["made"]["pins"], commands.count(["image", "tag"])), (made, tagged))
 
 
 class RejectedSuccessorTests(unittest.TestCase):
@@ -779,11 +793,12 @@ class RemovalSafetyTests(unittest.TestCase):
     def test_b2_removes_only_what_the_updater_wrote(self):
         install.atomic_write_text(self.folder / "notes.txt", "mine")
         (self.folder / "trees" / "mine").mkdir()
-        for name in ("installer.log", ".installer-abc", ".auto.json.abc"):
+        kept = (".auto.keep", ".installer-notes", ".request.json.old")
+        for name in ("installer.log", *kept):
             install.atomic_write_text(self.folder / name, "x")
         warnings = auto.remove(self.host.home)
         self.assertEqual(sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*")),
-                         ["notes.txt", "trees", "trees/mine"])
+                         sorted([*kept, "notes.txt", "trees", "trees/mine"]))
         self.assertIn(str(self.folder), warnings[0])
 
     def test_b2_refuses_a_folder_without_an_enrolment(self):
@@ -853,6 +868,240 @@ class EnrolmentSafetyTests(unittest.TestCase):
 
         with mock.patch.object(auto, "_enable", interrupt):
             self.stays_manual()
+
+
+class Enrolling(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self)
+        self.folder = auto.folder(self.host.home)
+        (self.folder / "current").unlink()
+        (self.folder / "auto.json").unlink()
+
+
+class PointerTests(Enrolling):
+    def test_n1_an_unfamiliar_current_is_refused_and_left(self):
+        link = self.folder / "current"
+        for name, make in (("file", lambda: link.write_text("mine")),
+                           ("link", lambda: link.symlink_to(self.host.home / "data"))):
+            with self.subTest(name=name):
+                link.unlink(missing_ok=True)
+                make()
+                with mock.patch.object(self.host, "tag_fails", True):
+                    self.assertIn("Updates stay manual", auto.after_setup(self.host.home))
+                self.assertTrue(os.path.lexists(link))
+                self.assertFalse((self.folder / "auto.json").exists())
+        (self.folder / "auto.lock").unlink(missing_ok=True)  # The refused enrolments took the lock.
+        self.assertEqual(auto.manual(self.host.home, lambda: "ran"), "ran")  # I13: a link proves nothing.
+        self.assertFalse((self.folder / "auto.lock").exists())
+
+    def test_i11_the_manifest_belongs_to_this_account(self):
+        manifest = install.read_manifest(self.host.home)
+        manifest.gid += 1
+        install.write_manifest(self.host.home, manifest)
+        self.assertIn("Updates stay manual", auto.after_setup(self.host.home))
+        self.assertEqual(list(self.host.units.glob("*")), [])
+
+    def test_i12_a_failed_enrolment_is_not_an_enrolment(self):
+        with mock.patch.object(self.host, "tag_fails", True):
+            auto.after_setup(self.host.home)
+        self.assertFalse((self.folder / "auto.json").exists())
+        self.assertFalse((self.folder / "auto.off").exists())
+        self.assertEqual(list((self.folder / "trees").glob("v1.9.0-*")), [])
+        with self.assertRaises(CommandError) as raised:
+            auto.remove(self.host.home)
+        self.assertEqual(raised.exception.code, "not_enrolled")
+
+    def test_i12_a_failed_enrolment_puts_the_earlier_state_back(self):
+        auto.on(self.host.home)
+        (self.folder / "current").unlink()
+        before = (self.folder / "auto.json").read_text()
+        with mock.patch.object(auto, "_enable", side_effect=OSError):
+            auto.after_setup(self.host.home)
+        self.assertEqual((self.folder / "auto.json").read_text(), before)
+        self.assertTrue(list(self.host.units.glob("*.timer")))
+
+
+class TakeoverTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        state = self.host.state()
+        state["attempt"] = {"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE, "from": OLD_IMAGE,
+                            "tree": "", "startedAt": 0, "afterwards": [], "requestId": None, "leaving": None}
+        auto.save(self.host.home, state)
+        (self.host.home / "update.json").write_text("{}")
+        auto._write(self.host.home / "deploy-outcome.json",
+                    {"action": "interrupted", "made": {"backupId": "9" * 32, "pins": []}})
+
+    def answer(self, code):
+        docker = self.host._docker
+        fake = lambda command, timeout_s=30: ((code, "") if command[:2] == ["image", "inspect"]
+                                              else docker(command, timeout_s))
+        return mock.patch.object(auto, "_docker", fake)
+
+    def test_i2_an_uncertain_docker_does_not_drop_the_attempt(self):
+        with self.answer(-1), self.assertRaises(CommandError):
+            auto.manual(self.host.home, lambda: self.fail("ran"))
+        self.assertIsNotNone(self.host.state()["attempt"])
+
+    def test_i2_a_takeover_keeps_what_the_attempt_made(self):
+        with self.answer(1):
+            auto.manual(self.host.home, lambda: {"outcome": "ok", "warnings": []})
+        state = self.host.state()
+        self.assertIsNone(state["attempt"])
+        self.assertEqual([entry["backupId"] for entry in state["made"]], ["9" * 32])
+
+    def test_i13_an_open_attempt_is_settled_also_without_the_link(self):
+        (auto.folder(self.host.home) / "current").unlink()
+        (self.host.home / "update.json").unlink()
+        auto._write(self.host.home / "deploy-outcome.json", {"action": "deployed"})
+        self.host.core["imageId"] = NEW_IMAGE
+        seen = []
+        auto.manual(self.host.home, lambda: seen.append(self.host.state()["attempt"]) or {"outcome": "ok",
+                                                                                        "warnings": []})
+        self.assertEqual((seen, self.host.state()["rejected"]), ([None], {}))
+
+    def test_i14_a_settlement_and_a_completion_hold_and_clear_like_discovery(self):
+        (self.host.home / "update.json").unlink()
+        entry = {"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE, "tries": 0, "afterwards": []}
+        for name in ("settlement", "completion"):
+            with self.subTest(name=name):
+                if name == "completion":
+                    state = self.host.state()
+                    state.update(attempt=None, finish=entry, hold=None)
+                    auto.save(self.host.home, state)
+                self.host.core.update(imageId=NEW_IMAGE, running=False)
+                self.host.run()
+                self.assertEqual((self.host.state()["hold"] or {}).get("reason"), "service_not_running")
+                self.host.core["running"] = True
+                self.host.run()
+                self.assertIsNone(self.host.state()["hold"])
+
+
+class LostRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        (self.host.home / "update.json").write_text("{}")
+        self.host.core["imageId"] = NEW_IMAGE
+        auto._write(self.host.home / "deploy-outcome.json", {"action": "deployed"})  # An earlier update's.
+
+    def killed(self, die):
+        def install_(home, tree, args, lock_fd):
+            (home / "update.json").unlink()
+            auto._write(home / "deploy-outcome.json", {"action": "committed"})
+            if die:
+                raise KeyboardInterrupt
+
+        return mock.patch.object(auto, "_install", install_)
+
+    def test_i3_a_lost_result_line_keeps_the_finish(self):
+        with self.killed(False):
+            self.host.run()
+        self.assertEqual(self.host.state()["finish"]["imageId"], NEW_IMAGE)
+
+    def test_i3_a_killed_updater_keeps_the_finish(self):
+        with self.killed(True), self.assertRaises(KeyboardInterrupt):
+            self.host.run()
+        self.host.plan = [("deployed", None, None, False)]
+        self.host.run()
+        self.assertEqual(self.host.state()["last"]["result"], "committed")
+        self.assertEqual(self.host.state()["finish"]["imageId"], NEW_IMAGE)
+
+
+class CarefulCleanupTests(PruneTests):
+    def test_n2_takes_only_the_staging_folder_that_a_backup_makes(self):
+        record = self.made(2, committed=False)
+        cut = self.backups / f".{record['backupId']}.ab_3xy9z.staging"
+        copy = self.backups / f".{record['backupId']}.owner-copy.staging"
+        link = self.backups / f".{record['backupId']}.abcdefgh.staging"
+        cut.mkdir()
+        copy.mkdir()
+        link.symlink_to(copy)
+        self.seed(record, self.made(1), self.made(3))
+        self.installs()
+        self.assertEqual((cut.exists(), copy.is_dir(), link.is_symlink()), (False, True, True))
+
+    def test_i9_a_failed_attempt_loses_only_its_staging_folder_at_once(self):
+        self.seed(self.made(1), self.made(3))
+        staging = self.backups / f".{'9' * 32}.abcdefgh.staging"
+        staging.mkdir()
+        self.assertEqual(self.installs("rolled_back", None), "rolled_back")
+        self.assertFalse(staging.exists())
+        self.assertEqual((self.host.removed, self.kept()), ([], ["1", "3", "9"]))
+
+    def test_i7_one_cleanup_in_a_run_and_uncertainty_keeps_it_owed(self):
+        self.seed(self.made(1), self.made(3))
+        state = self.host.state()
+        state["cleanup"] = True
+        auto.save(self.host.home, state)
+        real, calls = auto._delete_made, []
+        with mock.patch.object(auto, "_delete_made", lambda *a: calls.append(1) or real(*a)):
+            self.host.unknown = {"aira-standalone-555:next-3"}
+            self.assertEqual(self.installs(), "deployed")
+        self.assertEqual((len(calls), self.host.state()["cleanup"]), (1, True))
+
+    def test_i7_a_container_lookup_that_fails_deletes_nothing(self):
+        reference = auto.IMAGE + "@sha256:" + "6" * 64
+        self.seed(self.made(1), self.made(3), self.made(4))
+        state = self.host.state()
+        state.update(pulled=[reference], cleanup=True)
+        auto.save(self.host.home, state)
+        docker = auto._docker
+
+        def fake(command, timeout_s=30):
+            if command[:2] == ["image", "inspect"] and command[-1] == reference:
+                return 0, "sha256:" + "6" * 64
+            return (-1, "") if command[:2] == ["ps", "-a"] else docker(command, timeout_s)
+
+        with mock.patch.object(auto, "_docker", fake):
+            auto._delete_made(self.host.home, self.host.state())
+        self.assertEqual((self.host.removed, self.kept()), ([], ["1", "3", "4"]))
+        self.assertTrue(self.host.state()["cleanup"])
+
+
+for _name in [n for n in vars(PruneTests) if n.startswith("test_")]:
+    setattr(CarefulCleanupTests, _name, None)  # Only the fixture is shared.
+
+
+class DamagedStateTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        self.folder = auto.folder(self.host.home)
+
+    def test_i15_off_succeeds_over_a_damaged_state(self):
+        for text in ("{", "[]", "{}x", '{"verifier": null}', '{"schemaVersion": "9"}', '{"schemaVersion": 1.5}'):
+            with self.subTest(text=text):
+                (self.folder / "auto.off").unlink(missing_ok=True)
+                install.atomic_write_text(self.folder / "auto.json", text)
+                self.assertEqual(auto.run(args(self.host, "off"), "op")["outcome"], "ok")
+                self.assertTrue((self.folder / "auto.off").exists())
+
+    def test_i15_a_newer_state_gets_no_lock_file(self):
+        auto._write(self.folder / "auto.json", {"schemaVersion": auto.SCHEMA + 1})
+        for call in (self.host.run, lambda: auto.off(self.host.home),
+                     lambda: auto.apply(self.host.home, "v1.10.0", False, False)):
+            with self.assertRaises(CommandError) as raised:
+                call()
+            self.assertEqual(raised.exception.code, "updater_newer")
+        self.assertFalse((self.folder / "auto.lock").exists())
+
+
+class MixedModeTests(unittest.TestCase):
+    def test_i17_the_installer_takes_one_mode(self):
+        host = Standalone(self).enrolled()
+        base = {"install": str(host.home), "release": None, "image_id": None, "from_image": None,
+                "record_url": None, "finish": False, "settle": False, "accept_photo_loss": False}
+        state = host.state()
+        state["attempt"] = {"version": "v1.10.0", "imageId": NEW_IMAGE}
+        auto.save(host.home, state)
+        record = host.home / "release.json"
+        install.atomic_write_text(record, '{"tag": "v1.10.0"}')
+        forward = {"release": str(record), "image_id": NEW_IMAGE, "from_image": OLD_IMAGE, "record_url": "u"}
+        self.assertIsNotNone(auto.installer_home(Namespace(**{**base, **forward})))
+        for name, more in (("settle alone", {**forward, "settle": True}),
+                           ("finish with a release", {"finish": True, "release": str(record)}),
+                           ("finish with an image", {"finish": True, "image_id": NEW_IMAGE})):
+            with self.subTest(name=name):
+                self.assertIsNone(auto.installer_home(Namespace(**{**base, **more})))
 
 
 if __name__ == "__main__":

@@ -83,7 +83,7 @@ def _docker(args, timeout_s=30):
         code, out, err = compose.run(["docker", *args], timeout_s=timeout_s, env=_env())
     except compose.RunError:
         return -1, ""
-    if code == 1 and args[:2] == ["image", "inspect"] and "no such" not in err.lower():
+    if code == 1 and args[:2] == ["image", "inspect"] and not update._absent(err, args[-1]):
         code = -1  # 1 also means that the daemon did not answer: only a stated absence is one.
     return code, out.strip()
 
@@ -137,13 +137,17 @@ def _write(path, value):
 
 def load(home):
     state = _private(folder(home) / "auto.json")
-    if state and state.get("schemaVersion") != SCHEMA:
+    schema = state.get("schemaVersion") if isinstance(state, dict) else None
+    if state is not None and (type(schema) is not int or schema < SCHEMA):
+        raise _refuse("state_damaged", "The updater state is damaged.", "Run aira update off, then inspect it.")
+    if state is not None and schema > SCHEMA:
         current = folder(home) / "current" / "aira"
         raise _refuse("updater_newer", f"This aira is older than the updater. Run {current} instead.",
                       f"{shlex.quote(str(current))} update status --home {shlex.quote(str(home))}")
     return {"schemaVersion": SCHEMA, "installId": uuid.uuid4().hex, "verifier": None, "attempt": None, "finish": None,
             "tries": {}, "rejected": {}, "held": {}, "records": {}, "hold": None, "notBefore": None, "last": None,
-            "lastCheck": None, "afterwards": None, "adopting": None, "made": [], "pulled": [], "cleanup": False,
+            "lastCheck": None, "afterwards": None, "adopting": None, "made": [], "pulled": [],
+            "cleanup": False, "recovery": False,
             **(state or {})}
 
 
@@ -193,6 +197,12 @@ class _Lock(install.DeployLock):
 def _current(home):
     link = folder(home) / "current"
     return Path(os.readlink(link)) if link.is_symlink() else None
+
+
+def _own_link(home):
+    """`updater/current` as this updater publishes it: a link into its own trees."""
+    link = folder(home) / "current"
+    return link.is_symlink() and Path(os.readlink(link)).parent == folder(home) / "trees"
 
 
 def _point(home, tree):
@@ -519,6 +529,15 @@ def _pull_recorded(home, state, digest, commit):
         raise
 
 
+def _staging(home, backup_id):
+    """The staging folders of this backup, named as `tempfile` makes them. Anything else beside them is not ours."""
+    root = home / "data" / "deploy-recovery"
+    name = re.compile(rf"\.{backup_id}\.[a-z0-9_]{{8}}\.staging")
+    if root.is_symlink() or not root.is_dir():
+        return []
+    return [path for path in root.iterdir() if name.fullmatch(path.name) and not path.is_symlink() and path.is_dir()]
+
+
 def _delete_references(home, state, keep, images, used):
     """Remove the reference of each earlier own pull whose image nothing uses. A pin keeps the image on disk, and so
     does this reference when the pin is gone. Returns whether a removal did not happen."""
@@ -526,10 +545,12 @@ def _delete_references(home, state, keep, images, used):
     left, failed = [], False
     for ref in state["pulled"]:
         image = images[ref]
+        if image is None:
+            left.append(ref)  # It has a container.
+            continue
         if image == "":
             continue  # Confirmed gone.
-        if (ref in kept or ref.partition("@")[2] in state["held"] or image in used
-                or _docker(["ps", "-a", "-q", "--filter", f"ancestor={image}"]) != (0, "")):
+        if ref in kept or ref.partition("@")[2] in state["held"] or image in used:
             left.append(ref)
         elif _docker(["image", "rm", ref])[0] != 0 and _image_of(ref) != "":  # Never forced.
             left.append(ref)
@@ -543,6 +564,14 @@ def _delete_made(home, state):
     open or while a name or the selection in `.env` is uncertain. What could not be deleted is tried again later."""
     if _journal(home) or state["attempt"] or state["finish"]:
         return
+    if state["cleanup"] == "staging":  # An attempt that did not deploy: only its unfinished copy goes.
+        left = []
+        for entry in state["made"]:
+            for copy in _staging(home, entry["backupId"]):
+                shutil.rmtree(copy, ignore_errors=True)
+                left += [copy] if os.path.lexists(copy) else []
+        state["cleanup"] = "staging" if left else False
+        return save(home, state)
     try:
         install.read_owned_text(home / ".env", 1024 * 1024)
         core = _running(home)
@@ -559,6 +588,13 @@ def _delete_made(home, state):
               {selected, *state["pulled"], *(pin for entry in state["made"] for pin in entry["pins"])}}
     if None in images.values():
         return
+    for ref in state["pulled"]:  # An image with a container counts as used; a lookup that fails is no answer.
+        if images[ref]:
+            code, out = _docker(["ps", "-a", "-q", "--filter", f"ancestor={images[ref]}"])
+            if code != 0:
+                return
+            if out:
+                images[ref] = None
     used = {images[name] for name in (selected, *kept)} | {core["imageId"],
                                                            (state["verifier"] or {}).get("imageId"),
                                                            (state["adopting"] or {}).get("imageId")}
@@ -577,8 +613,7 @@ def _delete_made(home, state):
                 failed = True
         root = home / "data" / "deploy-recovery"
         backup = root / entry["backupId"]
-        # The second is the staging folder of a backup that was cut short: its name begins with the same id.
-        copies = [backup, *root.glob(f".{entry['backupId']}.*.staging")]
+        copies = [backup, *_staging(home, entry["backupId"])]
         for copy in copies:
             if not copy.is_symlink():
                 shutil.rmtree(copy, ignore_errors=True)
@@ -590,6 +625,14 @@ def _delete_made(home, state):
     # After the pins: an image is freed only when its last name goes.
     state["cleanup"] = _delete_references(home, state, keep, images, used) or failed
     save(home, state)
+
+
+def _passing_hold(state, core):
+    """A standalone installation shows a stopped core wherever it meets one, until it runs again."""
+    if not core or not core["running"]:
+        _hold(state, "service_not_running", None)
+    elif (state["hold"] or {}).get("reason") in PASSING:
+        state["hold"] = None
 
 
 def _settle(home, state, result):
@@ -617,6 +660,8 @@ def _settle(home, state, result):
                 update._pin_ref(install_id, attempt["imageId"], "next")]
         runs_it = bool(core) and core["running"] and core["imageId"] == attempt["imageId"]
         _record(state, outcome.get("made"), runs_it, attempt["digest"], uses)
+        state["cleanup"] = state["cleanup"] or "staging"  # A deployment asks for the full cleanup below.
+        _passing_hold(state, core)
     if action == "deferred":
         state["tries"][version] = max(0, state["tries"].get(version, 1) - 1)
         state.update(attempt=None, notBefore=int(time.time()) + DELAY_S)
@@ -663,16 +708,25 @@ def _recover(home, state, lock_fd, request):
         tree, args = _recovery(home, state, attempt)
         if not attempt and _standalone(home):
             args = ["--finish"]  # A manual update's journal: the runtime move is the same from any release's code.
+            # Saved first, and no older outcome left: a lost result line or a kill must not lose the finish it owes.
+            (home / "deploy-outcome.json").unlink(missing_ok=True)
+            state["recovery"] = True
+            save(home, state)
         result = _install(home, tree, args, lock_fd)
     if attempt:
         _settle(home, state, result)
     else:
+        owed = state["recovery"] and not _journal(home)
+        if owed and not (result or {}).get("action"):
+            result = _outcome(home)
         _last(state, (result or {}).get("action", "recovery_failed"), (result or {}).get("reason"))
         core = (result or {}).get("action") == "committed" and _standalone(home) and _running(home)
         if core:  # Committed, and the runtime did not move. The image is unverified: never adopted.
             version = _image_version(core["imageId"])
             state["finish"] = {"version": version and "v" + version, "imageId": core["imageId"], "tries": 0,
                                "unowned": True}
+        if owed and (core or (result or {}).get("action") != "committed"):
+            state["recovery"] = False
     if _journal(home):
         state["last"]["reason"] = (result or {}).get("reason") or state["last"]["reason"]
         if request:
@@ -685,6 +739,8 @@ def _complete(home, state, lock_fd):
     """The rest of a committed release, on up to three runs. It ends early only when another image runs."""
     entry = state["finish"]
     core = _running(home)
+    if _standalone(home):
+        _passing_hold(state, core)
     if not core or not core["running"]:
         _last(state, "open", "service_not_running", entry["version"])
     elif core["imageId"] != entry["imageId"]:
@@ -853,6 +909,7 @@ def _discover(home, state, lock_fd, request):
 
 def run_once(home):
     """One run of the unit. Returns the state's last result."""
+    load(home)  # A newer state gets not even a lock file.
     lock = _Lock(home)
     try:
         lock.acquire(timeout_s=0)
@@ -882,10 +939,11 @@ def run_once(home):
             request = None
         if state["adopting"] and state["adopting"].get("tries", 0) < TRIES:
             _adopt(home, state)
-        if state["cleanup"]:  # Before anything else: a full disk could otherwise stop the next update.
+        cleaned = bool(state["cleanup"])
+        if cleaned:  # Before anything else: a full disk could otherwise stop the next update.
             _delete_made(home, state)
         # Recovery comes first, needs no network and happens also while paused.
-        if _journal(home) or state["attempt"]:
+        if _journal(home) or state["attempt"] or state["recovery"]:
             _recover(home, state, lock.fd, request)
         elif state["finish"] and state["finish"]["tries"] < TRIES and not request:
             _complete(home, state, lock.fd)
@@ -908,7 +966,7 @@ def run_once(home):
                 raise
         state = load(home)
         _prune(home, state)
-        if state["cleanup"]:
+        if state["cleanup"] and not cleaned:  # At most one cleanup in a run.
             _delete_made(home, state)
         return state["last"]
     finally:
@@ -1004,6 +1062,7 @@ def _no_pending_request(home):
 
 def apply(home, version, accept_gap, accept_photo_loss):
     _version(version)
+    load(home)
     lock = _Lock(home)
     lock.acquire()
     try:
@@ -1087,6 +1146,11 @@ def _enrol(home, state):
         raise _refuse("ci_managed", "CI manages this standalone installation.")
     if manifest.stage != "installed":
         raise _refuse("install_incomplete", "The standalone installation is not complete.", "Run aira setup.")
+    if manifest.uid != os.geteuid() or manifest.gid != os.getegid():
+        raise _refuse("path_unwritable", "The install belongs to another user.", "Use the installation owner.")
+    link = folder(home) / "current"
+    if os.path.lexists(link) and not _own_link(home):
+        raise _refuse("unsafe_storage", "updater/current is not the updater's own link.", "Move it away, then retry.")
     if _journal(home):
         raise _refuse("update_open", "An update is not settled.", "Run aira update, then retry.")
     core = _running(home)
@@ -1105,21 +1169,47 @@ def _enrol(home, state):
         raise _refuse("registry_digest_missing", "The running image is not a published release.",
                       "Run aira update, then retry.")
     version = "v" + installed["version"]
+    previous = _private(folder(home) / "auto.json")
+    paused = os.path.lexists(folder(home) / "auto.off")
+    enrolled_units = os.path.lexists(notices._unit_dir() / (_unit(state) + ".service"))
+    pointed = _current(home)
+    verified = (previous or {}).get("verifier")
     tree = _tree(home, version, image_id)
     state.update(verifier={"imageId": image_id, "digest": installed["digests"][0], "version": version},
                  adopting=None, hold=None)
-    _write(folder(home) / "auto.off", {})
-    save(home, state)
+    tagged = published = False
     try:
+        _write(folder(home) / "auto.off", {})
+        save(home, state)
         _out(["image", "tag", image_id, VERIFIER_TAG + state["installId"]])
+        tagged = True
         _point(home, tree)
+        published = True
         _write_units(home, state)
         _enable(state)
         (folder(home) / "auto.off").unlink()
     except BaseException:
+        # Back to what was there, and only what this enrolment made is taken away.
         with contextlib.suppress(OSError, CommandError):
-            (folder(home) / "current").unlink(missing_ok=True)
-            _drop_units(home, state)
+            if previous is None:
+                (folder(home) / "auto.json").unlink(missing_ok=True)
+            else:
+                _write(folder(home) / "auto.json", previous)
+        with contextlib.suppress(OSError, CommandError):
+            if published and pointed:
+                _point(home, pointed)
+            elif published:
+                (folder(home) / "current").unlink(missing_ok=True)
+            if not paused:
+                (folder(home) / "auto.off").unlink(missing_ok=True)
+        with contextlib.suppress(OSError, CommandError):
+            if not enrolled_units:
+                _drop_units(home, state)
+            if tagged and verified:
+                _docker(["image", "tag", verified["imageId"], VERIFIER_TAG + state["installId"]])
+            elif tagged:
+                _docker(["image", "rm", VERIFIER_TAG + state["installId"]])
+        shutil.rmtree(tree, ignore_errors=True)
         raise
 
 
@@ -1159,9 +1249,10 @@ def installer_home(args):
     if not args.install:
         return None
     home = install.canonical(args.install)
+    forward = (args.release, args.image_id, args.from_image, args.record_url)
     if args.finish:
-        return home
-    if not (args.release and args.image_id and args.from_image and args.record_url):
+        return None if any(forward) else home
+    if args.settle or not all(forward):
         return None
     try:
         attempt = load(home)["attempt"] or {}
@@ -1174,7 +1265,11 @@ def installer_home(args):
 def manual(home, call):
     """Run a manual `aira update` that the timer cannot overlap. A successful one leaves no host work of the updater."""
     manifest = install.read_manifest(home)
-    if not (manifest and manifest.mode == "standalone" and manifest.management == "stable" and _current(home)):
+    if not (manifest and manifest.mode == "standalone" and manifest.management == "stable"
+            and os.path.isfile(folder(home) / "auto.json")):
+        return call()
+    state = load(home)  # Only the saved state says that it is enrolled; open work counts.
+    if not (state["verifier"] or state["attempt"] or state["finish"] or state["recovery"]):
         return call()
     lock = _Lock(home)
     try:
@@ -1187,8 +1282,10 @@ def manual(home, call):
             try:
                 _recover(home, state, lock.fd, None)
             except CommandError as err:
-                if err.code != "repair_required":
+                images = [(state[key] or {}).get("imageId") for key in ("attempt", "verifier")]
+                if err.code != "repair_required" or any(image and _image_of(image) != "" for image in images):
                     raise
+                _record(state, (_outcome(home) or {}).get("made"), False, state["attempt"].get("digest"), [])
                 state["attempt"] = None  # No image is left to settle with: the owner's update takes over.
                 save(home, state)
             if load(home)["attempt"]:
@@ -1197,8 +1294,8 @@ def manual(home, call):
         if result["outcome"] == "ok" and not any(w.endswith(update.NOT_MOVED) for w in result["warnings"]):
             with contextlib.suppress(CommandError, OSError):
                 state = load(home)
-                if state["finish"]:
-                    state["finish"] = None
+                if state["finish"] or state["recovery"]:
+                    state.update(finish=None, recovery=False)
                     save(home, state)
         return result
     finally:
@@ -1229,11 +1326,15 @@ def _delete_folder(home):
                 shutil.rmtree(tree)
         with contextlib.suppress(OSError):
             trees.rmdir()
-    for pattern in ("auto.off", "request.json", "current", "current.tmp", "installer.log", ".installer-*",
-                    ".auto.*", ".request.json.*", "auto.json", "auto.lock"):
-        for path in own.glob(pattern):
-            if path.is_symlink() or path.is_file():
-                path.unlink()
+    # Exact names only: a temporary file of a cut write stays, since its name proves nothing.
+    for name in ("current", "current.tmp"):
+        link = own / name
+        if link.is_symlink() and Path(os.readlink(link)).parent == trees:
+            link.unlink()
+    for name in ("auto.off", "request.json", "installer.log", "auto.json", "auto.lock"):
+        path = own / name
+        if path.is_file() and not path.is_symlink():
+            path.unlink()
     try:
         own.rmdir()
     except OSError:
@@ -1258,7 +1359,7 @@ def remove(home):
             raise not_enrolled
         if state["attempt"] or _journal(home):
             raise _refuse("update_open", "An update is not settled.", "Run aira update run, then retry.")
-        if state["finish"]:
+        if state["finish"] or state["recovery"]:
             raise _refuse("update_open", "Host work of an update is unfinished.", "Run aira update, then retry.")
         if os.path.lexists(folder(home) / "request.json"):
             raise _refuse("request_pending", "A request still waits for the updater.",
@@ -1276,8 +1377,9 @@ def remove(home):
 def on(home):
     state = load(home)
     _require_lingering()
-    if not _current(home):
-        if _standalone(home):
+    standalone = _standalone(home)
+    if not (_own_link(home) and state["verifier"] if standalone else _current(home)):
+        if standalone:
             return enrol(home)
         raise _refuse("not_enrolled", "This installation has no updater yet.", "Run aira update bootstrap.")
     _write_units(home, state)
@@ -1429,8 +1531,15 @@ def run(args, op):
         on(home)
     elif command == "remove":
         warnings.extend(remove(home))
-    elif command == "off" and off(home):
-        warnings.append("An update is under way; it finishes.")
+    elif command == "off":
+        if off(home):
+            warnings.append("An update is under way; it finishes.")
+        try:
+            load(home)
+        except CommandError as err:  # Paused all the same: a damaged state is not read again.
+            result = ok_envelope("update", op, warnings=[*warnings, err.message])
+            result["updater"] = {"paused": True}
+            return result
     report = status(home)
     if last:
         report["result"] = {key: last.get(key) for key in ("result", "reason", "version")}

@@ -26,8 +26,7 @@ class Installer(unittest.TestCase):
         test_update.private(self.record, '{"tag": "v1.12.0", "version": "1.12.0"}')
         for obj, name, kw in [
             (update, "_docker_image_id", {"side_effect": self.pins.get}),
-            (update, "_image_absent", {"side_effect": lambda ref: ref not in self.pins}),
-            (update, "_ensure_pin", {"side_effect": lambda image, pin: self.pins.setdefault(pin, image)}),
+            (update, "_ensure_pin", {"side_effect": self.ensure}),
             (compose, "compose_stop", {"side_effect": self.stopping}),
             (compose, "compose_up", {"side_effect": self.up}),
             (compose, "compose_start", {"side_effect": lambda *_a: self.started.append(self.active)}),
@@ -35,6 +34,11 @@ class Installer(unittest.TestCase):
                 {"Name": self.manifest.project, "ConfigFiles": self.listed or str(self.home / "compose.yml")}]}),
         ]:
             self.stack.enter_context(patch.object(obj, name, **kw))
+
+    def ensure(self, image, pin, absent=None):
+        if pin not in self.pins and absent:
+            absent()
+        self.pins.setdefault(pin, image)
 
     def up(self, home, _project):
         tag = compose.parse_env_file(home / ".env")["AIRA_VERSION"]
@@ -285,6 +289,22 @@ class RecoveryProofTests(Installer):
                            ("another image", {"images": (self.OLD, "sha256:" + "9" * 64)})):
             with self.subTest(name=name):
                 self.two_containers(**more)
+                self.assertEqual(self.finish()["action"], "rollback_failed")
+                self.assertEqual(self.removed, [])
+                self.assertTrue((self.home / "update.json").exists())
+                (self.home / "update.json").unlink()
+                self.active = self.OLD
+                private(self.home / ".env", "AIRA_IMAGE='fixture'\nAIRA_VERSION='old'\n")
+
+    def test_b1_nothing_goes_when_the_way_back_cannot_be_proved(self):
+        prev = update._pin_ref(self.manifest.installId, self.OLD, "prev")
+        for name, images, pin in (("the previous pin moved", (self.OLD, self.NEW), "sha256:" + "9" * 64),
+                                  ("two of the previous image", (self.OLD, self.OLD), self.OLD),
+                                  ("two of the candidate", (self.NEW, self.NEW), self.OLD)):
+            with self.subTest(name=name):
+                self.pins.clear()
+                self.two_containers(images=images)
+                self.pins[prev] = pin
                 self.assertEqual(self.finish()["action"], "rollback_failed")
                 self.assertEqual(self.removed, [])
                 self.assertTrue((self.home / "update.json").exists())
