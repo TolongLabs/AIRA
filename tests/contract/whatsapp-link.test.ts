@@ -2155,7 +2155,7 @@ describe('the built bundle registry', () => {
     for (const path of [
       'site/public/dashboard/fonts',
       'src/storage/migrations',
-      'scripts/updater/offline-snapshot.py',
+      'scripts/updater',
       'src/whatsapp-runtime/bundle.json',
       'src/whatsapp-runtime/gate'
     ])

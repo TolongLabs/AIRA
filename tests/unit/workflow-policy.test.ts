@@ -165,23 +165,22 @@ describe('workflow privilege policy', () => {
     expect(violations(workflows)).toEqual([])
   })
 
-  // docs/trd/deployment.md#deploy-limits: the repository is public, so the host's runner takes one job only.
-  it('gives the self-hosted runner and the environment to the deploy job of a push to main only', () => {
+  // The repository is public, and no workflow reaches a host (docs/trd/deployment.md#workflow-privileges).
+  it('names no self-hosted runner and no environment in any job', () => {
     for (const [file, workflow] of Object.entries(workflows)) {
       for (const [name, job] of Object.entries(workflow.jobs)) {
-        if (file === 'ci.yml' && name === 'deploy') continue
         for (const label of runners(job)) expect(label, `${file}:${name}`).toMatch(/^ubuntu-[\w.-]+$/)
         expect(job.environment, `${file}:${name}`).toBeUndefined()
       }
     }
+    expect(ci.jobs['deploy']).toBeUndefined()
   })
 
-  it('deploys from a push to main alone, on the host runner', () => {
-    const deploy = workflows['ci.yml']!.jobs['deploy']!
-    expect(deploy.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'")
-    expect(runners(deploy)).toEqual(['self-hosted', 'aira-dev2'])
-    expect(deploy.environment).toEqual({ name: 'production' })
-    expect(deploy.concurrency).toEqual({ group: 'aira-deploy', 'cancel-in-progress': false })
+  // Hosts trust a ready record only from this signer path. Renaming the file strands every host.
+  it('signs the ready record in promote.yml alone', () => {
+    const signers = Object.keys(files).filter((file) => files[file]!.includes('attestations/release-ready/v1'))
+    expect(signers).toEqual(['promote.yml'])
+    expect(readFileSync('scripts/release/ops.ts', 'utf8')).toContain("verified(digest, 'promote.yml'")
   })
 
   it('names every job that may write packages, and no default beyond reading contents', () => {
@@ -768,5 +767,134 @@ esac
     const result = publish({ REFS: `${lure}${base}\\trefs/heads/main\\n` })
     expect(result.exit).toBe(0)
     expect(result.calls).toContain('--force-with-lease=refs/heads/automation/graph: ')
+  })
+})
+
+/** A GitHub expression, without a literal that reads as a template. */
+const expression = (value: string) => `\${{ ${value} }}`
+
+describe('qa-deploy', () => {
+  const job = () => ci.jobs['qa-deploy']!
+  const step = (start: string) => job().steps!.find((entry) => entry.name?.startsWith(start))!
+  const required = [
+    'upgrade',
+    'bad-candidate',
+    'fails-after-switch',
+    'killed-switch',
+    'killed-paused',
+    'open-work',
+    'failed-unit',
+    'site-down',
+    'epoch',
+    'dies-after-migration',
+    'updater-tick'
+  ]
+  const baseline = `sha256:${'d'.repeat(64)}`
+
+  it('rehearses the index of a push to main on a hosted runner, read-only and in bounded time', () => {
+    expect(job()).toMatchObject({
+      needs: ['check', 'site', 'scan', 'image', 'image-index'],
+      if: "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+      'runs-on': 'ubuntu-24.04',
+      'timeout-minutes': 45,
+      permissions: { contents: 'read' }
+    })
+    expect(step('Rehearse from')).toMatchObject({
+      name: `Rehearse from ${expression('steps.baseline.outputs.version')} ${expression('steps.baseline.outputs.digest')}`,
+      env: {
+        INDEX_DIGEST: expression('needs.image-index.outputs.digest'),
+        BASELINE_VERSION: expression('steps.baseline.outputs.version'),
+        BASELINE_DIGEST: expression('steps.baseline.outputs.digest'),
+        CASES: required.join()
+      }
+    })
+  })
+
+  /** Runs the rehearsal step with a `bun` that records its arguments and writes `report`. */
+  function rehearse(report: object, exit = 0) {
+    const dir = tmpDir('aira-qa-deploy-test-')
+    writeFileSync(join(dir, 'report'), JSON.stringify(report))
+    writeFileSync(
+      join(dir, 'bun'),
+      `#!/bin/bash\nprintf '%s\\n' "$@" > "$RUNNER_TEMP/args"\ncp "$RUNNER_TEMP/report" "\${@: -1}"\nexit ${exit}\n`,
+      { mode: 0o700 }
+    )
+    const env = {
+      PATH: `${dir}:${process.env['PATH']}`,
+      RUNNER_TEMP: dir,
+      INDEX_DIGEST: digest,
+      BASELINE_VERSION: '1.9.0',
+      BASELINE_DIGEST: baseline,
+      CASES: required.join()
+    }
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', step('Rehearse from').run!], { env, timeout: 5000 })
+    const args = existsSync(join(dir, 'args')) ? readFileSync(join(dir, 'args'), 'utf8').trim().split('\n') : []
+    return { exit: result.status, args }
+  }
+
+  const row = (name: string, result = 'pass') => ({ case: name, result, observed: '' })
+  const complete = { schemaVersion: 2, candidate: digest, baseline, rows: required.map((name) => row(name)) }
+
+  it('calls the rehearsal with both digests and every required case', () => {
+    const outcome = rehearse(complete)
+    expect(outcome.exit).toBe(0)
+    expect(outcome.args.slice(0, -1)).toEqual([
+      'tests/install/host-upgrade.ts',
+      '--candidate',
+      `ghcr.io/tolonglabs/aira@${digest}`,
+      '--baseline',
+      `ghcr.io/tolonglabs/aira@${baseline}`,
+      '--baseline-version',
+      '1.9.0',
+      '--require',
+      required.join(),
+      '--report'
+    ])
+  })
+
+  it.each<[string, object, number?]>([
+    ['a required case did not run', { ...complete, rows: complete.rows.slice(1) }],
+    ['a case failed', { ...complete, rows: [...complete.rows, row('agents-on', 'fail')] }],
+    ['another candidate ran', { ...complete, candidate: baseline }],
+    ['another baseline ran', { ...complete, baseline: digest }],
+    ['the report has another shape', { rows: complete.rows }],
+    ['the script failed', complete, 1]
+  ])('fails when %s', (_, report, exit) => {
+    expect(rehearse(report, exit).exit).not.toBe(0)
+  })
+
+  function name(record: object, tag = 'v1.9.0') {
+    const dir = tmpDir('aira-baseline-test-')
+    writeFileSync(join(dir, 'record'), JSON.stringify(record))
+    writeFileSync(
+      join(dir, 'gh'),
+      `#!/bin/bash
+case "$1 $2" in
+  'release view') echo '${tag}' ;;
+  'release download') cp "$RUNNER_TEMP/record" "\${@: -1}" ;;
+  *) exit 99 ;;
+esac
+`,
+      { mode: 0o700 }
+    )
+    const env = {
+      PATH: `${dir}:${process.env['PATH']}`,
+      RUNNER_TEMP: dir,
+      GITHUB_REPOSITORY: 'o/r',
+      GITHUB_OUTPUT: join(dir, 'output')
+    }
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', step('Name the baseline').run!], { env, timeout: 5000 })
+    const output = existsSync(env.GITHUB_OUTPUT) ? readFileSync(env.GITHUB_OUTPUT, 'utf8') : ''
+    return { exit: result.status, output }
+  }
+
+  it('takes the baseline from the record of the latest published release', () => {
+    expect(name({ version: '1.9.0', digest: baseline })).toEqual({
+      exit: 0,
+      output: `version=1.9.0\ndigest=${baseline}\n`
+    })
+    expect(name({ version: '1.8.0', digest: baseline }).exit).not.toBe(0)
+    expect(name({ version: '1.9.0' }).exit).not.toBe(0)
+    expect(name({ version: '1.9.0', digest: 'stable' }).exit).not.toBe(0)
   })
 })

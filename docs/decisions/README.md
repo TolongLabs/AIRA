@@ -576,19 +576,19 @@ The owner site: its front end, write protection, hosting and footer editing. 15 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 33 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 35 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
 | ADR-0163 | 2026-11-15 | [Build One Container Image per Tagged Release][ADR-0163]               | Superseded by [ADR-0164] |
-| ADR-0164 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0164]  | Amended by [ADR-0252]    |
+| ADR-0164 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0164]  | Superseded by [ADR-0292] |
 | ADR-0165 | 2026-11-16 | [Install as One Folder][ADR-0165]                                      | Accepted                 |
 | ADR-0166 | 2026-11-17 | [Assign Every Issue][ADR-0166]                                         | Accepted                 |
 | ADR-0167 | 2026-11-17 | [Require the Pull Request Template Header][ADR-0167]                   | Accepted                 |
 | ADR-0168 | 2026-11-17 | [Record Failed Model Attempts and Arrival-to-Return Latency][ADR-0168] | Accepted                 |
 | ADR-0169 | 2026-11-17 | [Append Operator Alerts to `alerts.jsonl`][ADR-0169]                   | Accepted                 |
 | ADR-0170 | 2026-11-15 | [Build One Container Image per Tagged Release][ADR-0170]               | Superseded by [ADR-0171] |
-| ADR-0171 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0171]  | Amended by [ADR-0252]    |
+| ADR-0171 | 2026-11-17 | [Deploy Every Merge to `main` Through a Self-Hosted Runner][ADR-0171]  | Superseded by [ADR-0292] |
 | ADR-0172 | 2026-11-16 | [Install as One Folder][ADR-0172]                                      | Accepted                 |
 | ADR-0173 | 2026-11-17 | [Assign Every Issue][ADR-0173]                                         | Accepted                 |
 | ADR-0174 | 2026-11-17 | [Require the Pull Request Template Header][ADR-0174]                   | Accepted                 |
@@ -602,17 +602,19 @@ Images, deploys, repository process, records of failures and retention checks. 3
 | ADR-0198 | 2026-11-27 | [Skip Native QA for Document-Only Pull Requests][ADR-0198]             | Superseded by [ADR-0242] |
 | ADR-0210 | 2026-12-09 | [Test Native Images in Parallel Shards and Auto-Merge][ADR-0210]       | Accepted                 |
 | ADR-0239 | 2026-12-30 | [Hold Merges and Host Deploys][ADR-0239]                               | Accepted                 |
-| ADR-0240 | 2026-12-30 | [Promote One Named Release From Signed Records][ADR-0240]              | Accepted                 |
+| ADR-0240 | 2026-12-30 | [Promote One Named Release From Signed Records][ADR-0240]              | Amended by [ADR-0293]    |
 | ADR-0241 | 2026-12-30 | [Separate Release Cuts From Publication][ADR-0241]                     | Accepted                 |
 | ADR-0242 | 2026-12-30 | [Batch Graph Refreshes and Prove the QA Exception][ADR-0242]           | Accepted                 |
 | ADR-0249 | 2026-12-30 | [Run Agents on an Attached Hermes Profile][ADR-0249]                   | Accepted                 |
-| ADR-0252 | 2026-12-30 | [Rehearse on a Copy, Then Switch the Host][ADR-0252]                   | Accepted                 |
+| ADR-0252 | 2026-12-30 | [Rehearse on a Copy, Then Switch the Host][ADR-0252]                   | Amended by [ADR-0292]    |
 | ADR-0251 | 2026-12-30 | [Install the Published Tag][ADR-0251]                                  | Amended by [ADR-0284]    |
 | ADR-0259 | 2026-12-30 | [Guide the First Setup With One Command][ADR-0259]                     | Accepted                 |
 | ADR-0263 | 2026-12-30 | [Hold Messages While the Core Restarts][ADR-0263]                      | Accepted                 |
 | ADR-0265 | 2026-12-30 | [Offer Update Notices That Only the CLI Shows][ADR-0265]               | Accepted                 |
 | ADR-0284 | 2027-01-01 | [Check the Install Documents With a CommonMark Parser][ADR-0284]       | Accepted                 |
 | ADR-0286 | 2027-01-01 | [Draw the Guided Setup as One Thread][ADR-0286]                        | Accepted                 |
+| ADR-0292 | 2027-01-01 | [Hosts Install Public Releases by Themselves][ADR-0292]                | Accepted                 |
+| ADR-0293 | 2027-01-01 | [Prove a Release on a Hosted Runner Before Publication][ADR-0293]      | Accepted                 |
 
 [ADR-0163]: 0163-build-one-container-image-per-tagged-release.md
 [ADR-0164]: 0164-deploy-every-merge-to-main-through-a-self-hosted-runner.md
@@ -647,6 +649,8 @@ Images, deploys, repository process, records of failures and retention checks. 3
 [ADR-0265]: 0265-offer-update-notices-that-only-the-cli-shows.md
 [ADR-0284]: 0284-check-the-install-documents-with-a-commonmark-parser.md
 [ADR-0286]: 0286-draw-the-guided-setup-as-one-thread.md
+[ADR-0292]: 0292-hosts-install-public-releases-by-themselves.md
+[ADR-0293]: 0293-prove-a-release-on-a-hosted-runner-before-publication.md
 
 ## Search Depth
 

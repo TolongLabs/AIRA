@@ -164,3 +164,15 @@ describe('host files', () => {
     }
   })
 })
+
+describe('the other runner', () => {
+  it('never names aira-runner, the name under which a host may run its GitHub runner', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const units = { 'aira-runner.service': { enabled: 'enabled', active: true } }
+    const { calls, files, units: state } = host({ fail: 'python3', units: structuredClone(units) })
+    await expect(files.install()).rejects.toThrow()
+    expect(files.targets().join()).not.toContain('aira-runner')
+    expect(calls.join()).not.toContain('aira-runner')
+    expect(state.get('aira-runner.service')).toEqual(units['aira-runner.service'])
+  })
+})

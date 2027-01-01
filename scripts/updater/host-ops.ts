@@ -1,4 +1,4 @@
-// Every effect of a CI deploy on the host. The timer updater keeps its own, smaller interface (update.ts).
+// Every effect of a deploy on the host.
 import { spawn } from 'node:child_process'
 import { readFile, stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -7,19 +7,19 @@ import { type Guard, spawnGuard } from './guard.js'
 import type { HostFiles } from './host-files.js'
 import { readOptional } from './install-files.js'
 import {
+  type CoreOps,
   commandEnv,
   createRealOps,
   createSpawnRun,
+  type DeployRecord,
   execChecked,
   installValue,
-  pullWithRetries,
   type RealOpsOptions,
   resolveCoreUrl,
   resolveSiteUrl
 } from './ops.js'
 import { type RehearsalInput, rehearse, sweepRehearsal } from './rehearsal.js'
 import { quietRun, SafeError } from './safe.js'
-import type { DeployRecord, UpdaterOps } from './update.js'
 
 // docs/trd/deployment.md#corrected-gateway-helper-evidence. Only a corrected helper writes this file, and it rewrites
 // it every 5 seconds, so a stopped or rolled back helper soon stops counting.
@@ -57,13 +57,13 @@ export type Installed = Pick<Core, 'imageId' | 'mounts' | 'ports'> & { imageRef:
 
 export type HostRecord = Omit<DeployRecord, 'outcome'> & { outcome: string }
 
-type SharedOps = Pick<UpdaterOps, 'activeTurns' | 'pruneImages' | 'alert' | 'sleep' | 'now'>
+type SharedOps = Pick<CoreOps, 'activeTurns' | 'pruneImages' | 'alert' | 'sleep' | 'now'>
 
-/** The staged image was not built from the commit being deployed. */
+/** The image was not built from the release's commit. */
 export class WrongImage extends SafeError {}
 
 export interface HostOps extends SharedOps {
-  /** True only when the head of main is exactly this commit. */
+  /** True only while the release's public record is still the verified bytes, and names this commit. */
   targetCurrent(commit: string, timeoutMs?: number): Promise<boolean>
   containers(timeoutMs?: number): Promise<Core[]>
   installed(): Promise<Installed>
@@ -71,8 +71,8 @@ export interface HostOps extends SharedOps {
   ref(version: string): string
   /** The .env keys that select a version. */
   selection(version: string): Record<string, string>
-  /** Pulls by digest and requires the image built from the commit. Moves no tag. Returns the image id. */
-  stage(version: string, digest: string | undefined, commit: string): Promise<string>
+  /** Requires the given image to be built from the commit. Moves no tag. Returns its id. */
+  stage(commit: string): Promise<string>
   tag(imageId: string, ref: string): Promise<void>
   /** Zero when the data folder holds no database. */
   databaseBytes(dataRoot: string): Promise<number>
@@ -111,9 +111,16 @@ export interface HostOpsOptions extends Pick<RealOpsOptions, 'image' | 'reposito
   siteTokenFile?: string
   env?: NodeJS.ProcessEnv
   rehearsalTimeoutMs?: number
+  /** The image the updater pulled. */
+  imageId?: string
+  /** The verified release record, as bytes, and where it is published. */
+  release?: { url: string; record: string }
+  /** An owner's consent on an attended run. */
+  acceptPhotoLoss?: boolean
+  guardWindowMs?: number
 }
 
-const LS_REMOTE_TIMEOUT_MS = 30_000
+const TARGET_TIMEOUT_MS = 30_000
 const INSPECT_TIMEOUT_MS = 10_000
 const SWEEP_TIMEOUT_MS = 2000
 const LIFECYCLE_TIMEOUT_MS = 30_000
@@ -141,7 +148,6 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
   const run = quietRun(options.run ?? createSpawnRun(spawn, { group: true, env: commandEnv(env) }))
   const { installDir, image } = options
   const composeFile = join(installDir, 'compose.yml')
-  const envFile = join(installDir, '.env')
   const coreUrl = await resolveCoreUrl(installDir, env)
   const siteUrl = await resolveSiteUrl(installDir, env)
   const real = createRealOps({
@@ -175,17 +181,13 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
     ref: (version) => `${image}:${version}`,
     selection: (version) => ({ AIRA_IMAGE: image, AIRA_VERSION: version }),
 
-    async targetCurrent(commit, timeoutMs = LS_REMOTE_TIMEOUT_MS) {
-      if (!/^[a-f0-9]{40}$/.test(commit)) return false
+    async targetCurrent(commit, timeoutMs = TARGET_TIMEOUT_MS) {
+      const release = options.release
+      if (!release) return false
       try {
-        const out = await execChecked(
-          run,
-          'git',
-          ['ls-remote', `https://github.com/${options.repository}.git`, 'refs/heads/main'],
-          { GIT_TERMINAL_PROMPT: '0' },
-          timeoutMs
-        )
-        return out.trim().split(/\s+/)[0] === commit
+        if ((JSON.parse(release.record) as { commit?: unknown }).commit !== commit) return false
+        const response = await fetchFn(release.url, { signal: AbortSignal.timeout(timeoutMs) })
+        return response.ok && (await response.text()) === release.record
       } catch {
         return false
       }
@@ -238,18 +240,13 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
       }
     },
 
-    async stage(version, digest, commit) {
-      let ref = `${image}:${version}`
-      // A locally built image has no registry to pull from.
-      if (image.includes('/')) {
-        if (!digest || !/^sha256:[a-f0-9]{64}$/.test(digest)) throw new SafeError('An image digest is required')
-        ref = `${image}@${digest}`
-        await pullWithRetries(run, ref)
-      }
-      const config = await docker(['image', 'inspect', '--format', '{{json .Config.Env}}', ref])
+    async stage(commit) {
+      const id = options.imageId
+      if (!id) throw new SafeError('An image id is required')
+      const config = await docker(['image', 'inspect', '--format', '{{json .Config.Env}}', id])
       if (!(JSON.parse(config) as string[] | null)?.includes(`AIRA_BUILD_SHA=${commit}`))
         throw new WrongImage('The image was not built from this commit')
-      return imageId(ref)
+      return imageId(id)
     },
 
     async tag(id, ref) {
@@ -276,12 +273,11 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
 
     // The same test as legacyPhoto.selected() (src/gateway/legacy-photo-authority.ts): the marker exists. A marker
     // that cannot be read counts as there. It does not block while a helper that holds messages is live for its
-    // route. The owner may accept the loss in the install's .env.
+    // route. The owner may accept the loss on an attended run.
     async photoRouteActive(dataRoot) {
       // What cannot be read counts as on: a deploy then defers, and never stops with its guard armed.
       try {
-        const accepted = installValue((await readOptional(envFile)) ?? '', 'AIRA_DEPLOY_ACCEPT_PHOTO_LOSS') === '1'
-        if (accepted) return false
+        if (options.acceptPhotoLoss) return false
         const folder = join(dataRoot, 'legacy-photo')
         const present = await stat(join(folder, 'route.json')).then(
           () => true,
@@ -306,7 +302,17 @@ export async function createHostOps(options: HostOpsOptions): Promise<HostOps> {
         input
       ),
 
-    armGuard: (journalId) => spawnGuard({ installDir, image, repository: options.repository, journalId }, env),
+    armGuard: (journalId) =>
+      spawnGuard(
+        {
+          installDir,
+          image,
+          repository: options.repository,
+          journalId,
+          ...(options.guardWindowMs ? { windowMs: options.guardWindowMs } : {})
+        },
+        env
+      ),
 
     async pause(id) {
       await docker(['pause', id], INSPECT_TIMEOUT_MS)

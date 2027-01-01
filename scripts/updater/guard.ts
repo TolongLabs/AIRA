@@ -20,6 +20,7 @@ export interface GuardArgs {
   image: string
   repository: string
   journalId: string
+  windowMs?: number
 }
 
 /** Longer than a whole deploy, which holds the lock while it runs. */
@@ -99,7 +100,8 @@ async function main(args: GuardArgs): Promise<void> {
     const journal = await readJournal(args.installDir)
     // Another run closed it, or opened its own.
     if (journal?.id !== args.journalId || journal.kind !== 'switch') return
-    await settle(ops, args.installDir, journal, Number(process.env['AIRA_GUARD_WINDOW_MS'] || SETTLE_WINDOW_MS))
+    const window = args.windowMs ?? Number(process.env['AIRA_GUARD_WINDOW_MS'] || SETTLE_WINDOW_MS)
+    await settle(ops, args.installDir, journal, window)
   } finally {
     await lock.release()
   }

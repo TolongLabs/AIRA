@@ -1,7 +1,7 @@
 # ADR-0252: Rehearse on a Copy, Then Switch the Host
 
 - **Date:** 2026-12-30
-- **Status:** Accepted
+- **Status:** Accepted. [ADR-0292](0292-hosts-install-public-releases-by-themselves.md) changes what a deploy targets
 - **Group:** [Deployment](README.md#deployment)
 - **Supersedes:** the deploy hold of [ADR-0239](0239-hold-merges-and-host-deploys.md)
 

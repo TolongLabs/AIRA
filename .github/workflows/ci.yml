@@ -855,44 +855,64 @@ jobs:
           [ "$IMAGE_RESULT" = success ] || { echo "::error::Image build finished as $IMAGE_RESULT"; exit 1; }
           echo "Image build passed"
 
-  # docs/trd/deployment.md#deploy. A deploy that defers or fails exits non-zero, so an undeployed commit is never green
-  # and is never promoted.
-  deploy:
+  # docs/trd/deployment.md#release-rehearsal. Promotion needs this job, and reads the baseline from the name of the
+  # rehearsal step.
+  qa-deploy:
     needs: [check, site, scan, image, image-index]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, aira-dev2]
-    # A named environment makes each run a GitHub deployment, listed on the repository page.
-    environment:
-      name: production
-    # Worst case is lock wait, a full pull budget, the rehearsal, the idle wait, a recovery window and a rollback.
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
-    concurrency:
-      group: aira-deploy
-      cancel-in-progress: false
     steps:
+      # The full history brings the tags: a baseline without its own host files takes them from its git tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      # Bun comes from the runner's tool cache; nothing is installed on the host itself.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - run: bun install --frozen-lockfile --production --ignore-scripts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
 
-      # Only a build in the runner's temporary folder. deploy-host.ts makes every change to the host.
-      - name: Build the host settings bundle
-        run: |
-          bun build scripts/dashboard-settings-host.ts --target=node --format=esm \
-            --outfile="$RUNNER_TEMP/aira-dashboard-settings.mjs"
+      - run: bun install --frozen-lockfile
 
-      - name: Deploy on host
+      - name: Name the baseline, the latest published release
+        id: baseline
         env:
-          SECRET_NTFY_URL: ${{ secrets.AIRA_NTFY_URL }}
-          INDEX_DIGEST: ${{ needs.image-index.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$SECRET_NTFY_URL" ]; then export AIRA_NTFY_URL="$SECRET_NTFY_URL"; fi
-          bun scripts/deploy-host.ts --version "sha-${GITHUB_SHA::7}" --commit "$GITHUB_SHA" \
-            --digest "$INDEX_DIGEST" --settings-bundle "$RUNNER_TEMP/aira-dashboard-settings.mjs" \
-            --install "$HOME/aira"
+          tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          record="$RUNNER_TEMP/baseline.json"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern release-record.json --output "$record"
+          digest="$(jq -er --arg version "${tag#v}" 'select(.version == $version) | .digest' "$record")"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'version=%s\ndigest=%s\n' "${tag#v}" "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Pull both cores by digest
+        env:
+          INDEX_DIGEST: ${{ needs.image-index.outputs.digest }}
+          BASELINE_DIGEST: ${{ steps.baseline.outputs.digest }}
+        run: |
+          docker pull "ghcr.io/tolonglabs/aira@$INDEX_DIGEST"
+          docker pull "ghcr.io/tolonglabs/aira@$BASELINE_DIGEST"
+
+      - name: Rehearse from ${{ steps.baseline.outputs.version }} ${{ steps.baseline.outputs.digest }}
+        env:
+          INDEX_DIGEST: ${{ needs.image-index.outputs.digest }}
+          BASELINE_VERSION: ${{ steps.baseline.outputs.version }}
+          BASELINE_DIGEST: ${{ steps.baseline.outputs.digest }}
+          CASES: >-
+            upgrade,bad-candidate,fails-after-switch,killed-switch,killed-paused,open-work,failed-unit,site-down,epoch,dies-after-migration,updater-tick
+        run: |
+          report="$RUNNER_TEMP/qa-deploy.json"
+          bun tests/install/host-upgrade.ts --candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST" \
+            --baseline "ghcr.io/tolonglabs/aira@$BASELINE_DIGEST" --baseline-version "$BASELINE_VERSION" \
+            --require "$CASES" --report "$report"
+          jq -e --arg candidate "$INDEX_DIGEST" --arg baseline "$BASELINE_DIGEST" --arg cases "$CASES" '
+            .schemaVersion == 2 and .candidate == $candidate and .baseline == $baseline
+            and all(.rows[]; .result == "pass")
+            and (($cases | split(",")) - [.rows[].case] == [])' "$report" > /dev/null

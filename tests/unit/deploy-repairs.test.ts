@@ -1,17 +1,15 @@
 import { chmod, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { applyHostConfigKeys, sendNtfy, updateEnvContent, writeInstallEnv } from '../../scripts/deploy-host.js'
+import { applyHostConfigKeys, updateEnvContent, writeInstallEnv } from '../../scripts/deploy-host.js'
 import { probeTurn, syntheticTurnBody, verifyRunnerReachability } from '../../scripts/deploy-turn-probe.js'
 import {
   acquireDeployLock,
   createRealOps,
-  deployLockPath,
   resolveCoreUrl,
   resolveSiteUrl,
   waitForDeployLock
 } from '../../scripts/updater/ops.js'
-import { runUpdate, type UpdaterOps } from '../../scripts/updater/update.js'
 import * as configLoader from '../../src/config/loader.js'
 import { parseGatewayRequest } from '../../src/gateway/request.js'
 import { tmpDir } from '../support/tmp.js'
@@ -111,25 +109,6 @@ describe('site health (D2)', () => {
   })
 })
 
-describe('snapshot baseline (D5)', () => {
-  it('fails the snapshot without signalling when no baseline health can be read', async () => {
-    const killed: string[][] = []
-    const ops = createRealOps(
-      baseOptions({
-        fetch: (async () => {
-          throw new Error('down')
-        }) as typeof fetch,
-        run: async (command: string, args: string[]) => {
-          killed.push([command, ...args])
-          return { code: 0, stdout: '', stderr: '' }
-        }
-      })
-    )
-    expect(await ops.snapshot()).toBe(false)
-    expect(killed).toEqual([])
-  })
-})
-
 describe('.env writes (D6)', () => {
   it('updates keys in place and appends missing ones', () => {
     expect(updateEnvContent('A=1\nB=2\n', { B: '3', C: '4' })).toBe('A=1\nB=3\nC=4\n')
@@ -152,23 +131,6 @@ describe('.env writes (D6)', () => {
 })
 
 describe('host lock (D8)', () => {
-  it('skips the timer tick while another deploy holds the lock', async () => {
-    const lockPath = join(tmpDir(), 'deploy.lock')
-    const held = await acquireDeployLock(lockPath)
-    expect(held).toBeDefined()
-    const stub = new Proxy(
-      {},
-      {
-        get: () => async () => {
-          throw new Error('must not be called')
-        }
-      }
-    ) as UpdaterOps
-    const result = await runUpdate(stub, { waitForIdleMs: 1000, healthTimeoutMs: 1000, lockPath })
-    expect(result).toEqual({ action: 'none', reason: 'locked' })
-    await held?.release()
-  })
-
   it('takes, releases and retakes the lock, and gives up without waiting past the timeout', async () => {
     const lockPath = join(tmpDir(), 'deploy.lock')
     const held = await acquireDeployLock(lockPath)
@@ -180,10 +142,6 @@ describe('host lock (D8)', () => {
     const next = await acquireDeployLock(lockPath)
     expect(next).toBeDefined()
     await next?.release()
-  })
-
-  it('derives the lock path from the compose file', () => {
-    expect(deployLockPath(join('/opt/aira', 'compose.yml'))).toBe(join('/opt/aira', 'deploy.lock'))
   })
 })
 
@@ -203,28 +161,6 @@ describe('fetch timeouts and local images (D9)', () => {
     expect(await ops.healthy()).toBe(true)
     expect(signals).toHaveLength(2)
     for (const signal of signals) expect(signal).toBeInstanceOf(AbortSignal)
-  })
-
-  it('bounds the ntfy post with a timeout', async () => {
-    const seen: (AbortSignal | undefined)[] = []
-    const fetchFn = (async (_url: string, init?: { signal?: AbortSignal }) => {
-      seen.push(init?.signal)
-      return new Response('ok')
-    }) as typeof fetch
-    await sendNtfy('http://127.0.0.1:1', 'deploy ok', fetchFn)
-    expect(seen[0]).toBeInstanceOf(AbortSignal)
-  })
-
-  it('skips the registry pull for a locally built image', async () => {
-    const ops = createRealOps(
-      baseOptions({
-        image: 'aira-local',
-        run: async () => {
-          throw new Error('must not pull a local image')
-        }
-      })
-    )
-    await expect(ops.pull('abc1234')).resolves.toBeUndefined()
   })
 })
 

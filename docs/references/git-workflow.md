@@ -37,7 +37,7 @@ Contents:
 6. **Resolve.** Every review conversation must be marked resolved before merging.
 7. **Merge and delete.** With a current verdict, every required check green and the base unchanged, run
    `gh pr merge --rebase --match-head-commit <sha>`. The branch deletes itself. Compare the landed tree with the
-   reviewed one, and watch the `main` run, its [deploy](../trd/deployment.md#deploy) included.
+   reviewed one, and watch the `main` run, its [rehearsal](../trd/deployment.md#release-rehearsal) included.
 
 ## Testing Claims
 
@@ -187,19 +187,19 @@ what the pull request list, the notification, and the reviewer see first.
 
 ## What Enforces What
 
-| Where                                 | What it blocks                                                                         |
-| ------------------------------------- | -------------------------------------------------------------------------------------- |
-| The `main` ruleset                    | A merge without its required checks, or with open conversations. Not a missing verdict |
-| `.husky/commit-msg`                   | A commit whose message is not conventional                                             |
-| `.github/workflows/ci.yml` `check`    | A failing test, a type error, a lint error or an unformatted tree                      |
-| `.github/workflows/ci.yml` `site`     | A site that does not build                                                             |
-| `.github/workflows/ci.yml` `scan`     | A secret in the history (gitleaks)                                                     |
-| `.github/workflows/ci.yml` `image`    | An image that does not build or cannot be pulled anonymously                           |
-| `.github/workflows/ci.yml` `deploy`   | Nothing; on a push to `main` it deploys. A red job does not say what runs              |
-| `.github/workflows/assign-issues.yml` | An unassigned issue — assigns the author or owner                                      |
-| `.github/workflows/pr-header.yml`     | A pull request missing its header or visual                                            |
-| `.github/pull_request_template.md`    | Nothing; it reminds you                                                                |
-| `.github/ISSUE_TEMPLATE/`             | Blank issues, and titles with no type                                                  |
+| Where                                  | What it blocks                                                                         |
+| -------------------------------------- | -------------------------------------------------------------------------------------- |
+| The `main` ruleset                     | A merge without its required checks, or with open conversations. Not a missing verdict |
+| `.husky/commit-msg`                    | A commit whose message is not conventional                                             |
+| `.github/workflows/ci.yml` `check`     | A failing test, a type error, a lint error or an unformatted tree                      |
+| `.github/workflows/ci.yml` `site`      | A site that does not build                                                             |
+| `.github/workflows/ci.yml` `scan`      | A secret in the history (gitleaks)                                                     |
+| `.github/workflows/ci.yml` `image`     | An image that does not build or cannot be pulled anonymously                           |
+| `.github/workflows/ci.yml` `qa-deploy` | Nothing at merge; on `main`, a failed host rehearsal blocks promotion                  |
+| `.github/workflows/assign-issues.yml`  | An unassigned issue — assigns the author or owner                                      |
+| `.github/workflows/pr-header.yml`      | A pull request missing its header or visual                                            |
+| `.github/pull_request_template.md`     | Nothing; it reminds you                                                                |
+| `.github/ISSUE_TEMPLATE/`              | Blank issues, and titles with no type                                                  |
 
 The ruleset is what turns the workflows into merge gates. It is a repository setting rather than a file, it covers
 `main`, and nobody is on its bypass list, admins included. A pull request merges only with:

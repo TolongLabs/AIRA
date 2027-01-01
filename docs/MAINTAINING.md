@@ -686,38 +686,34 @@ Contract: [Owner Site](trd/site.md).
 
 ### Change Deploy Timing
 
-When the host should wait longer for turns or health, or check releases more or less often.
+When the host should wait longer for turns or health, or check releases more or less often. None of these is a setting
+of an install: a change reaches a host with a release.
 
-1. Set `AIRA_WAIT_FOR_IDLE_MS` or `AIRA_HEALTH_TIMEOUT_MS` in the environment the deploy runs in.
-   The `config.yml` keys `deploy.waitForIdleMs` and `deploy.healthTimeoutMs` are never read.
-2. For the [CI deploy](trd/deployment.md#deploy), set them on the `Deploy on host` step of `.github/workflows/ci.yml`.
-   An owner who runs `scripts/deploy-host.ts` by hand sets them in that shell.
-3. For the timer path, add it to the `EnvironmentFile` named in `deploy/host/aira-updater.service`.
-4. Edit `OnUnitActiveSec` in `deploy/host/aira-updater.timer` to change how often the host looks
-   for a release; `deploy.checkEveryMin` in `config.yml` has no effect.
-5. Reload the unit on the host after editing.
+1. Edit `DEFAULT_WAIT_FOR_IDLE_MS` or `DEFAULT_HEALTH_TIMEOUT_MS` in `scripts/deploy-host.ts`. The environment and the
+   `config.yml` keys `deploy.waitForIdleMs` and `deploy.healthTimeoutMs` are never read.
+2. The timer's schedule is written into the units once, by `_write_units` in `deploy/cli/auto.py`
+   (`OnCalendar=*:0/15`). An enrolled host keeps its units until `aira update on` writes them again. `config.yml` key
+   `deploy.checkEveryMin` has no effect.
+3. The whole installer's limit is `INSTALLER_S` in `deploy/cli/auto.py`.
 
-Files: `scripts/deploy-host.ts`, `scripts/updater/main.ts`,
-`deploy/host/aira-updater.service`, `deploy/host/aira-updater.timer`.
+Files: `scripts/deploy-host.ts`, `deploy/cli/auto.py`.
 
-Check: `tests/unit/updater.test.ts`.
+Check: `tests/cli/test_auto.py` and `tests/contract/deploy-host.test.ts`.
 
-Contract: [Deployment](trd/deployment.md).
+Contract: [Host Updater](trd/deployment.md#host-updater).
 
 ### Recover From A Failed Or Half-Finished Deploy
 
 When a deploy leaves the host in doubt.
 
-1. Read the append-only record file: `deploys.jsonl` in the install folder for `scripts/deploy-host.ts`,
-   or `/var/lib/aira/deploys.jsonl` for the timer path.
-2. Check the outcome field: `failed_before_start` means nothing was started; `rolled_back` means
-   a start, health or synthetic turn check failed and the previous image was restarted.
-3. If the rollback itself failed, the alert says the service is down. Start the previous image
-   by hand with `docker compose up -d` and `AIRA_VERSION` set to it.
+1. Run `aira update status`. It shows the last run, an open attempt, any hold and the next command.
+2. Run `aira update run` while `deploy-journal.json` exists in the install folder. It finishes or undoes the open
+   deploy. Do not start a core by hand while that file exists.
+3. Read `deploys.jsonl` in the install folder for earlier outcomes.
 
-Files: `scripts/deploy-host.ts`, `scripts/updater/ops.ts`, `scripts/updater/main.ts`.
+Files: `deploy/cli/auto.py`, `scripts/deploy-host.ts`, `scripts/updater/ops.ts`.
 
-Check: `tests/unit/updater.test.ts`.
+Check: `tests/cli/test_auto.py` and `tests/contract/deploy-host.test.ts`.
 
 Contract: [Deployment](trd/deployment.md).
 
@@ -883,11 +879,6 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `AIRA_IMAGE`                                                                         | env          | `ghcr.io/tolonglabs/aira`                 | [Deployment](trd/deployment.md)         |
 | `AIRA_VERSION`                                                                       | env          | stable                                    | [Deployment](trd/deployment.md)         |
 | `AIRA_CORE_URL`                                                                      | env          | `http://127.0.0.1:9881`                   | [Deployment](trd/deployment.md)         |
-| `AIRA_COMPOSE_FILE`                                                                  | env          | none; updater exits 2                     | [Deployment](trd/deployment.md)         |
-| `AIRA_NTFY_URL`                                                                      | env          | unset; no post                            | undocumented                            |
-| `AIRA_WAIT_FOR_IDLE_MS`                                                              | env          | 120000                                    | undocumented                            |
-| `AIRA_HEALTH_TIMEOUT_MS`                                                             | env          | 60000                                     | undocumented                            |
-| `AIRA_REPOSITORY`                                                                    | env          | `TolongLabs/AIRA`                         | undocumented                            |
 | `AIRA_DEPLOY_LOG`                                                                    | env          | install or `/var/lib/aira` path           | undocumented                            |
 | `RUNNER_PORT`                                                                        | env          | 9882                                      | undocumented                            |
 | `RUNNER_PROGRAM`                                                                     | env          | `claude`                                  | undocumented                            |

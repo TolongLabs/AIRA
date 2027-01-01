@@ -1,7 +1,8 @@
 # ADR-0240: Promote One Named Release From Signed Records
 
 - **Date:** 2026-12-30
-- **Status:** Accepted
+- **Status:** Accepted. [ADR-0293](0293-prove-a-release-on-a-hosted-runner-before-publication.md) changes what it
+  verifies and records
 - **Group:** [Deployment](README.md#deployment)
 - **Extends:** [ADR-0190](0190-promote-the-published-release-commit.md) and
   [ADR-0192](0192-publish-only-natively-verified-image-manifests.md)

@@ -12,6 +12,14 @@
 !config.yml
 !live/social.yml
 !site/
+!aira
+!deploy/compose.yml
+!deploy/standalone.compose.yml
+!deploy/whatsapp.compose.yml
+!deploy/host/
+!deploy/agents/
+!deploy/cli/*.py
+!deploy/gateway/*.py
 **/node_modules
 **/dist
 **/.env*

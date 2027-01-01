@@ -10,12 +10,22 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { z } from 'zod'
 import { caseId, parseLiveSet } from '../../src/live/set.js'
 import { hasDuplicateKey, makeRun, type Result as Review, type Run, check as reviewCheck } from '../review-gate.js'
-import { notesPath, notesProblems, requiresOperator } from './notes.js'
+import { notesPath, notesProblems, operatorLines } from './notes.js'
 import { realOps } from './ops.js'
-import { ASSET, BUDGET, READY_TYPE, RELEASE_AUTHOR, RELEASE_BRANCH, REPO, releaseNotes } from './promote.js'
+import {
+  ASSET,
+  BUDGET,
+  LEGACY,
+  provenRelease,
+  READY_TYPE,
+  RELEASE_AUTHOR,
+  RELEASE_BRANCH,
+  REPO,
+  releaseNotes
+} from './promote.js'
 
 const ALLOWED = ['package.json', '.release-please-manifest.json', 'CHANGELOG.md']
-const OPERATOR_PATHS = ['src/storage/migrations/', 'deploy/host/', 'scripts/updater/', 'deploy/gateway/']
+const GATEWAY = 'deploy/gateway/'
 const LIVE_SETS = ['tools', 'persona']
 /** The last release published before signed ready records. */
 const BASELINE = { version: '1.8.0', commit: '4a13492b6d17f331742b63df83305e3b9f4af41f' }
@@ -146,24 +156,11 @@ function changelogReasons(text: string, commits: Commit[], releasable: Commit[])
   return reasons
 }
 
-const readyRecord = z.object({ tag: text, version, commit: sha, digest: z.string().regex(/^sha256:[0-9a-f]{64}$/) })
-
 /** Whether the tag of the last release can be trusted as the start of the range. */
-function isProven(reads: Reads, last: LastRelease, baseline: typeof BASELINE): boolean {
+function isProven(reads: Reads, last: LastRelease, { baseline, legacy }: Trust): boolean {
   if (last.version === baseline.version) return last.commit === baseline.commit
-  if (!newer(last.version, baseline.version) || last.record === null) return false
-  let raw: unknown
-  let record: z.infer<typeof readyRecord>
-  try {
-    raw = strictJson(last.record)
-    record = readyRecord.parse(raw)
-  } catch {
-    return false
-  }
-  if (record.tag !== `v${last.version}` || record.version !== last.version || record.commit !== last.commit)
-    return false
-  const signed = reads.readyRecords(record.digest)
-  return signed.length > 0 && signed.every((predicate) => isDeepStrictEqual(predicate, raw))
+  if (!newer(last.version, baseline.version)) return false
+  return provenRelease(last, (digest) => reads.readyRecords(digest), legacy) !== null
 }
 
 function bump(previous: string, size: number): string {
@@ -295,13 +292,15 @@ function liveEvidence(
 export interface Trust {
   now: () => number
   baseline: typeof BASELINE
+  legacy?: typeof LEGACY
 }
 
 export function cut(
   reads: Reads,
   inputs: { pr: number; decision: string; record: string },
-  { now, baseline }: Trust = { now: Date.now, baseline: BASELINE }
+  trusted: Trust = { now: Date.now, baseline: BASELINE }
 ): Answer {
+  const { now } = trusted
   const reasons: string[] = []
   /** The files this run was given, and the result file the decision names. */
   const files = () => {
@@ -319,7 +318,7 @@ export function cut(
     const review = releases.some((pull) => pull.number === inputs.pr) ? reads.review(inputs.pr, inputs.record) : null
     const base = reads.mainHead()
     const last = reads.lastRelease()
-    return { releases, review, base, last, proven: isProven(reads, last, baseline), files: files() }
+    return { releases, review, base, last, proven: isProven(reads, last, trusted), files: files() }
   }
   const seen = observe()
   const { releases, review, base, last } = seen
@@ -388,10 +387,10 @@ export function cut(
     if (notes === null) reasons.push('notes_missing')
     else {
       reasons.push(...notesProblems(notes, next))
-      const manual =
-        commits.some(isBreaking) ||
-        reads.changedFiles(last.commit, base).some((file) => OPERATOR_PATHS.some((path) => file.startsWith(path)))
-      if (manual && !requiresOperator(notes)) reasons.push('manual_line_missing')
+      const { manual, afterwards } = operatorLines(notes)
+      if (commits.some(isBreaking) && !manual.length) reasons.push('manual_line_missing')
+      const gateway = reads.changedFiles(last.commit, base).some((file) => file.startsWith(GATEWAY))
+      if (gateway && !manual.length && !afterwards.length) reasons.push('operator_line_missing')
     }
   }
 

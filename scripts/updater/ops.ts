@@ -5,24 +5,12 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { commandName, SafeError } from './safe.js'
-import type { DeployRecord, Release, UpdaterOps } from './update.js'
 
-/**
- * Shared pull budget across all attempts for one deploy. dev2 pulls at 1 to 2 MB/s (measured: 428 s, 554 s and 907 s
- * for three images), and the deploy job caps at 45 minutes, so a 20-minute budget covers full pulls while leaving
- * headroom for the rest of the deploy.
- */
-export const DOCKER_PULL_BUDGET_MS = 20 * 60_000
-/** The first attempt only. A fresh tag sometimes stalls on its first connection; a new attempt usually goes through. */
-export const DOCKER_PULL_TIMEOUT_MS = 3 * 60_000
-/** Maximum pull attempts sharing {@link DOCKER_PULL_BUDGET_MS}. */
-export const DOCKER_PULL_ATTEMPTS = 3
 export const DOCKER_TIMEOUT_MS = 90_000
 export const KILL_GRACE_MS = 5_000
 export const SYNTHETIC_TURN_TIMEOUT_MS = 60_000
 /** Upper bound for one health or release fetch. Polling loops must never hang past their deadline. */
 export const HEALTH_FETCH_TIMEOUT_MS = 10_000
-export const RELEASE_FETCH_TIMEOUT_MS = 10_000
 
 export interface RunOptions {
   timeoutMs?: number
@@ -53,13 +41,34 @@ export interface RealOpsOptions {
 export type RunFn = NonNullable<RealOpsOptions['run']>
 export type SpawnFn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
 
+export interface DeployRecord {
+  at: string
+  from: string | undefined
+  to: string
+  outcome: 'deployed' | 'rolled_back' | 'rollback_failed' | 'skipped_manual' | 'failed_before_start'
+  reason?: string
+}
+
+/** What a deploy asks of the core and of the images. */
+export interface CoreOps {
+  /** How many turns are in flight, from the core's health endpoint. Undefined when the core does not answer. */
+  activeTurns(): Promise<number | undefined>
+  /** True when the health endpoint reports ready. */
+  healthy(): Promise<boolean>
+  ownerConsole(): Promise<boolean>
+  /** Sends one synthetic turn through the endpoint. True for status 200 with non-empty content. */
+  syntheticTurn(): Promise<boolean>
+  /** Removes every image older than the one before `current`. */
+  pruneImages(current: string, previous: string | undefined): Promise<void>
+  record(entry: DeployRecord): Promise<void>
+  alert(message: string): Promise<void>
+  sleep(ms: number): Promise<void>
+  now(): Date
+}
+
 interface HealthBody {
   status?: unknown
   activeTurns?: unknown
-  snapshot?: {
-    id?: unknown
-    state?: unknown
-  }
 }
 
 /** What docker, git and compose.yml interpolation may take from this process. A runner's other variables would win
@@ -81,6 +90,12 @@ export function commandEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const key of COMMAND_ENV) if (source[key] !== undefined) env[key] = source[key]
   return env
+}
+
+/** A systemd user call reaches this user's manager, whatever the caller's session bus is. */
+export function userManagerEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { DBUS_SESSION_BUS_ADDRESS: _bus, ...env } = source
+  return { ...env, XDG_RUNTIME_DIR: `/run/user/${process.getuid!()}` }
 }
 
 /** Its own supervisor, because `timeout` does not end the whole group in every coreutils. */
@@ -180,16 +195,12 @@ export function createSpawnRun(
 
 const defaultRun: RunFn = createSpawnRun()
 
-function defaultCommandTimeoutMs(command: string, args: string[]): number {
-  return command === 'docker' && args[0] === 'pull' ? DOCKER_PULL_TIMEOUT_MS : DOCKER_TIMEOUT_MS
-}
-
 export async function execChecked(
   run: RunFn,
   command: string,
   args: string[],
   env?: Record<string, string>,
-  timeoutMs = defaultCommandTimeoutMs(command, args),
+  timeoutMs = DOCKER_TIMEOUT_MS,
   killGraceMs = KILL_GRACE_MS
 ): Promise<string> {
   const controller = new AbortController()
@@ -238,66 +249,6 @@ export async function execChecked(
   }
 }
 
-/** Pulls one reference under the shared budget and attempt limit. */
-export async function pullWithRetries(run: RunFn, ref: string): Promise<void> {
-  const deadline = Date.now() + DOCKER_PULL_BUDGET_MS
-  let lastError: unknown
-  for (let attempt = 1; attempt <= DOCKER_PULL_ATTEMPTS; attempt += 1) {
-    const remainingMs = deadline - Date.now()
-    if (remainingMs <= 0) break
-    // The first attempt is short, so a stalled first connection retries quickly; later ones get the time left.
-    const timeoutMs = attempt === 1 ? Math.min(DOCKER_PULL_TIMEOUT_MS, remainingMs) : remainingMs
-    try {
-      await execChecked(run, 'docker', ['pull', ref], undefined, timeoutMs)
-      return
-    } catch (error) {
-      lastError = error
-      if (attempt < DOCKER_PULL_ATTEMPTS && deadline - Date.now() > 0) {
-        process.stdout.write(`deploy: pull attempt ${attempt} failed, retrying\n`)
-      }
-    }
-  }
-  throw lastError ?? new Error('docker pull budget exhausted')
-}
-
-function isManualBody(body: unknown): boolean {
-  if (typeof body !== 'string') return false
-  return body.split(/\r?\n/).some((line) => {
-    const trimmed = line.trim().toLowerCase()
-    return trimmed === 'manual' || trimmed.startsWith('manual:')
-  })
-}
-
-function parseComposeImage(stdout: string): { tag: string; repository: string | undefined } | undefined {
-  const trimmed = stdout.trim()
-  if (trimmed.length === 0) return undefined
-  let first: Record<string, unknown> | undefined
-  try {
-    if (trimmed.startsWith('[')) {
-      const arr = JSON.parse(trimmed) as unknown
-      if (Array.isArray(arr) && arr.length > 0 && typeof arr[0] === 'object' && arr[0] !== null) {
-        first = arr[0] as Record<string, unknown>
-      }
-    } else {
-      const firstLine = trimmed.split(/\r?\n/)[0]
-      if (firstLine) {
-        const parsed = JSON.parse(firstLine) as unknown
-        if (typeof parsed === 'object' && parsed !== null) {
-          first = parsed as Record<string, unknown>
-        }
-      }
-    }
-  } catch {
-    return undefined
-  }
-  const tag = first?.['Tag'] ?? first?.['tag']
-  if (typeof tag !== 'string' || tag.length === 0 || tag === '<none>') {
-    return undefined
-  }
-  const repository = first?.['Repository'] ?? first?.['repository']
-  return { tag, repository: typeof repository === 'string' ? repository : undefined }
-}
-
 export async function verifyOwnerConsole(
   site: string,
   fetcher: typeof fetch,
@@ -329,7 +280,7 @@ export async function verifyOwnerConsole(
   return typeof data.services === 'object' && data.services !== null && Array.isArray(data.recent)
 }
 
-export function createRealOps(options: RealOpsOptions): UpdaterOps {
+export function createRealOps(options: RealOpsOptions): CoreOps {
   const run = options.run ?? defaultRun
   const fetchFn = options.fetch ?? fetch
   const baseUrl = options.coreUrl.replace(/\/+$/, '')
@@ -349,115 +300,9 @@ export function createRealOps(options: RealOpsOptions): UpdaterOps {
   const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
   return {
-    async newestRelease(): Promise<Release | undefined> {
-      const res = await fetchFn(`https://api.github.com/repos/${options.repository}/releases/latest`, {
-        headers: { accept: 'application/vnd.github+json' },
-        signal: AbortSignal.timeout(RELEASE_FETCH_TIMEOUT_MS)
-      })
-      if (res.status === 404) return undefined
-      if (!res.ok) {
-        throw new Error(`releases API returned ${res.status}`)
-      }
-      const data = (await res.json()) as { tag_name?: unknown; body?: unknown }
-      if (typeof data.tag_name !== 'string' || data.tag_name.length === 0) return undefined
-      return {
-        tag: data.tag_name,
-        version: data.tag_name.replace(/^v/, ''),
-        manual: isManualBody(data.body)
-      }
-    },
-
-    async runningVersion(): Promise<string | undefined> {
-      const stdout = await execChecked(run, 'docker', [
-        'compose',
-        '-f',
-        options.composeFile,
-        'images',
-        '--format',
-        'json',
-        options.service
-      ])
-      if (!stdout.trim() || stdout.trim() === '[]') return undefined
-      const imageRef = parseComposeImage(stdout)
-      const tag = imageRef?.tag
-      if (
-        imageRef?.repository === options.image &&
-        tag &&
-        /^(?:sha-[a-f0-9]+|v?\d+\.\d+\.\d+(?:[-+][\w.-]+)?|rollback-[a-f0-9]+)$/.test(tag)
-      )
-        return tag
-      const container = (
-        await execChecked(run, 'docker', ['compose', '-f', options.composeFile, 'ps', '-a', '-q', options.service])
-      ).trim()
-      if (!container) throw new Error('Cannot identify the current container')
-      const image = (await execChecked(run, 'docker', ['inspect', '--format', '{{.Image}}', container])).trim()
-      if (!/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Cannot identify rollback image')
-      const pinned = 'rollback-' + image.slice(7, 23)
-      await execChecked(run, 'docker', ['image', 'tag', image, options.image + ':' + pinned])
-      return pinned
-    },
-
     async activeTurns(): Promise<number | undefined> {
       const health = await readHealth()
       return typeof health?.activeTurns === 'number' ? health.activeTurns : undefined
-    },
-
-    async offlineSnapshot(): Promise<boolean> {
-      const id = (
-        await execChecked(run, 'docker', ['compose', '-f', options.composeFile, 'ps', '-a', '-q', options.service])
-      ).trim()
-      if (!id) return false
-      const root = (
-        await execChecked(run, 'docker', [
-          'inspect',
-          '--format',
-          '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}',
-          id
-        ])
-      ).trim()
-      if (!root.startsWith('/')) return false
-      await execChecked(
-        run,
-        'python3',
-        [fileURLToPath(new URL('./offline-snapshot.py', import.meta.url)), root],
-        undefined,
-        120_000
-      )
-      return true
-    },
-    async snapshot(): Promise<boolean> {
-      const before = await readHealth()
-      // Without a readable baseline an old verified snapshot would look new. Fail instead of snapshotting blind.
-      if (!before) return false
-      const beforeId = typeof before.snapshot?.id === 'number' ? before.snapshot.id : 0
-      await execChecked(run, 'docker', ['compose', '-f', options.composeFile, 'kill', '-s', 'SIGUSR2', options.service])
-      const deadline = Date.now() + 60_000
-      while (true) {
-        const health = await readHealth()
-        const snapId = health?.snapshot?.id
-        const state = health?.snapshot?.state
-        if (typeof snapId === 'number' && snapId > beforeId) {
-          if (state === 'verified') return true
-          if (state === 'failed') return false
-        }
-        if (Date.now() >= deadline) return false
-        await sleep(1000)
-      }
-    },
-
-    async pull(version: string): Promise<void> {
-      // A locally built image has no registry tag. Pulling it would ask a registry that never held it.
-      if (!options.image.includes('/')) {
-        process.stdout.write(`deploy: pull skipped for local image ${options.image}:${version}\n`)
-        return
-      }
-      await pullWithRetries(run, `${options.image}:${version}`)
-    },
-
-    async start(version: string): Promise<void> {
-      await execChecked(run, 'docker', ['compose', '-f', options.composeFile, 'up', '-d', options.service], {
-        AIRA_VERSION: version
-      })
     },
 
     async healthy(): Promise<boolean> {
@@ -561,12 +406,7 @@ export function createRealOps(options: RealOpsOptions): UpdaterOps {
   }
 }
 
-/** The host lock that serialises the timer path with CI deploys. Both run on the host install folder. */
-export function deployLockPath(composeFile: string): string {
-  return join(dirname(composeFile), 'deploy.lock')
-}
-
-/** The journal of the main-branch deploy (journal.ts). It is named here because the timer's updater loads no package. */
+/** The journal of a deploy (journal.ts). */
 export const journalPath = (installDir: string) => join(installDir, 'deploy-journal.json')
 
 export function installValue(text: string, key: string): string | undefined {

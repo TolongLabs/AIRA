@@ -1,18 +1,28 @@
-// Rehearses the host deploy end to end on disposable installs (docs/trd/deployment.md#deploy).
+// Rehearses host-managed updates end to end on disposable installs (docs/trd/deployment.md#deploy).
 //
-//   bun tests/install/host-upgrade.ts --image <running image> [--only <case,...>] [--report <file>]
+//   bun tests/install/host-upgrade.ts --candidate <release image> [--baseline <image> --baseline-version <X.Y.Z>]
+//     [--require <case,...>] [--only <case,...>] [--report <file>]
 //
-// It runs the real scripts/deploy-host.ts against real containers and a real database. Only the edges are fake: the
-// model, the owner service, systemctl, and `git ls-remote`. A synthetic gateway sends messages all the time and
-// retries as the real one does (docs/trd/system.md#when-the-core-is-slow-or-down). The cases run in parallel groups,
-// each with its own folders, ports, image name and Compose project, which it removes. It never contacts a registry,
-// a model provider or WhatsApp.
+// It runs the installer and the updater unpacked from the candidate image against real containers and a real database.
+// Only the edges are fake: the model, the owner service, systemctl, loginctl, and the published releases with their
+// signature. A synthetic gateway sends messages all the time and retries as the real one does
+// (docs/trd/system.md#when-the-core-is-slow-or-down). The cases run in parallel groups, each with its own folders,
+// ports, image name and Compose project, which it removes. It never contacts a registry, a model provider or WhatsApp.
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import http from 'node:http'
-import net, { type AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
@@ -20,17 +30,20 @@ import { commandEnv } from '../../scripts/updater/ops.js'
 
 const { values: options } = parseArgs({
   options: {
-    image: { type: 'string' },
+    candidate: { type: 'string' },
+    /** What the host runs before the `upgrade` case. The candidate itself when left out. */
+    baseline: { type: 'string' },
+    'baseline-version': { type: 'string' },
+    /** Cases that must run. An unknown name, or a case that did not run, fails. */
+    require: { type: 'string' },
     only: { type: 'string' },
     report: { type: 'string' },
-    /** Set for a group's own process: the compiled code it builds candidates from. */
-    dist: { type: 'string' },
-    /** Which of the run's port blocks a group's own process uses. */
-    slot: { type: 'string', default: '0' }
+    /** Which of the run's port blocks a group's own process uses. Set for a group's own process only. */
+    slot: { type: 'string' }
   }
 })
-if (!options.image) {
-  process.stderr.write('--image is required: the image the host runs now\n')
+if (!options.candidate) {
+  process.stderr.write('--candidate is required: the release image under test\n')
   process.exit(2)
 }
 
@@ -43,15 +56,18 @@ const GROUPS = [
   ['busy', 'stale', 'stopped', 'install-drift', 'low-disk', 'bad-candidate', 'slow-start'],
   ['open-work', 'autofetch', 'late-commit', 'failed-unit', 'site-down'],
   ['killed-rehearsal', 'killed-paused', 'killed-pause-in-flight'],
-  ['killed-switch', 'fails-after-switch', 'upgrade'],
+  ['killed-switch', 'fails-after-switch', 'dies-after-migration'],
+  ['upgrade'],
   ['inspect-fails', 'late-kill'],
-  ['killed-hung', 'slow-alert'],
+  ['killed-hung'],
   ['hung-start', 'blind-look', 'moved-after-tag'],
   ['epoch', 'foreign-project', 'storage-path', 'runner-env', 'empty-marker'],
   ['thawed', 'intruder', 'port-taken', 'port-late', 'ready-then-restarts'],
   ['lost-start', 'moved-retry', 'late-create', 'restart-fails', 'restart-blocked'],
   ['agents-on'],
-  ['dashboard-on']
+  ['dashboard-on'],
+  ['updater-tick', 'updater-two-missed', 'updater-holds', 'updater-bad-release', 'updater-backwards'],
+  ['updater-offline', 'updater-finish', 'updater-self-test', 'updater-changed-underfoot', 'updater-rollback-failed']
 ]
 
 interface Row {
@@ -60,52 +76,74 @@ interface Row {
   observed: string
 }
 
-async function orchestrate(): Promise<void> {
-  const started = Date.now()
-  const root = mkdtempSync(join(tmpdir(), 'aira-rh-dist-'))
-  const chosen = options.only?.split(',')
-  const rows: Row[] = []
-  try {
-    const dist = join(root, 'dist')
-    execFileSync('bunx', ['tsc', '-p', 'tsconfig.build.json', '--outDir', dist], { cwd: REPO })
-    execFileSync('node', ['scripts/copy-assets.mjs', dist], { cwd: REPO })
-    const groups = GROUPS.map((names) => names.filter((name) => !chosen || chosen.includes(name))).filter(
-      (names) => names.length
-    )
-    await Promise.all(
-      groups.map(async (names, index) => {
-        // Apart, so that the groups' ports and names differ and their first starts do not all coincide.
-        await sleep(index * 2000)
-        const args = ['tests/install/host-upgrade.ts', '--image', options.image!, '--dist', dist]
-        const child = spawn('bun', [...args, '--only', names.join(), '--slot', String(index)], {
-          cwd: REPO,
-          stdio: ['ignore', 'pipe', 'inherit']
-        })
-        let text = ''
-        child.stdout.on('data', (chunk: Buffer) => {
-          text += chunk
-          const lines = text.split('\n')
-          text = lines.pop()!
-          for (const line of lines.filter((item) => item.startsWith('{"case"'))) {
-            const row = JSON.parse(line) as Row
-            rows.push(row)
-            process.stdout.write(`${row.result} ${row.case}: ${row.observed}\n`)
-          }
-        })
-        await new Promise((done) => child.on('close', done))
-        for (const name of names)
-          if (!rows.some((row) => row.case === name)) rows.push({ case: name, result: 'fail', observed: 'not run' })
-      })
-    )
-    if (options.report) {
-      const from = execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', options.image!], {
+/** The digest a reference names, or the image id of a local tag. */
+const digestOfImage = (ref: string) =>
+  ref.includes('@')
+    ? ref.slice(ref.indexOf('@') + 1)
+    : execFileSync('docker', ['image', 'inspect', '--format', '{{.Id}}', ref], {
         env: DOCKER_ENV,
         encoding: 'utf8'
       }).trim()
-      writeFileSync(options.report, `${JSON.stringify({ schemaVersion: 1, from, rows }, null, 2)}\n`)
+
+async function orchestrate(): Promise<void> {
+  const started = Date.now()
+  const rows: Row[] = []
+  const required = options.require?.split(',') ?? []
+  const chosen = [...required, ...(options.only?.split(',') ?? [])]
+  const known = GROUPS.flat()
+  for (const name of chosen.filter((item) => !known.includes(item)))
+    rows.push({ case: name, result: 'fail', observed: 'unknown case' })
+  const add = (row: Row) => {
+    rows.push(row)
+    process.stdout.write(`${row.result} ${row.case}: ${row.observed}\n`)
+  }
+  try {
+    const groups = GROUPS.map((names) => names.filter((name) => !chosen.length || chosen.includes(name))).filter(
+      (names) => names.length
+    )
+    // No more at once than the machine can start quickly: a slow start changes what a case sees.
+    let next = 0
+    const lanes = Math.min(groups.length, Math.max(2, Math.floor(availableParallelism())))
+    const one = async (names: string[], index: number) => {
+      const pass = ['--candidate', options.candidate!, '--only', names.join(), '--slot', String(index)]
+      if (options.baseline) pass.push('--baseline', options.baseline)
+      if (options['baseline-version']) pass.push('--baseline-version', options['baseline-version'])
+      const child = spawn('bun', ['tests/install/host-upgrade.ts', ...pass], {
+        cwd: REPO,
+        stdio: ['ignore', 'pipe', 'inherit']
+      })
+      let text = ''
+      child.stdout.on('data', (chunk: Buffer) => {
+        text += chunk
+        const lines = text.split('\n')
+        text = lines.pop()!
+        for (const line of lines.filter((item) => item.startsWith('{"case"'))) add(JSON.parse(line) as Row)
+      })
+      await new Promise((done) => child.on('close', done))
+      for (const name of names)
+        if (!rows.some((row) => row.case === name)) add({ case: name, result: 'fail', observed: 'not run' })
     }
+    await Promise.all(
+      Array.from({ length: lanes }, async (_, lane) => {
+        // Apart, so that the first starts do not all coincide.
+        await sleep(lane * 2000)
+        while (next < groups.length) {
+          const index = next++
+          await one(groups[index]!, index)
+        }
+      })
+    )
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    // Also when a case failed.
+    if (options.report) {
+      const report = {
+        schemaVersion: 2,
+        candidate: digestOfImage(options.candidate!),
+        baseline: digestOfImage(options.baseline ?? options.candidate!),
+        rows
+      }
+      writeFileSync(options.report, `${JSON.stringify(report, null, 2)}\n`)
+    }
   }
   const failed = rows.filter((row) => row.result === 'fail').map((row) => row.case)
   process.stdout.write(
@@ -115,8 +153,19 @@ async function orchestrate(): Promise<void> {
   process.exit(rows.length > 0 && failed.length === 0 ? 0 : 1)
 }
 
-async function group(names: string[], dist: string): Promise<void> {
-  const HEAD = 'a'.repeat(40)
+async function group(names: string[]): Promise<void> {
+  const upgrading = names.includes('upgrade')
+  const updating = names.some((name) => name.startsWith('updater-'))
+  const built = JSON.parse(
+    execFileSync('docker', ['image', 'inspect', '--format', '{{json .Config.Env}}', options.candidate!], {
+      env: DOCKER_ENV,
+      encoding: 'utf8'
+    })
+  ) as string[]
+  /** The commit the candidate was built from. */
+  const HEAD = built.find((entry) => /^AIRA_BUILD_SHA=[a-f0-9]{40}$/.test(entry))?.slice(15) ?? 'a'.repeat(40)
+  /** What the install runs at the start. */
+  const running0 = upgrading ? (options.baseline ?? options.candidate!) : options.candidate!
   const root = mkdtempSync(join(tmpdir(), 'aira-rh-'))
   const install = join(root, 'aira')
   const home = join(root, 'home')
@@ -126,9 +175,13 @@ async function group(names: string[], dist: string): Promise<void> {
   const IMAGE = `localhost/${project}`
   // Versions carry the process id, so two rehearsals on one machine never share an image tag.
   const id = process.pid.toString(16).padStart(6, '0')
-  const [OLD, NEW] = [`sha-0${id}`, `sha-1${id}`]
+  const patch = process.pid % 100_000
+  // The updater reads the installed version from a release tag.
+  const [OLD, NEW] = updating ? [`v1.0.${patch}`, `v1.100.${patch}`] : [`sha-0${id}`, `sha-1${id}`]
+  /** The host tree of the candidate image, with its own node. */
+  const tree = join(root, 'tree')
   // The groups of one run never share a port, whatever their process ids are.
-  const port = 20_000 + ((process.ppid % 200) * 12 + Number(options.slot)) * 4
+  const port = 20_000 + ((process.ppid % 200) * 16 + Number(options.slot)) * 4
   const [core, site, agents, model] = [port, port + 1, port + 2, port + 3]
   const realDocker = execFileSync('sh', ['-c', 'command -v docker'], { encoding: 'utf8' }).trim()
   const rehearsalProject = `aira-rehearsal-${createHash('sha256').update(install).digest('hex').slice(0, 10)}`
@@ -173,6 +226,12 @@ if (process.env.AIRA_STANDBY !== '1') {
   }
 }
 `
+  /** A public core that migrates and then dies as it opens its port. */
+  const DIES_ON_LISTEN = `
+const net = require('node:net')
+if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js'))
+  net.Server.prototype.listen = function () { process.exit(1) }
+`
   /** A public core that hangs before it listens: never ready, and it never answers anyone. */
   const HANG = `if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js'))
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)`
@@ -201,13 +260,17 @@ if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') &&
 
   const candidates = new Map<string, { version: string; image: string }>()
 
-  /** A candidate made from the running image, with this checkout's code. */
-  function candidate(tag: string, probe?: string, preload?: string): { version: string; image: string } {
+  /** A candidate made from the candidate image, with a fault where one is asked. */
+  function candidate(
+    tag: string,
+    probe?: string,
+    preload?: string,
+    files: Record<string, string> = {}
+  ): { version: string; image: string } {
     const known = candidates.get(tag)
     if (known) return known
     const name = `${project}-${tag}`
-    docker('create', '--name', name, '--label', `rehearsal=${project}`, options.image!)
-    docker('cp', `${dist}/.`, `${name}:/app/dist`)
+    docker('create', '--name', name, '--label', `rehearsal=${project}`, options.candidate!)
     if (probe !== undefined) {
       writeFileSync(join(root, 'probe.js'), probe)
       docker('cp', join(root, 'probe.js'), `${name}:/app/dist/scripts/deploy-turn-probe.js`)
@@ -220,6 +283,11 @@ if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') &&
     }
     // Every case but the plain ones gets a version of its own, so that each has something to switch to.
     const version = tag === 'good' ? NEW : `sha-${candidates.size + 2}${id}`
+    for (const [path, text] of Object.entries(files)) {
+      writeFileSync(join(root, 'file'), text, { mode: 0o644 })
+      docker('cp', join(root, 'file'), `${name}:${path}`)
+    }
+    changes.push('--change', `LABEL rehearsal.candidate=${tag}`)
     docker('commit', ...changes, name, `${IMAGE}:${project}-${tag}`)
     docker('rm', name)
     const made = { version, image: docker('image', 'inspect', '--format', '{{.Id}}', `${IMAGE}:${project}-${tag}`) }
@@ -232,7 +300,9 @@ if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') &&
       mkdirSync(dir, { recursive: true, mode: 0o700 })
     mkdirSync(join(home, '.hermes', 'brain'), { recursive: true })
     writeFileSync(join(home, '.hermes', 'brain', '.site-token'), 'synthetic-token')
-    let config = readFileSync(join(REPO, 'config.yml'), 'utf8')
+    unpack()
+    const install_ = installFiles()
+    let config = install_.config
     const swap = (from: RegExp, to: string) => {
       if (!from.test(config)) throw new Error(`config.yml changed: ${from}`)
       config = config.replace(from, to)
@@ -246,8 +316,8 @@ if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') &&
     swap(/hostDataDir: ''/, `hostDataDir: '${install}/data'`)
     swap(/batchMs: 1500/, 'batchMs: 50')
     writeFileSync(join(install, 'config.yml'), config)
-    writeFileSync(join(install, 'compose.yml'), readFileSync(join(REPO, 'deploy', 'compose.yml')))
-    docker('image', 'tag', options.image!, `${IMAGE}:${OLD}`)
+    writeFileSync(join(install, 'compose.yml'), install_.compose)
+    docker('image', 'tag', running0, `${IMAGE}:${OLD}`)
     const env = {
       COMPOSE_PROJECT_NAME: project,
       LLM_API_KEY: 'synthetic',
@@ -269,7 +339,23 @@ if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') &&
       'docker',
       `args=()
 for a in "$@"; do case "$a" in ${IMAGE}@sha256:*) args+=("\${a#*@}") ;; *) args+=("$a") ;; esac; done
-if [ "\${args[0]}" = pull ]; then exec ${realDocker} image inspect --format pulled "\${args[1]}"; fi
+if [ "\${args[0]}" = pull ]; then
+  echo "\${args[1]}" >>${root}/pulls
+  # Something changes while the updater pulls.
+  if [ -e ${root}/delete-at-pull ]; then rm ${root}/delete-at-pull; cp ${root}/releases.before ${root}/releases.json; fi
+  if [ -e ${root}/swap-at-pull ]; then
+    tag=$(cat ${root}/swap-at-pull); rm ${root}/swap-at-pull
+    sed -i "s|^AIRA_VERSION=.*|AIRA_VERSION=$tag|" ${install}/.env
+    ${realDocker} compose -p ${project} -f ${install}/compose.yml up -d aira >/dev/null 2>&1
+  fi
+  exec ${realDocker} image inspect --format pulled "\${args[1]}"
+fi
+# A local image has no repository digest: here its id is its digest.
+if [ "\${args[0]} \${args[1]} \${args[2]}" = "image inspect --format" ] && [[ "\${args[3]}" == *RepoDigests* ]]; then
+  id=$(${realDocker} image inspect --format '{{.Id}}' "\${args[4]}")
+  want='{{json .RepoDigests}}'
+  exec ${realDocker} image inspect --format "\${args[3]/"$want"/[\\"${IMAGE}@$id\\"]}" "\${args[4]}"
+fi
 # A kill that lands late: only the first one. The command hangs, and what stands for the daemon lives on apart.
 if [ "\${args[0]}" = kill ] && [ -e ${root}/late-kill ]; then
   delay=$(cat ${root}/late-kill); rm ${root}/late-kill
@@ -318,13 +404,13 @@ case " \${args[*]} " in *" ${install}/compose.yml create "*)
     rm ${root}/intrude
     ${realDocker} run -d --name ${project}-intruder --network none --no-healthcheck --label rehearsal=${project} \\
       --label com.docker.compose.service=aira --label com.docker.compose.oneoff=False \\
-      --label com.docker.compose.project.working_dir=${install} --entrypoint sleep ${options.image!} 600 >/dev/null
+      --label com.docker.compose.project.working_dir=${install} --entrypoint sleep ${options.candidate!} 600 >/dev/null
   fi
   if [ -e ${root}/squat ] || [ -e ${root}/squat-brief ]; then
     brief=; [ -e ${root}/squat-brief ] && brief=1
     rm -f ${root}/squat ${root}/squat-brief
     ${realDocker} run -d --name ${project}-squat --no-healthcheck --label rehearsal=${project} \\
-      -p 127.0.0.1:${core}:9881 --entrypoint node ${options.image!} \\
+      -p 127.0.0.1:${core}:9881 --entrypoint node ${options.candidate!} \\
       -e 'require("http").createServer((q,r)=>r.end(JSON.stringify({status:"ready"}))).listen(9881)' >/dev/null
     # Docker releases the port late.
     if [ -n "$brief" ]; then setsid bash -c "sleep 1; ${realDocker} rm -f ${project}-squat" >/dev/null 2>&1 & fi
@@ -337,23 +423,16 @@ fi
 exec ${realDocker} "\${args[@]}"
 `
     )
-    // With `thaw`, someone unpauses the core during the second head read of the frozen core: the last one.
-    script(
-      'git',
-      `if [ -e ${root}/thaw ]; then
-  frozen=$(${realDocker} ps -q --filter status=paused --filter label=com.docker.compose.project=${project})
-  if [ -n "$frozen" ]; then
-    if [ -e ${root}/thaw-seen ]; then rm ${root}/thaw ${root}/thaw-seen; ${realDocker} unpause $frozen >/dev/null
-    else touch ${root}/thaw-seen; fi
-  fi
-fi
-printf '%s\\trefs/heads/main\\n' "$(cat ${root}/head)"
-`
-    )
     script(
       'systemctl',
       `s=${root}/units; mkdir -p $s; shift; verb=$1; shift
 [ "$1" = --now ] && { now=1; shift; }
+# The updater's own unit: run it as systemd would, through the harness's runner.
+if [ "$1" = --no-block ]; then
+  case "$2" in aira-update-*) python3 ${root}/updater.py --home ${install} update run >>${root}/unit.log 2>&1 ;; esac
+  exit 0
+fi
+if [ "$verb" = daemon-reload ] && [ -e ${root}/hang-units ]; then touch ${root}/hanging; exec sleep 60; fi
 case "$verb" in
   is-enabled) [ -e $s/$1.enabled ] && echo enabled || { echo disabled; exit 1; } ;;
   is-active) [ -e $s/$1.active ] && echo active || { echo inactive; exit 3; } ;;
@@ -363,8 +442,135 @@ esac
 exit 0
 `
     )
+    script('loginctl', 'echo Linger=yes\n')
     writeFileSync(join(root, 'head'), HEAD)
-    writeFileSync(join(root, 'bundle.mjs'), 'export {}\n')
+    // The overrides of the installer are function arguments, never variables.
+    writeFileSync(
+      join(root, 'run.mjs'),
+      `const [tree, overrides, ...argv] = process.argv.slice(2)
+const { main, parseArgs } = await import(tree + '/scripts/deploy-host.js')
+await main(parseArgs(argv), JSON.parse(overrides))
+`
+    )
+    const overrides = JSON.stringify({
+      image: IMAGE,
+      waitForIdleMs: 30_000,
+      healthTimeoutMs: 20_000,
+      guardWindowMs: 8000
+    })
+    // The release check of the checkout, with the local releases and no real signature.
+    writeFileSync(
+      join(root, 'find.ts'),
+      `import { main } from '${join(REPO, 'scripts', 'updater', 'find.js')}'
+const verify = async (bundle) => {
+  if (bundle.bad) throw new Error('bad signature')
+  return { predicate: bundle.predicate, digest: bundle.digest }
+}
+await main(['find'], { api: process.argv[2], fetch, verifier: async () => verify })
+`
+    )
+    writeFileSync(
+      join(root, 'updater.py'),
+      `import json, subprocess, sys
+from pathlib import Path
+home = Path(sys.argv[sys.argv.index('--home') + 1])
+tree = Path('${tree}') if 'bootstrap' in sys.argv else home / 'updater' / 'current'
+sys.path.insert(0, str(tree / 'deploy'))
+from cli import auto, main
+auto.IMAGE = '${IMAGE}'
+def find(image_id, request):
+    done = subprocess.run(['${process.execPath}', '${root}/find.ts', open('${root}/api').read()],
+                          input=json.dumps(request), capture_output=True, text=True, timeout=60, cwd='${REPO}')
+    return json.loads(done.stdout.strip().split('\\n')[-1])
+auto.find = find
+auto.installer_command = lambda tree: [str(tree / 'node'), '${root}/run.mjs', str(tree), '${overrides}']
+sys.exit(main.main(sys.argv[1:]))
+`
+    )
+  }
+
+  function unpack() {
+    const name = `${project}-tree`
+    docker('create', '--name', name, '--label', `rehearsal=${project}`, options.candidate!)
+    docker('cp', `${name}:/app/host/.`, tree)
+    docker('cp', `${name}:/usr/local/bin/node`, join(tree, 'node'))
+    docker('rm', name)
+  }
+
+  /** The install files of what runs first: from its image, or from its git tag when the image carries no tree. */
+  function installFiles(): { config: string; compose: string } {
+    const own = { config: join(tree, 'config.yml'), compose: join(tree, 'deploy', 'compose.yml') }
+    const read = (paths: typeof own) => ({
+      config: readFileSync(paths.config, 'utf8'),
+      compose: readFileSync(paths.compose, 'utf8')
+    })
+    if (running0 === options.candidate) return read(own)
+    const labels = docker('image', 'inspect', '--format', '{{json .Config.Labels}}', running0)
+    if ((JSON.parse(labels) as Record<string, string> | null)?.['io.tolonglabs.aira.host'] === '1') {
+      const name = `${project}-baseline`
+      docker('create', '--name', name, '--label', `rehearsal=${project}`, running0)
+      docker('cp', `${name}:/app/host/.`, join(root, 'baseline'))
+      docker('rm', name)
+      return read({
+        config: join(root, 'baseline', 'config.yml'),
+        compose: join(root, 'baseline', 'deploy', 'compose.yml')
+      })
+    }
+    if (!options['baseline-version']) throw new Error('--baseline-version is required for this baseline')
+    const show = (path: string) =>
+      execFileSync('git', ['show', `v${options['baseline-version']}:${path}`], { cwd: REPO, encoding: 'utf8' })
+    return { config: show('config.yml'), compose: show('deploy/compose.yml') }
+  }
+
+  /** The published releases and their records, on a local port. `head` other than HEAD takes every record away. */
+  const RELEASES = `
+import http from 'node:http'; import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+const [root, head, docker, project] = process.argv.slice(2)
+const docker_ = (...args) => execFileSync(docker, args, { encoding: 'utf8' }).trim()
+/** Someone unpauses the core during the second read of the frozen core: the last one. */
+function thaw() {
+  if (!existsSync(root + '/thaw')) return
+  const frozen = docker_('ps', '-q', '--filter', 'status=paused', '--filter', 'label=com.docker.compose.project=' + project)
+  if (!frozen) return
+  if (existsSync(root + '/thaw-seen')) { rmSync(root + '/thaw'); rmSync(root + '/thaw-seen'); docker_('unpause', frozen) }
+  else writeFileSync(root + '/thaw-seen', '')
+}
+const list = () => existsSync(root + '/releases.json') ? JSON.parse(readFileSync(root + '/releases.json', 'utf8')) : []
+const server = http.createServer((q, r) => {
+  const url = new URL(q.url, 'http://x')
+  const send = (status, body) => r.writeHead(status, { 'content-type': 'application/json' }).end(body)
+  if (existsSync(root + '/gone')) return send(500, '{}')
+  const base = 'http://' + q.headers.host
+  const record = (tag) => readFileSync(root + '/records/' + tag, 'utf8')
+  if (url.pathname.startsWith('/record/')) {
+    thaw()
+    const tag = url.pathname.slice(8)
+    if (readFileSync(root + '/head', 'utf8') !== head) return send(404, '{}')
+    return existsSync(root + '/records/' + tag) ? send(200, record(tag)) : send(404, '{}')
+  }
+  if (url.pathname.endsWith('/releases'))
+    return send(200, JSON.stringify(list().map((item) => ({ tag_name: item.tag, draft: false, prerelease: false,
+      body: item.body, assets: [{ name: 'release-record.json',
+      browser_download_url: base + '/record/' + item.tag }] }))))
+  const wanted = decodeURIComponent(url.pathname.split('/').at(-1))
+  const item = list().find((entry) => entry.digest === wanted)
+  if (!item) return send(404, '{}')
+  const predicate = JSON.parse(record(item.tag))
+  send(200, JSON.stringify({ attestations: [{ bundle: { predicate, digest: item.digest, bad: item.bad } }] }))
+})
+server.listen(0, '127.0.0.1', () => console.log(server.address().port))
+`
+  let releasesUrl = ''
+  let releaseServer: ReturnType<typeof spawn> | undefined
+
+  async function serveReleases() {
+    mkdirSync(join(root, 'records'))
+    writeFileSync(join(root, 'releases.mjs'), RELEASES)
+    const args = [join(root, 'releases.mjs'), root, HEAD, realDocker, project]
+    releaseServer = spawn(join(tree, 'node'), args, { env: DOCKER_ENV, stdio: ['ignore', 'pipe', 'inherit'] })
+    const port = await new Promise<string>((done) => releaseServer!.stdout!.once('data', (d) => done(String(d).trim())))
+    releasesUrl = `http://127.0.0.1:${port}`
   }
 
   const MODEL = `
@@ -448,7 +654,7 @@ await app.close()
     writeFileSync(join(root, 'seed.mjs'), SEED)
     writeFileSync(join(root, 'model.mjs'), MODEL)
     const mounts = ['-v', `${install}/data:/data`, '-v', `${install}/config.yml:/app/config.yml:ro`]
-    const seed = ['-v', `${root}/seed.mjs:/app/seed.mjs:ro`, '--entrypoint', 'node', options.image!, 'seed.mjs']
+    const seed = ['-v', `${root}/seed.mjs:/app/seed.mjs:ro`, '--entrypoint', 'node', options.candidate!, 'seed.mjs']
     docker('run', '--rm', '--network', 'none', '--label', `rehearsal=${project}`, ...mounts, ...seed)
     compose('create', '--no-recreate', 'aira')
     // What Docker resolved, before anything starts: every host folder is one of this run's.
@@ -458,7 +664,7 @@ await app.close()
     docker(
       ...['run', '-d', '--name', `${project}-model`, '--network', `${project}_default`],
       ...['--network-alias', 'fixture-model', '-p', `127.0.0.1:${model}:18555`, '-v', `${root}/model.mjs:/m.mjs:ro`],
-      ...['-v', `${install}/dir:/owner`, '--no-healthcheck', '--entrypoint', 'node', options.image!, '/m.mjs']
+      ...['-v', `${install}/dir:/owner`, '--no-healthcheck', '--entrypoint', 'node', options.candidate!, '/m.mjs']
     )
     await coreReady()
     await until('model ready', async () => Boolean(await modelCall('/calls')))
@@ -623,7 +829,18 @@ await app.close()
     seconds: number
   }
 
-  /** Runs the real deploy command. `on` is called once for each text when it is first printed. */
+  /** Publishes the record of a version for this image: the exact bytes the installer compares with. */
+  function record(version: string, image: string, extra: object = {}): string {
+    const text = JSON.stringify({ version: version.slice(1), tag: version, commit: HEAD, digest: image, ...extra })
+    writeFileSync(join(root, 'records', version), text)
+    const file = join(root, `release-${version}.json`)
+    writeFileSync(file, text)
+    return file
+  }
+
+  const deployEnv = () => ({ HOME: home, PATH: `${bin}:${process.env['PATH']}`, TMPDIR: root })
+
+  /** Runs the packaged installer. `on` is called once for each text when it is first printed. */
   function deploy(
     version: string,
     image: string,
@@ -633,24 +850,24 @@ await app.close()
       killAt?: string
       killWhen?: () => boolean
       env?: Record<string, string>
+      guardWindowMs?: number
     } = {}
   ) {
-    const env = {
-      HOME: home,
-      PATH: `${bin}:${process.env['PATH']}`,
-      TMPDIR: root,
-      AIRA_WAIT_FOR_IDLE_MS: String(settings.idleMs ?? 30_000),
-      AIRA_HEALTH_TIMEOUT_MS: '20000',
+    const env = { ...deployEnv(), ...settings.env }
+    const overrides = {
+      image: IMAGE,
+      waitForIdleMs: settings.idleMs ?? 30_000,
+      healthTimeoutMs: 20_000,
       // Two minutes on a host.
-      AIRA_GUARD_WINDOW_MS: '8000',
-      AIRA_IMAGE: IMAGE,
-      ...settings.env
+      guardWindowMs: settings.guardWindowMs ?? 8000
     }
-    const args = ['scripts/deploy-host.ts', '--version', version, '--commit', HEAD, '--digest', image]
-    args.push('--settings-bundle', join(root, 'bundle.mjs'), '--install', install)
+    const args = [join(root, 'run.mjs'), tree, JSON.stringify(overrides)]
+    args.push('--release', record(version, image), '--record-url', `${releasesUrl}/record/${version}`)
+    // Without a container there is nothing to compare with.
+    args.push('--image-id', image, '--from', containerId() ? inspect('{{.Image}}') : image, '--install', install)
     return new Promise<Outcome>((ok) => {
       const started = Date.now()
-      const child = spawn('bun', args, { cwd: REPO, env, stdio: ['ignore', 'pipe', 'pipe'] })
+      const child = spawn(join(tree, 'node'), args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
       let out = ''
       const pending = new Map(Object.entries(settings.on ?? {}))
       const poll = settings.killWhen && setInterval(() => settings.killWhen!() && child.kill('SIGKILL'), 50)
@@ -676,6 +893,154 @@ await app.close()
       })
     })
   }
+
+  // --- The updater, as its unit or its owner runs it --------------------------------------------------------------
+
+  interface Report {
+    outcome: string
+    updater: {
+      result?: { result: string; reason: string | null; version: string | null }
+      hold: { reason: string; version: string } | null
+      rejected: Record<string, string>
+      paused: boolean
+    }
+  }
+
+  interface Published {
+    tag: string
+    digest: string
+    body: string
+    bad?: boolean
+  }
+
+  const releases: Published[] = []
+  let minor = 0
+  const publishList = () => writeFileSync(join(root, 'releases.json'), JSON.stringify(releases))
+
+  /** A release whose predecessor is the newest one published, as `promote` signs it. */
+  function publish(
+    image: string,
+    extra: { manual?: string[]; body?: string; bad?: boolean; predecessor?: object } = {}
+  ): string {
+    const tag = `v1.${++minor}.${patch}`
+    const before = releases.at(-1)
+    record(tag, image, {
+      predecessor: extra.predecessor ?? (before && { version: before.tag.slice(1), digest: before.digest }),
+      operator: { manual: extra.manual ?? [], afterwards: [] }
+    })
+    releases.push({ tag, digest: image, body: extra.body ?? '', ...(extra.bad ? { bad: true } : {}) })
+    publishList()
+    return tag
+  }
+
+  /** Takes the newest release back, as if it had never been published. */
+  function unpublish() {
+    releases.pop()
+    publishList()
+  }
+
+  /** A release image. A second name in another repository stands for the registry: a deploy prunes the install's. */
+  const release = (name: string, probe?: string, preload?: string, files?: Record<string, string>) => {
+    const { image } = candidate(`release-${name}`, probe, preload, files)
+    docker('image', 'tag', image, `${IMAGE}-registry:${project}-${name}`)
+    return image
+  }
+
+  /** One `aira update` command. `killWhen` ends it and the installer it started, as a power cut would. */
+  function update(args: string[], killWhen?: () => boolean): Promise<Report | undefined> {
+    return new Promise((done) => {
+      const argv = [join(root, 'updater.py'), '--home', install, '--json', 'update', ...args]
+      const child = spawn('python3', argv, { cwd: root, env: deployEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+      let out = ''
+      let err = ''
+      child.stdout.on('data', (chunk) => {
+        out += chunk
+      })
+      child.stderr.on('data', (chunk) => {
+        err += chunk
+      })
+      const poll =
+        killWhen &&
+        setInterval(() => {
+          if (!killWhen()) return
+          clearInterval(poll)
+          // The whole group, as a power cut would: the limit and the command in flight too.
+          for (const group of installers()) process.kill(-group, 'SIGKILL')
+          child.kill('SIGKILL')
+        }, 10)
+      child.on('close', () => {
+        clearInterval(poll)
+        try {
+          done(JSON.parse(out.trim().split('\n').at(-1)!) as Report)
+        } catch {
+          expect(killWhen, `no report from update ${args.join(' ')}: ${err.slice(-2000)}`)
+          done(undefined)
+        }
+      })
+    })
+  }
+
+  /** The process groups of this install's installers. The guard has a session of its own. */
+  const installers = () => [
+    ...new Set(
+      readdirSync('/proc')
+        .filter((name) => /^\d+$/.test(name))
+        .flatMap((name) => {
+          try {
+            const argv = readFileSync(`/proc/${name}/cmdline`, 'utf8').split('\0')
+            if (argv[1] !== join(root, 'run.mjs')) return []
+            // `pid (comm) state ppid pgrp ...`
+            const stat = readFileSync(`/proc/${name}/stat`, 'utf8')
+            return [Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[2])]
+          } catch {
+            return []
+          }
+        })
+    )
+  ]
+
+  const tick = async (result: string, reason: string | null = null) => {
+    const report = (await update(['run']))!
+    const got = report.updater?.result
+    const log = () => (existsSync(join(install, 'updater', 'installer.log')) ? installerLog() : '')
+    expect(
+      got?.result === result && got.reason === reason,
+      `expected ${result} ${reason}, got ${JSON.stringify(report)} ${log()}`
+    )
+    return report
+  }
+  const installerLog = () => readFileSync(join(install, 'updater', 'installer.log'), 'utf8').slice(-2000)
+  const autoState = () => JSON.parse(readFileSync(join(install, 'updater', 'auto.json'), 'utf8'))
+  /** Ends the hour that a deferred run waits. */
+  const noDelay = () =>
+    writeFileSync(join(install, 'updater', 'auto.json'), JSON.stringify({ ...autoState(), notBefore: null }), {
+      mode: 0o600
+    })
+  const runsImage = (image: string) =>
+    expect(inspect('{{.Image}} {{.State.Status}}') === `${image} running`, `running: ${running()}`)
+  const pulls = () => (existsSync(join(root, 'pulls')) ? readFileSync(join(root, 'pulls'), 'utf8').length : 0)
+  let enrolled = false
+
+  /** Enrols the install by its bootstrap, once, and turns the timer on. */
+  async function enrol() {
+    if (enrolled) return
+    writeFileSync(join(root, 'api'), releasesUrl)
+    const image = release('first')
+    const tag = publish(image, { predecessor: { version: '0.0.1', digest: `sha256:${'0'.repeat(64)}` } })
+    const stop = traffic()
+    const report = (await update(['bootstrap', tag, '--digest', image]))!
+    const sent = await stop()
+    expect(report.outcome === 'ok', `bootstrap: ${JSON.stringify(report)} ${installerLog()}`)
+    runsImage(image)
+    expect(existsSync(join(install, 'updater', 'auto.off')), 'bootstrap did not pause the timer')
+    expect((await update(['on']))!.updater.paused === false, 'on did not resume')
+    expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+    current = tag
+    enrolled = true
+  }
+
+  /** The newest published release is the one that runs. */
+  const settled = () => inspect('{{.Image}}') === releases.at(-1)!.digest
 
   const running = () => inspect('{{.Config.Image}} {{.State.Status}}')
   const life = () => `${containerId()} ${inspect('{{.State.StartedAt}}')}`
@@ -830,7 +1195,7 @@ await app.close()
     const squat = `${project}-squat`
     docker(
       ...['run', '-d', '--name', squat, '--no-healthcheck', '--label', `rehearsal=${project}`],
-      ...['-p', `127.0.0.1:${core}:9881`, '--entrypoint', 'sleep', options.image!, '120']
+      ...['-p', `127.0.0.1:${core}:9881`, '--entrypoint', 'sleep', options.candidate!, '120']
     )
     return { made, id, squat }
   }
@@ -842,7 +1207,232 @@ await app.close()
     await coreReady()
   }
 
+  const updaterCases: Record<string, () => Promise<string>> = {
+    async 'updater-tick'() {
+      await enrol()
+      const image = release('tick')
+      current = publish(image)
+      const stop = traffic()
+      await tick('deployed')
+      const sent = await stop()
+      runsImage(image)
+      const before = life()
+      await tick('up_to_date')
+      expect(life() === before, 'the next tick touched the core')
+      expect(autoState().verifier.imageId === image, 'the verifier did not move')
+      return `bootstrapped, then one tick installed the next release and the next did nothing; ${sent.summary}`
+    },
+    async 'updater-two-missed'() {
+      await enrol()
+      const [first, second] = [release('missed-1'), release('missed-2')]
+      publish(first)
+      current = publish(second)
+      const stop = traffic()
+      await tick('deployed')
+      runsImage(first)
+      await tick('deployed')
+      runsImage(second)
+      const sent = await stop()
+      await tick('up_to_date')
+      return `two missed releases arrived in order; ${sent.summary}`
+    },
+    async 'updater-holds'() {
+      await enrol()
+      const before = life()
+      const hold = async (reason: string) => {
+        await tick('hold', reason)
+        expect(life() === before, `${reason}: the core was touched`)
+      }
+      publish(release('manual'), { manual: ['move a file'] })
+      await hold('manual')
+      const approved = releases.at(-1)!
+      unpublish()
+      publish(release('text'), { body: 'Notes\nManual: withdrawn, do not use' })
+      await hold('manual')
+      releases.at(-1)!.body = 'Notes'
+      publishList()
+      await hold('manual')
+      unpublish()
+      publish(release('gap'), { predecessor: { version: '0.0.2', digest: `sha256:${'0'.repeat(64)}` } })
+      await hold('gap')
+      unpublish()
+      publish(release('signature'), { bad: true })
+      await hold('signature')
+      unpublish()
+      const bare = candidate('release-label').image
+      const name = `${project}-nolabel`
+      docker('create', '--name', name, '--label', `rehearsal=${project}`, bare)
+      docker('commit', '--change', 'LABEL io.tolonglabs.aira.host=', name, `${IMAGE}:${project}-nolabel`)
+      docker('rm', name)
+      publish(docker('image', 'inspect', '--format', '{{.Id}}', `${IMAGE}:${project}-nolabel`))
+      await hold('label')
+      unpublish()
+      releases.push(approved)
+      publishList()
+      const report = (await update(['apply', approved.tag]))!
+      expect(report.outcome === 'ok', `apply: ${JSON.stringify(report)}`)
+      runsImage(approved.digest)
+      current = approved.tag
+      return 'Manual signed and in the text only, a gap, a bad signature and no label hold; apply passes the first'
+    },
+    async 'updater-bad-release'() {
+      await enrol()
+      expect(settled(), running())
+      const bad = release('hang', undefined, HANG)
+      publish(bad)
+      const kept = current
+      let seen = false
+      const stop = traffic()
+      // A power cut right after the journal is removed, if the poll catches it; the outcome is on disk either way.
+      await update(['run'], () => {
+        seen ||= journal()
+        return seen && !journal()
+      })
+      for (let i = 0; i < 3; i++)
+        await tick(i ? 'hold' : 'rolled_back', i ? 'rejected' : 'unhealthy').catch(async () => {
+          await tick('hold', 'rejected')
+        })
+      const sent = await stop()
+      expect(current === kept && runsCurrent(), running())
+      expect(Object.values(autoState().tries).join() === '1', `tries ${JSON.stringify(autoState().tries)}`)
+      unpublish()
+      return `one rollback, then three ticks without a second try; ${sent.summary}`
+    },
+    async 'updater-backwards'() {
+      await enrol()
+      const back = releases.find((item) => item.tag === current)!
+      const ahead = release('ahead')
+      const tag = publish(ahead)
+      current = tag
+      await tick('deployed')
+      const stop = traffic()
+      const report = (await update(['apply', back.tag, '--accept-gap']))!
+      const sent = await stop()
+      expect(report.outcome === 'ok', `apply: ${JSON.stringify(report)}`)
+      runsImage(back.digest)
+      current = back.tag
+      await tick('hold', 'rejected')
+      runsImage(back.digest)
+      unpublish()
+      return `apply went back over the gap and the next tick did not undo it; ${sent.summary}`
+    },
+    async 'updater-offline'() {
+      await enrol()
+      writeFileSync(join(root, 'gone'), '')
+      await tick('unavailable', 'offline')
+      rmSync(join(root, 'gone'))
+      const image = release('offline')
+      const tag = publish(image)
+      const before = installState()
+      const stop = traffic()
+      let cut = false
+      rmSync(join(install, 'updater', 'installer.log'), { force: true })
+      // Killed with the core frozen or already dead, and GitHub goes away at once.
+      await update(['run'], () => {
+        cut ||= existsSync(join(install, 'updater', 'installer.log')) && installerLog().includes('kill sent')
+        return cut
+      })
+      writeFileSync(join(root, 'gone'), '')
+      expect((await update(['off']))!.updater.paused, 'off did not pause')
+      await until('the guard starts a core', runsCurrent, 20_000)
+      const report = (await update(['run']))!
+      const sent = await stop(2000)
+      expect(!journal() && runsCurrent() && installState() === before, `${running()} ${JSON.stringify(report)}`)
+      expect(autoState().attempt === null, 'the attempt is open')
+      await tick('interrupted', 'interrupted').catch(() => {})
+      await update(['on'])
+      rmSync(join(root, 'gone'))
+      expect(autoState().rejected[tag] === 'interrupted', JSON.stringify(autoState().rejected))
+      unpublish()
+      return `the check failed quietly; a killed switch was recovered offline while paused; ${sent.summary}`
+    },
+    async 'updater-finish'() {
+      await enrol()
+      const image = release('finish')
+      current = publish(image)
+      writeFileSync(join(root, 'hang-units'), '')
+      const stop = traffic()
+      await update(['run'], () => existsSync(join(root, 'hanging')))
+      rmSync(join(root, 'hang-units'))
+      runsImage(image)
+      const before = life()
+      const pulled = pulls()
+      await tick('committed', 'host_work_incomplete')
+      await tick('deployed')
+      const sent = await stop()
+      expect(life() === before && pulls() === pulled, 'the finish pulled or switched')
+      expect(autoState().finish === null && autoState().verifier.imageId === image, 'not finished')
+      return `killed after the commit; --finish completed it without a pull or a second switch; ${sent.summary}`
+    },
+    async 'updater-self-test'() {
+      await enrol()
+      const verifier = autoState().verifier.imageId
+      const pointer = readlinkSync(join(install, 'updater', 'current'))
+      const broken = release('broken', undefined, undefined, {
+        '/app/dist/scripts/updater/find.js': 'process.exit(1)\n'
+      })
+      current = publish(broken)
+      await tick('deployed')
+      runsImage(broken)
+      expect(
+        autoState().verifier.imageId === verifier && readlinkSync(join(install, 'updater', 'current')) === pointer,
+        'the broken updater or verifier was taken'
+      )
+      const next = release('after-broken')
+      current = publish(next)
+      await tick('deployed')
+      runsImage(next)
+      expect(autoState().verifier.imageId === next, 'the verifier did not move again')
+      return 'a release that fails its self-test left the old updater and verifier, which installed the next one'
+    },
+    async 'updater-changed-underfoot'() {
+      await enrol()
+      expect(settled(), running())
+      const other = candidate('other')
+      docker('image', 'tag', other.image, `${IMAGE}:v0.9.${patch}`)
+      const kept = releases.at(-1)!
+      publish(release('deleted'))
+      writeFileSync(join(root, 'releases.before'), JSON.stringify(releases.slice(0, -1)))
+      writeFileSync(join(root, 'delete-at-pull'), '')
+      const before = life()
+      await tick('deferred', 'release_changed')
+      expect(life() === before, 'something of the deleted release ran')
+      releases.pop()
+      publish(release('swapped'))
+      writeFileSync(join(root, 'swap-at-pull'), `v0.9.${patch}`)
+      noDelay()
+      await tick('deferred', 'image_changed')
+      runsImage(other.image)
+      const env = readFileSync(join(install, '.env'), 'utf8')
+      writeFileSync(join(install, '.env'), env.replace(/^AIRA_VERSION=.*/m, `AIRA_VERSION=${kept.tag}`))
+      compose('up', '-d', 'aira')
+      await coreReady()
+      unpublish()
+      noDelay()
+      return 'a release deleted during the pull ran nothing; another image installed during it made the installer defer'
+    },
+    async 'updater-rollback-failed'() {
+      await enrol()
+      const before = installState()
+      const tag = publish(release('squatted'))
+      writeFileSync(join(root, 'squat'), '')
+      await tick('open', 'journal_open').catch(async () => {
+        expect(journal(), 'no journal')
+      })
+      expect(journal(), 'no journal')
+      docker('rm', '-f', `${project}-squat`)
+      compose('stop', 'aira')
+      await tick('interrupted', null).catch(() => {})
+      await coreReady()
+      expect(!journal() && runsCurrent() && installState() === before, running())
+      expect(Boolean(autoState().rejected[tag]), 'the release was not rejected')
+      unpublish()
+      return 'rollback_failed kept the journal; after the owner stopped the core, one run brought the previous back'
+    }
+  }
+
   const cases: Record<string, () => Promise<string>> = {
+    ...updaterCases,
     async busy() {
       const good = candidate('good')
       await modelCall('/set/12000')
@@ -1135,7 +1725,7 @@ await app.close()
       for (const [index, name] of names.entries())
         docker(
           ...['create', '--name', `${project}-foreign${index}`, '--label', `rehearsal=${project}`],
-          ...['--label', `com.docker.compose.project=${name}`, '--entrypoint', 'node', options.image!, '-v']
+          ...['--label', `com.docker.compose.project=${name}`, '--entrypoint', 'node', options.candidate!, '-v']
         )
       docker('network', 'create', '--label', `com.docker.compose.project=${rehearsalProject}`, `${project}-foreign`)
       const note = await refused('foreign', 'failed', 'rehearsal_failed', 'process.exit(1)\n')
@@ -1171,36 +1761,13 @@ await app.close()
           return false
         }
       }
-      const env = { AIRA_GUARD_WINDOW_MS: '5000' }
-      const result = await deploy(made.version, made.image, { killWhen: hangs, env })
+      const result = await deploy(made.version, made.image, { killWhen: hangs, guardWindowMs: 5000 })
       expect(result.action === 'killed', result.out)
       await until('the guard replaces the hung candidate', runsCurrent, 30_000)
       await coreReady()
       const sent = await stop(3000)
       await recovers(before)
       return `the guard replaced a candidate that never opened its port; ${sent.summary}`
-    },
-    async 'slow-alert'() {
-      const made = candidate('alert', undefined, HANG)
-      const file = join(install, 'config.yml')
-      const config = readFileSync(file, 'utf8')
-      let posts = 0
-      // A notification service that takes every post and never answers: each one hangs for the full 10 s.
-      const ntfy = net.createServer(() => posts++)
-      await new Promise<void>((done) => ntfy.listen(0, '127.0.0.1', done))
-      const env = { AIRA_NTFY_URL: `http://127.0.0.1:${(ntfy.address() as AddressInfo).port}/t` }
-      const stop = traffic()
-      // An owner's edit makes the rollback raise an alert of its own.
-      const on = { 'deploy: files done': () => writeFileSync(file, `${readFileSync(file, 'utf8')}# owner edit\n`) }
-      const result = await deploy(made.version, made.image, { env, on })
-      const sent = await stop()
-      ntfy.close()
-      writeFileSync(file, config)
-      outcome(result, 'rolled_back', 'unhealthy')
-      expect(posts >= 2 && result.seconds >= 10, `${posts} posts in ${result.seconds} s`)
-      expect(runsCurrent() && !journal(), running())
-      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
-      return `${posts} hung notifications changed nothing; ${sent.summary}`
     },
     'storage-path': async () => {
       const file = join(install, 'config.yml')
@@ -1375,19 +1942,59 @@ await app.close()
       return 'a core that answered once and then restarted was kept by the guard and the next run'
     },
     async upgrade() {
-      const good = candidate('good')
+      const image = docker('image', 'inspect', '--format', '{{.Id}}', options.candidate!)
+      const version = NEW
       const stop = traffic()
       await sleep(1000)
-      const result = await deploy(good.version, good.image)
+      const result = await deploy(version, image)
       const sent = await stop()
       outcome(result, 'deployed')
-      current = good.version
-      expect(runsCurrent() && inspect('{{.Image}}') === good.image, running())
+      current = version
+      expect(runsCurrent() && inspect('{{.Image}}') === image, running())
       expect(readFileSync(join(install, '.env'), 'utf8').includes(`AIRA_VERSION=${current}`), '.env not updated')
       expect(existsSync(join(home, '.local', 'bin', 'aira')), 'the host CLI is missing')
       expect(!journal() && leftovers() === '', 'a journal or a rehearsal container is left')
       expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
-      return `deployed in ${result.seconds} s; ${sent.summary}`
+      const before = [life(), installState()].join()
+      outcome(await deploy(version, image), 'deployed')
+      expect([life(), installState()].join() === before, 'a second run changed the core or its files')
+      return `${options.baseline ? 'from the baseline' : 'from itself'} in ${result.seconds} s; ${sent.summary}`
+    },
+    async 'dies-after-migration'() {
+      const shipped = docker(
+        'run',
+        '--rm',
+        '--network',
+        'none',
+        '--label',
+        `rehearsal=${project}`,
+        '--entrypoint',
+        'ls',
+        options.candidate!,
+        '/app/dist/src/storage/migrations'
+      )
+      const next = String(
+        Number(
+          shipped
+            .split('\n')
+            .filter((name) => name.endsWith('.sql'))
+            .at(-1)!
+            .slice(0, 4)
+        ) + 1
+      )
+      const made = candidate('migrating', undefined, DIES_ON_LISTEN, {
+        [`/app/dist/src/storage/migrations/${next.padStart(4, '0')}_rehearsal.sql`]:
+          'CREATE TABLE rehearsal_marker (id INTEGER);\n'
+      })
+      const before = installState()
+      const stop = traffic()
+      const result = await deploy(made.version, made.image)
+      const sent = await stop()
+      outcome(result, 'rolled_back', 'unhealthy')
+      expect(runsCurrent() && installState() === before && !journal(), running())
+      expect(query("SELECT count(*) FROM sqlite_master WHERE name = 'rehearsal_marker'")[0]![0] === 1, 'not migrated')
+      expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
+      return `migrated, died on its port, and the previous version serves the migrated database; ${sent.summary}`
     },
     async 'dashboard-on'() {
       // As an owner's host runs it: the core asks the owner service about the token of every site request.
@@ -1433,7 +2040,7 @@ await app.close()
       const proxy = `${project}-proxy`
       docker(
         ...['run', '-d', '--name', proxy, '--network', `${project}_default`, '--no-healthcheck'],
-        ...['-v', `${root}/proxy.mjs:/p.mjs:ro`, '--entrypoint', 'node', options.image!, '/p.mjs']
+        ...['-v', `${root}/proxy.mjs:/p.mjs:ro`, '--entrypoint', 'node', options.candidate!, '/p.mjs']
       )
       const log = () =>
         docker('logs', proxy)
@@ -1506,6 +2113,7 @@ await app.close()
   let passed = true
   try {
     prepare()
+    await serveReleases()
     await startInstall()
     for (const name of names) {
       let row: Row
@@ -1529,6 +2137,7 @@ await app.close()
       docker('ps', '-a', '-q', ...filter)
         .split('\n')
         .filter(Boolean)
+    releaseServer?.kill()
     // Only what this run made: by its own names, project and label.
     quiet(() => docker('rm', '-f', '-v', `${project}-model`))
     quiet(() => docker('rm', '-f', '-v', `${project}-proxy`))
@@ -1537,6 +2146,9 @@ await app.close()
     quiet(() => docker('network', 'rm', ...rehearsals('network')))
     quiet(() => docker('network', 'rm', `${project}-foreign`))
     quiet(() => compose('down', '-v'))
+    quiet(() => docker('rmi', `aira-updater:verifier-${autoState().installId}`))
+    const registry = () => docker('images', '--format', '{{.Repository}}:{{.Tag}}', `${IMAGE}-registry`)
+    quiet(() => docker('rmi', ...registry().split('\n')))
     // Every tag, because a deploy adds its own rollback tag.
     quiet(() => docker('rmi', ...docker('images', '--format', '{{.Repository}}:{{.Tag}}', IMAGE).split('\n')))
     quiet(() => rmSync(root, { recursive: true, force: true }))
@@ -1545,5 +2157,5 @@ await app.close()
   process.exit(passed ? 0 : 1)
 }
 
-if (options.dist) await group(options.only!.split(','), options.dist)
+if (options.slot) await group(options.only!.split(','))
 else await orchestrate()

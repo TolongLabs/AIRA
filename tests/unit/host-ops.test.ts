@@ -6,7 +6,7 @@ import { createHostOps, type HostOpsOptions } from '../../scripts/updater/host-o
 import { createSpawnRun, type RunFn } from '../../scripts/updater/ops.js'
 import { isolate } from '../../scripts/updater/rehearsal.js'
 import { JOB_TABLES, type JobTable } from '../../src/storage/leases.js'
-import { COMMIT, createFake, DIGEST } from '../support/host-fake.js'
+import { COMMIT, createFake } from '../support/host-fake.js'
 import { tmpDir, tmpStorage } from '../support/tmp.js'
 
 type Reply = string | Error
@@ -35,17 +35,27 @@ async function hostOps(reply: (args: string[], command: string) => Reply, option
 }
 
 describe('targetCurrent', () => {
-  it('matches only the full head commit of main', async () => {
-    const { ops, calls } = await hostOps(() => `${COMMIT}\trefs/heads/main\n`)
+  const record = JSON.stringify({ tag: 'v1.9.1', commit: COMMIT })
+  const release = { url: 'http://releases.invalid/release-record.json', record }
+  const serving = (response: () => Response) =>
+    hostOps(() => '', { release, fetch: (async () => response()) as typeof fetch })
+
+  it('holds only while the public record is the verified bytes and names the commit', async () => {
+    const { ops, calls } = await serving(() => new Response(record))
     expect(await ops.targetCurrent(COMMIT)).toBe(true)
     expect(await ops.targetCurrent('c'.repeat(40))).toBe(false)
-    expect(await ops.targetCurrent(COMMIT.slice(0, 7))).toBe(false)
-    expect(calls[0]).toBe('git ls-remote https://github.com/TolongLabs/AIRA.git refs/heads/main')
+    expect(calls).toEqual([])
+    expect(await (await serving(() => new Response(`${record}\n`))).ops.targetCurrent(COMMIT)).toBe(false)
   })
 
-  it('is false when the head cannot be read', async () => {
-    const { ops } = await hostOps(() => new Error('offline'))
-    expect(await ops.targetCurrent(COMMIT)).toBe(false)
+  it('is false when the record is gone or cannot be read', async () => {
+    const gone = await serving(() => new Response(record, { status: 404 }))
+    expect(await gone.ops.targetCurrent(COMMIT)).toBe(false)
+    const offline = await serving(() => {
+      throw new Error('offline')
+    })
+    expect(await offline.ops.targetCurrent(COMMIT)).toBe(false)
+    expect(await (await hostOps(() => '')).ops.targetCurrent(COMMIT)).toBe(false)
   })
 })
 
@@ -98,24 +108,17 @@ describe('the running container and the installed files', () => {
 })
 
 describe('stage', () => {
-  const built = (args: string[], env: string) => (args[1] !== 'inspect' ? '' : args[3]!.includes('Env') ? env : 'id')
+  const built = (env: string) => (args: string[]) => (args[3]!.includes('Env') ? env : 'id')
 
-  it('requires the image to be built from the commit, and moves no tag', async () => {
-    const right = await hostOps((args) => built(args, `["AIRA_BUILD_SHA=${COMMIT}"]`))
-    expect(await right.ops.stage('sha-1', DIGEST, COMMIT)).toBe('id')
-    expect(right.calls).toContain(`docker pull ghcr.io/tolonglabs/aira@${DIGEST}`)
-    expect(right.calls.some((call) => call.includes('image tag'))).toBe(false)
+  it('requires the given image to be built from the commit, and pulls and tags nothing', async () => {
+    const right = await hostOps(built(`["AIRA_BUILD_SHA=${COMMIT}"]`), { imageId: IMAGE_ID })
+    expect(await right.ops.stage(COMMIT)).toBe('id')
+    expect(right.calls.every((call) => call.startsWith(`docker image inspect`))).toBe(true)
     for (const env of [`["AIRA_BUILD_SHA=${COMMIT.slice(0, 7)}"]`, 'null', '[]']) {
-      const { ops } = await hostOps((args) => built(args, env))
-      await expect(ops.stage('sha-1', DIGEST, COMMIT)).rejects.toThrow('commit')
+      const { ops } = await hostOps(built(env), { imageId: IMAGE_ID })
+      await expect(ops.stage(COMMIT)).rejects.toThrow('commit')
     }
-  })
-
-  it('requires a digest for a registry image and pulls no local one', async () => {
-    await expect((await hostOps(() => '')).ops.stage('sha-1', undefined, COMMIT)).rejects.toThrow('digest')
-    const local = await hostOps((args) => built(args, `["AIRA_BUILD_SHA=${COMMIT}"]`), { image: 'aira-local' })
-    await local.ops.stage('sha-1', undefined, COMMIT)
-    expect(local.calls.some((call) => call.includes('pull'))).toBe(false)
+    await expect((await hostOps(() => '')).ops.stage(COMMIT)).rejects.toThrow('image id')
   })
 })
 
@@ -188,7 +191,9 @@ describe('the data folder', () => {
     writeFileSync(file, '')
     expect(await ops.photoRouteActive(file)).toBe(true)
     writeFileSync(join(dir, '.env'), 'AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1\n')
-    expect(await ops.photoRouteActive(dataRoot)).toBe(false)
+    expect(await ops.photoRouteActive(dataRoot)).toBe(true)
+    const accepted = await hostOps(() => '', { acceptPhotoLoss: true })
+    expect(await accepted.ops.photoRouteActive(dataRoot)).toBe(false)
   })
 
   it('lets the photo route through only while a corrected helper keeps refreshing its evidence', async () => {
@@ -226,13 +231,6 @@ describe('the data folder', () => {
     write(undefined)
     writeFileSync(route, '{}')
     expect(await ops.photoRouteActive(dataRoot)).toBe(true)
-  })
-
-  it('counts the photo route as on when the settings cannot be read', async () => {
-    const { ops, dir } = await hostOps(() => '')
-    rmSync(join(dir, '.env'))
-    mkdirSync(join(dir, '.env'))
-    expect(await ops.photoRouteActive(tmpDir())).toBe(true)
   })
 
   it('sizes the database with its log', async () => {

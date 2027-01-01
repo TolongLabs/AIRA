@@ -10,7 +10,7 @@ import { z } from 'zod'
 import type { Core, HostOps } from './host-ops.js'
 import { INSTALL_FILES, type InstallName, readOptional, updateEnvContent } from './install-files.js'
 import { installValue, journalPath } from './ops.js'
-import { errorMessage, SafeError, writeAtomic } from './safe.js'
+import { errorMessage, SafeError, syncFolder, writeAtomic } from './safe.js'
 
 /** How long the guard and the next deploy keep looking: a Docker command already sent can still land. */
 export const SETTLE_WINDOW_MS = 120_000
@@ -107,6 +107,7 @@ export async function saveJournal(installDir: string, journal: Journal, change: 
 
 export async function removeJournal(installDir: string): Promise<void> {
   await rm(journalPath(installDir), { force: true })
+  await syncFolder(installDir)
 }
 
 /** Undefined when no deploy was interrupted. Throws on a journal that cannot be trusted. It holds .env. */

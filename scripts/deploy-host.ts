@@ -1,6 +1,7 @@
-// The CI host deploy (docs/trd/deployment.md#deploy): prepare on a copy while the core serves, then switch in one
+// The host deploy (docs/trd/deployment.md#deploy): prepare on a copy while the core serves, then switch in one
 // short step with one way back before the commit point and none after it.
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -31,7 +32,7 @@ import {
   writeJournal
 } from './updater/journal.js'
 import { waitForDeployLock } from './updater/ops.js'
-import { checkInstall, checkOwn, checkParents, errorMessage, SafeError } from './updater/safe.js'
+import { checkInstall, checkOwn, checkParents, errorMessage, SafeError, writeAtomic } from './updater/safe.js'
 
 export { applyHostConfigKeys, updateEnvContent, writeEnvFile, writeInstallEnv } from './updater/install-files.js'
 
@@ -39,9 +40,9 @@ const DEFAULT_IMAGE = 'ghcr.io/tolonglabs/aira'
 const DEFAULT_WAIT_FOR_IDLE_MS = 120_000
 const DEFAULT_HEALTH_TIMEOUT_MS = 60_000
 const DEFAULT_POLL_MS = 2000
-/** Upper bound for one ntfy post. The deploy must never hang on its alert. */
-export const NTFY_TIMEOUT_MS = 10_000
-/** How long a CI deploy waits for the timer path to finish before giving up. */
+/** Upper bound for one alert line. The deploy must never hang on it. */
+const ALERT_TIMEOUT_MS = 10_000
+/** How long a deploy waits for the deploy lock before giving up. */
 export const DEPLOY_LOCK_WAIT_MS = 10 * 60_000
 /** How long the port may stay closed (docs/trd/deployment.md#outage-budget). */
 export const OUTAGE_MS = 12_000
@@ -70,10 +71,12 @@ const WAY_BACK_LAUNCH_MS = 10_000
 
 export interface DeployHostConfig {
   version: string
-  /** The full commit this deploy was built from. It must still be the head of main. */
+  /** The release's commit. Its public record must still name it. */
   commit: string
-  /** The image index digest. Required unless the image is local. */
-  digest?: string
+  /** The image that must be running, as the updater saw it. */
+  from?: string
+  /** Settle an open journal and complete a committed release. Deploys nothing. */
+  finish?: boolean
   installDir: string
   waitForIdleMs: number
   healthTimeoutMs: number
@@ -84,7 +87,7 @@ export interface DeployHostConfig {
   home?: string
   /** The checkout that carries deploy/compose.yml and config.yml. Defaults to this one. */
   repoDir?: string
-  /** An owner's repair of a stopped core. CI never sets it. */
+  /** An owner's repair of a stopped core. The updater never sets it. */
   recover?: boolean
 }
 
@@ -109,15 +112,35 @@ interface Run {
   ops: HostOps
   config: DeployHostConfig
   from: string | undefined
+  /** The image this run installs. */
+  target?: string
 }
 
-export async function sendNtfy(
-  ntfyUrl: string | undefined,
-  message: string,
-  fetchFn: typeof fetch = fetch
-): Promise<void> {
-  if (!ntfyUrl) return
-  await fetchFn(ntfyUrl, { method: 'POST', body: message, signal: AbortSignal.timeout(NTFY_TIMEOUT_MS) })
+export const outcomePath = (installDir: string) => join(installDir, 'deploy-outcome.json')
+
+async function readOutcome(installDir: string): Promise<{ to?: string; imageId?: string } | undefined> {
+  try {
+    return JSON.parse((await readOptional(outcomePath(installDir))) ?? 'null') ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * What this run decided, written before its journal goes. A finishing run records only what completes the release, so
+ * that it never replaces an earlier rollback with nothing.
+ */
+async function writeOutcome(run: Run, action: string, reason?: string): Promise<void> {
+  const { config, target } = run
+  if (config.finish && action !== 'committed' && !action.startsWith('deployed')) return
+  const outcome = { schemaVersion: 1, to: config.version, imageId: target, action, reason }
+  await writeAtomic(outcomePath(config.installDir), JSON.stringify(outcome), 0o600)
+}
+
+/** Records the outcome durably, then removes the journal. */
+async function close(run: Run, action: string, reason?: string): Promise<void> {
+  await writeOutcome(run, action, reason)
+  await removeJournal(run.config.installDir)
 }
 
 function say(line: string): void {
@@ -138,12 +161,12 @@ async function step<T>(ops: HostOps, name: string, fn: () => Promise<T>): Promis
   }
 }
 
-/** Sends what the run collected. A notification that fails or hangs changes nothing. */
+/** Writes what the run collected. An alert that fails or hangs changes nothing. */
 async function notify(ops: HostOps, messages: string[]): Promise<void> {
   const send = async (message: string) => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<void>((done) => {
-      timer = setTimeout(done, NTFY_TIMEOUT_MS)
+      timer = setTimeout(done, ALERT_TIMEOUT_MS)
     })
     await Promise.race([ops.alert(message).catch(() => {}), late])
     clearTimeout(timer)
@@ -151,10 +174,13 @@ async function notify(ops: HostOps, messages: string[]): Promise<void> {
   await Promise.all(messages.map(send))
 }
 
-/** Records the outcome, tells the owner and returns it. Neither can change what happened. */
+/** Records the outcome and returns it. No record can change what happened. */
 async function end(run: Run, action: Action, reason?: string): Promise<DeployHostResult> {
   const { ops, config, from } = run
   const why = reason === undefined ? {} : { reason }
+  // `recovered` says nothing about the attempt, and a failed way back keeps its journal.
+  if (action !== 'recovered' && action !== 'rollback_failed')
+    await writeOutcome(run, action, reason).catch(() => ops.alert('The outcome could not be recorded'))
   await ops.record({ at: ops.now().toISOString(), from, to: config.version, outcome: action, ...why }).catch(() => {})
   await ops.alert(`Deploy of ${config.version} ${action}${reason ? `: ${reason}` : ''}`)
   return { action, ...why, from, to: config.version }
@@ -212,8 +238,8 @@ async function removeExactly(ops: HostOps, ids: string[]): Promise<void> {
   if ((await ops.containers()).some((core) => ids.includes(core.id))) throw new SafeError('A container is still there')
 }
 
-/** Steps 13 and 14, for a core that is live. Nothing here stops it. */
-async function afterCommit(run: Run, keep: string | undefined): Promise<DeployHostResult> {
+/** Steps 13 and 14, for a core that is live. Nothing here stops it. Without `prune` every image stays. */
+async function afterCommit(run: Run, keep: string | undefined, prune = true): Promise<DeployHostResult> {
   const { ops, config } = run
   try {
     await step(ops, 'host-files', () => ops.hostFiles.install())
@@ -223,7 +249,8 @@ async function afterCommit(run: Run, keep: string | undefined): Promise<DeployHo
   }
   const site = await until(ops, ops.now().getTime() + config.healthTimeoutMs, () => ops.siteReady())
   if (!site) return end(run, 'deployed_site_failed')
-  await ops.pruneImages(config.version, keep).catch((err) => ops.alert(`Image prune failed: ${errorMessage(err)}`))
+  if (prune)
+    await ops.pruneImages(config.version, keep).catch((err) => ops.alert(`Image prune failed: ${errorMessage(err)}`))
   return end(run, 'deployed')
 }
 
@@ -239,7 +266,7 @@ async function commit(run: Run, journal: Journal, live: string, disarm: () => Pr
   await markCommitted(run, journal, live).catch(() => ops.alert('The deploy journal could not be marked committed'))
   say('committed')
   try {
-    await removeJournal(config.installDir)
+    await close(run, 'committed')
   } catch {
     return end(run, 'failed', 'journal_open')
   }
@@ -359,7 +386,7 @@ async function rollback(
     await ops.alert(`Rollback step failed: ${errorMessage(err)}`)
     return end(run, 'rollback_failed', reason)
   }
-  await removeJournal(config.installDir)
+  await close(run, 'rolled_back', reason)
   await disarm().catch(() => {})
   return end(run, 'rolled_back', reason)
 }
@@ -372,7 +399,7 @@ async function switchCore(run: Run, core: Core, journal: SwitchJournal, keep: st
   const disarm = async () => guard?.disarm()
   // Nothing was stopped: take the journal back and let the guard go.
   const giveUp = async (action: Action, reason: string) => {
-    await removeJournal(installDir)
+    await close(run, action, reason)
     await disarm().catch(() => {})
     return end(run, action, reason)
   }
@@ -483,7 +510,8 @@ async function switchCore(run: Run, core: Core, journal: SwitchJournal, keep: st
 async function stage(run: Run): Promise<string | DeployHostResult> {
   const { ops, config } = run
   try {
-    return await step(ops, 'pull', () => ops.stage(config.version, config.digest, config.commit))
+    run.target = await step(ops, 'image', () => ops.stage(config.commit))
+    return run.target
   } catch (err) {
     await ops.alert(errorMessage(err))
     return end(run, 'failed', err instanceof WrongImage ? 'wrong_image' : 'pull_failed')
@@ -525,7 +553,7 @@ async function removeProvision(run: Run, journal: Journal): Promise<string | und
     cores.map((core) => core.id)
   )
   await restoreFiles(config.installDir, journal)
-  await removeJournal(config.installDir)
+  await close(run, 'failed', 'provision_failed')
   return undefined
 }
 
@@ -607,7 +635,7 @@ async function recoverProvision(run: Run, journal: Journal): Promise<DeployHostR
         return (await ops.installed()).imageId === journal.targetImageId
       }
       if (!(await step(ops, 'recovery', () => until(ops, deadline, ready)))) return failed()
-      await removeJournal(config.installDir)
+      await closeRecovered(run, journal)
     } else if (await removeProvision(run, journal)) return failed()
   } catch (err) {
     await ops.alert(`Recovery step failed: ${errorMessage(err)}`)
@@ -631,11 +659,20 @@ async function selected(ops: HostOps, installDir: string, journal: Journal): Pro
   }
 }
 
+/** A recovery that ends on the journal's own target committed it. One that ends elsewhere records nothing. */
+async function closeRecovered(run: Run, journal: Journal): Promise<void> {
+  run.target = journal.targetImageId
+  if (journal.live && journal.liveImage === journal.targetImageId) {
+    await writeOutcome({ ...run, config: { ...run.config, version: journal.target } }, 'committed')
+  }
+  await removeJournal(run.config.installDir)
+}
+
 /** An earlier run left a journal. Undefined when this run may go on to deploy. */
 async function recoverEarlier(run: Run, journal: Journal): Promise<DeployHostResult | undefined> {
   const { ops, config } = run
   if (journal.phase === 'committed' && (await selected(ops, config.installDir, journal))) {
-    await removeJournal(config.installDir)
+    await closeRecovered(run, journal)
     return undefined
   }
   if (journal.kind === 'provision') return recoverProvision(run, journal)
@@ -643,7 +680,7 @@ async function recoverEarlier(run: Run, journal: Journal): Promise<DeployHostRes
   const window = config.guardWindowMs ?? SETTLE_WINDOW_MS
   if (!(await step(ops, 'recovery', () => settle(ops, config.installDir, journal, window))))
     return end(run, 'rollback_failed', 'recovery_failed')
-  await removeJournal(config.installDir)
+  await closeRecovered(run, journal)
   return end(run, 'recovered')
 }
 
@@ -707,6 +744,7 @@ async function deploy(run: Run): Promise<DeployHostResult> {
     return end(run, 'deferred', 'service_not_stopped')
   if (!config.recover && (cores.length !== 1 || core.status !== 'running'))
     return end(run, 'deferred', 'service_not_running')
+  if (config.from && core.imageId !== config.from) return end(run, 'deferred', 'image_changed')
   const installed = await matching(ops, core)
   if (!installed) return end(run, 'deferred', 'install_drift')
   run.from = versionOf(installed.imageRef)
@@ -774,8 +812,31 @@ async function checkWritten(run: Run): Promise<void> {
   }
 }
 
+/** `--finish`: settle an open journal, then steps 13 and 14 for the committed release that runs. */
+async function finish(run: Run): Promise<DeployHostResult> {
+  const { ops, config } = run
+  let journal: Journal | undefined
+  try {
+    journal = await readJournal(config.installDir)
+  } catch (err) {
+    await ops.alert(`Deploys are stopped until an owner looks: ${errorMessage(err)}`)
+    return end(run, 'failed', 'journal_unreadable')
+  }
+  if (journal) {
+    const settled = await recoverEarlier(run, journal)
+    if (settled?.action === 'rollback_failed') return settled
+  }
+  const committed = await readOutcome(config.installDir)
+  const cores = await ops.containers()
+  const live = cores.length === 1 && cores[0]!.status === 'running' && cores[0]!.imageId === committed?.imageId
+  if (!live) return end(run, 'recovered')
+  const done: Run = { ...run, target: committed!.imageId!, config: { ...config, version: committed!.to ?? 'unknown' } }
+  return afterCommit(done, undefined, false)
+}
+
 async function deployLocked(run: Run): Promise<DeployHostResult> {
   const { ops, config } = run
+  if (config.finish) return finish(run)
   // First of all: a stale run touches nothing, not even an earlier run's journal.
   if (!(await ops.targetCurrent(config.commit))) return end(run, 'deferred', 'superseded')
   let journal: Journal | undefined
@@ -827,74 +888,95 @@ export function expandHome(input: string): string {
 }
 
 export interface DeployHostArgs {
-  version: string
   install: string
-  commit: string
-  digest?: string
-  settingsBundle: string
+  finish: boolean
   recover: boolean
+  acceptPhotoLoss: boolean
+  /** The record file, as the updater verified it. Empty with --finish. */
+  release: string
+  imageId: string
+  from: string
+  recordUrl: string
 }
 
 export function parseArgs(argv: string[]): DeployHostArgs {
   const values: Record<string, string> = {}
-  let recover = false
+  const flags = new Set<string>()
   for (let i = 0; i < argv.length; i += 1) {
-    const match = /^--(version|install|commit|digest|settings-bundle)(?:=(.*))?$/.exec(argv[i] ?? '')
-    if (argv[i] === '--recover') recover = true
+    const match = /^--(release|image-id|from|record-url|install)(?:=(.*))?$/.exec(argv[i] ?? '')
+    if (/^--(finish|recover|accept-photo-loss)$/.test(argv[i] ?? '')) flags.add(argv[i]!)
     if (!match) continue
     values[match[1]!] = match[2] ?? argv[i + 1] ?? ''
     if (match[2] === undefined) i += 1
   }
-  for (const name of ['version', 'commit', 'settings-bundle'])
-    if (!values[name]) throw new SafeError(`--${name} is required`)
+  const finish = flags.has('--finish')
+  if (!finish)
+    for (const name of ['release', 'image-id', 'from', 'record-url'])
+      if (!values[name]) throw new SafeError(`--${name} is required`)
   return {
-    version: values['version']!,
-    commit: values['commit']!,
-    ...(values['digest'] ? { digest: values['digest'] } : {}),
-    settingsBundle: resolve(values['settings-bundle']!),
     install: resolve(expandHome(values['install'] || '~/aira')),
-    recover
+    finish,
+    recover: flags.has('--recover'),
+    acceptPhotoLoss: flags.has('--accept-photo-loss'),
+    release: values['release'] ?? '',
+    imageId: values['image-id'] ?? '',
+    from: values['from'] ?? '',
+    recordUrl: values['record-url'] ?? ''
   }
 }
 
-async function main(args: DeployHostArgs): Promise<never> {
-  const env = process.env
-  const ntfyUrl = env['AIRA_NTFY_URL'] || undefined
+/** What the rehearsal harness changes. Nothing of it is read from the environment. */
+export interface Overrides {
+  image?: string
+  repository?: string
+  waitForIdleMs?: number
+  healthTimeoutMs?: number
+  guardWindowMs?: number
+}
+
+export async function main(args: DeployHostArgs, overrides: Overrides = {}): Promise<never> {
+  // The updater may die: a broken output pipe never stops a switch.
+  for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {})
   const repoDir = fileURLToPath(new URL('..', import.meta.url))
+  const refuse = (reason: string): never => {
+    process.stdout.write(`${JSON.stringify({ action: 'failed', reason })}\n`)
+    process.exit(1)
+  }
   // Before createHostOps, which reads .env.
   try {
     await checkInstall(args.install)
   } catch (err) {
-    const message = `Unsafe install: ${errorMessage(err)}`
-    say(message)
-    await sendNtfy(ntfyUrl, message).catch(() => {})
-    process.stdout.write(JSON.stringify({ action: 'failed', reason: 'unsafe_install', to: args.version }) + '\n')
-    process.exit(1)
+    say(`Unsafe install: ${errorMessage(err)}`)
+    refuse('unsafe_install')
   }
-  const base = await createHostOps({
-    image: env['AIRA_IMAGE'] || DEFAULT_IMAGE,
-    repository: env['AIRA_REPOSITORY'] || 'TolongLabs/AIRA',
+  let release: { version: string; commit: string } = { version: 'unknown', commit: '' }
+  let record = ''
+  if (!args.finish) {
+    record = await readFile(args.release, 'utf8')
+    const { tag, commit } = JSON.parse(record) as { tag?: unknown; commit?: unknown }
+    if (typeof tag !== 'string' || typeof commit !== 'string') refuse('invalid_release')
+    release = { version: tag as string, commit: commit as string }
+  }
+  const ops = await createHostOps({
+    image: overrides.image ?? DEFAULT_IMAGE,
+    repository: overrides.repository ?? 'TolongLabs/AIRA',
     installDir: args.install,
-    hostFiles: createHostFiles({ home: homedir(), repoDir, bundle: args.settingsBundle })
+    hostFiles: createHostFiles({ home: homedir(), repoDir, bundle: join(repoDir, 'dashboard-settings.mjs') }),
+    ...(args.finish ? {} : { imageId: args.imageId, release: { url: args.recordUrl, record } }),
+    acceptPhotoLoss: args.acceptPhotoLoss,
+    ...(overrides.guardWindowMs ? { guardWindowMs: overrides.guardWindowMs } : {})
   })
-  const ops: HostOps = {
-    ...base,
-    async alert(message) {
-      await base.alert(message)
-      await sendNtfy(ntfyUrl, message)
-    }
-  }
   const result = await runDeployHost(ops, {
-    version: args.version,
-    commit: args.commit,
-    ...(args.digest ? { digest: args.digest } : {}),
+    ...release,
+    ...(args.from ? { from: args.from } : {}),
+    finish: args.finish,
     recover: args.recover,
     installDir: args.install,
-    waitForIdleMs: Number(env['AIRA_WAIT_FOR_IDLE_MS'] || DEFAULT_WAIT_FOR_IDLE_MS),
-    healthTimeoutMs: Number(env['AIRA_HEALTH_TIMEOUT_MS'] || DEFAULT_HEALTH_TIMEOUT_MS),
-    guardWindowMs: Number(env['AIRA_GUARD_WINDOW_MS'] || SETTLE_WINDOW_MS)
+    waitForIdleMs: overrides.waitForIdleMs ?? DEFAULT_WAIT_FOR_IDLE_MS,
+    healthTimeoutMs: overrides.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS,
+    guardWindowMs: overrides.guardWindowMs ?? SETTLE_WINDOW_MS
   })
-  process.stdout.write(JSON.stringify(result) + '\n')
+  process.stdout.write(`${JSON.stringify(result)}\n`)
   process.exit(result.action === 'deployed' ? 0 : 1)
 }
 

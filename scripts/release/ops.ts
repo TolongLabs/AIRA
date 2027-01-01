@@ -84,7 +84,8 @@ const jobPages = z
           run_attempt: count,
           conclusion: z.string().nullable(),
           started_at: time,
-          completed_at: time
+          completed_at: time,
+          steps: z.array(z.object({ name: text, conclusion: z.string().nullable() })).optional()
         })
       )
     })
@@ -244,7 +245,8 @@ export function realOps(deadline: number, exec: Exec = run, now: () => number = 
         conclusion: job.conclusion,
         attempt: job.run_attempt,
         startedAt: millis(job.started_at),
-        completedAt: millis(job.completed_at)
+        completedAt: millis(job.completed_at),
+        steps: job.steps ?? []
       }))
     },
     createTag(tag, commit) {

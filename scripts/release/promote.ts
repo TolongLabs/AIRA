@@ -2,8 +2,11 @@
  * Exact promotion (docs/trd/deployment.md#exact-promotion). Pure logic over `Ops`; it builds and deploys nothing.
  * Each phase verifies everything again, compares before every write and reads back after it, so any run can resume.
  */
+import { isDeepStrictEqual } from 'node:util'
 import { parse } from 'yaml'
-import { notesPath, notesProblems } from './notes.js'
+import { z } from 'zod'
+import { hasDuplicateKey } from '../review-gate.js'
+import { notesPath, notesProblems, operatorLines } from './notes.js'
 
 export const REPO = 'TolongLabs/AIRA'
 export const IMAGE = 'ghcr.io/tolonglabs/aira'
@@ -14,6 +17,11 @@ export const RELEASE_AUTHOR = 'tolonglabs-release[bot]'
 export const RELEASE_BRANCH = 'release-please--branches--main'
 export const PENDING = 'autorelease: pending'
 export const TAGGED = 'autorelease: tagged'
+/** The one release whose record names no predecessor and no operator lines, and may still be a predecessor. */
+export const LEGACY = {
+  version: '1.9.0',
+  digest: 'sha256:6d96c3cb1dfd1d3064caaa1aafd041f12095fe68359ac5977eb25a939d2e60de'
+}
 
 export const BUDGET = {
   deadlineMs: 40 * 60_000,
@@ -68,6 +76,7 @@ export interface CiJob {
   /** Epoch milliseconds. A re-run copies a kept job with its old times. */
   startedAt: number | null
   completedAt: number | null
+  steps: { name: string; conclusion: string | null }[]
 }
 
 /** The CI run and attempt that a provenance record names. */
@@ -131,6 +140,9 @@ export interface Candidate extends Inputs {
   ciAttempt: number
   platforms: Record<string, string>
   channels: string[]
+  /** The published release before this one, which `qa-deploy` rehearsed an update from. */
+  predecessor: { version: string; digest: string }
+  operator: ReturnType<typeof operatorLines>
 }
 
 export interface Ready extends Candidate {
@@ -200,29 +212,68 @@ export function releaseBody(ops: Pick<Ops, 'readFile'>, commit: string, version:
   return `${lineEndings(notes).trim()}\n\n${releaseNotes(ops.readFile(commit, 'CHANGELOG.md'), version)}`
 }
 
+const releasedRecord = z.object({
+  tag: z.string(),
+  version: z.string(),
+  commit: z.string().regex(COMMIT),
+  digest: z.string().regex(DIGEST),
+  predecessor: z.unknown().optional(),
+  operator: z.unknown().optional()
+})
+
+/**
+ * The version and digest that the record of a published release proves, or `null`: it names that tag's version and
+ * commit and equals every signed ready record of its digest. The cut and promotion check a last release this way.
+ */
+export function provenRelease(
+  release: { version: string; commit: string | null; record: string | null },
+  signed: (digest: string) => unknown[],
+  legacy = LEGACY
+): { version: string; digest: string } | null {
+  if (release.record === null) return null
+  let raw: unknown
+  let record: z.infer<typeof releasedRecord>
+  try {
+    raw = JSON.parse(release.record)
+    // A key named twice could show a reader the other value.
+    if (hasDuplicateKey(release.record)) return null
+    record = releasedRecord.parse(raw)
+  } catch {
+    return null
+  }
+  const { version, commit, digest } = record
+  if (record.tag !== `v${release.version}` || version !== release.version || commit !== release.commit) return null
+  const complete = record.predecessor !== undefined && record.operator !== undefined
+  if (!complete && !(version === legacy.version && digest === legacy.digest)) return null
+  const records = signed(digest)
+  if (!records.length || !records.every((predicate) => isDeepStrictEqual(predicate, raw))) return null
+  return { version, digest }
+}
+
 const CI = '.github/workflows/ci.yml'
 const INDEX_OUTPUT = '${{needs.image-index.outputs.digest}}'
 
-/** A line that runs `deploy-host.ts`, not one that names it, and the value of its `--digest`. */
-const DIGEST_FLAG = /^[ \t]*bun[ \t]+scripts\/deploy-host\.ts\b[^\n]*\s--digest[ =]"?(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
+/** A line that runs `host-upgrade.ts`, not one that names it, and the digest in its `--candidate`. */
+const CANDIDATE_FLAG =
+  /^[ \t]*bun[ \t]+tests\/install\/host-upgrade\.ts\b[^\n]*\s--candidate[ =]"?ghcr\.io\/tolonglabs\/aira@(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
 
-/** Whether the deploy job hands `deploy-host.ts --digest` the digest that the run's own index job published. */
-function deploysByDigest(ci: string): boolean {
-  const job = parse(ci)?.jobs?.deploy
+/** Whether the `qa-deploy` job rehearses the digest that the run's own index job published. */
+function rehearsesByDigest(ci: string): boolean {
+  const job = parse(ci)?.jobs?.['qa-deploy']
   if (![job?.needs].flat().includes('image-index')) return false
   const disabled = (entry: { if?: unknown }) => /^(\$\{\{\s*)?false(\s*\}\})?$/.test(String(entry?.if).trim())
   if (disabled(job)) return false
   return [job.steps ?? []].flat().some((step) => {
     if (disabled(step)) return false
     const command = String(step?.run ?? '').replace(/\\\n/g, ' ')
-    const passed = DIGEST_FLAG.exec(command)?.[1]
+    const passed = CANDIDATE_FLAG.exec(command)?.[1]
     if (!passed) return false
     const value = passed.startsWith('${{') ? passed : { ...job.env, ...step.env }[passed.replace(/[${}]/g, '')]
     return String(value).replace(/\s/g, '') === INDEX_OUTPUT
   })
 }
 
-export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
+export function createPromotion(ops: Ops, inputs: Inputs, deadline: number, legacy = LEGACY) {
   const { tag, commit, digest } = inputs
   if (!VERSION_TAG.test(tag)) fail('The tag input must be vX.Y.Z')
   if (!COMMIT.test(commit)) fail('The commit input must be a full commit id')
@@ -282,9 +333,9 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     return { body, release: mine }
   }
 
-  /** The run that owns the newest index build, deployed after it, and the attempt that really ran that build. */
-  function build(): Invocation {
-    const none = `No successful main push CI run with a successful deploy job exists for ${commit}`
+  /** The run that owns the newest index build, rehearsed after it, and the attempt that really ran that build. */
+  function build(from: Candidate['predecessor']): Invocation {
+    const none = `No successful main push CI run with a successful qa-deploy job exists for ${commit}`
     const runs = ops
       .ciRuns(commit)
       .filter((run) => run.path === CI && run.headSha === commit && run.headBranch === 'main' && run.event === 'push')
@@ -303,15 +354,20 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     const owners = runs.filter(({ run }) => newest.some((entry) => entry.id === run.id))
     const { run, jobs } = owners[0]!
     const built = Math.min(...newest.map((entry) => entry.attempt))
-    const deployed = jobs.some(
+    const rehearsals = jobs.filter(
       (job) =>
-        job.name === 'deploy' &&
+        job.name === 'qa-deploy' &&
         job.conclusion === 'success' &&
         job.attempt >= built &&
         job.startedAt !== null &&
         job.startedAt >= done
     )
-    if (owners.length !== 1 || run.status !== 'completed' || run.conclusion !== 'success' || !deployed) fail(none)
+    if (owners.length !== 1 || run.status !== 'completed' || run.conclusion !== 'success' || !rehearsals.length)
+      fail(none)
+    // The job names its rehearsal step after the baseline it used.
+    const name = `Rehearse from ${from.version} ${from.digest}`
+    if (!rehearsals.some((job) => job.steps.some((step) => step.name === name && step.conclusion === 'success')))
+      fail(`qa-deploy of CI run ${run.id} did not rehearse from ${from.version} ${from.digest}, the predecessor`)
     return { run: run.id, attempt: built }
   }
 
@@ -333,18 +389,37 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
     return Object.fromEntries(PLATFORMS.map((platform) => [platform, found.get(platform)!]))
   }
 
-  /** The digest of the version tag of an older published release that a channel holds, newest first. */
-  function olderOwner(channel: string, held: string | null): { tag: string; digest: string } | undefined {
-    if (held === null || held === digest) return undefined
-    const older = ops
+  /** The published releases older than this version, newest first. */
+  function olderReleases() {
+    return ops
       .releases()
       .flatMap((release) => {
         const other = parts(release.tag)
-        return !release.draft && !release.prerelease && other && compare(other, own) < 0
-          ? [{ tag: release.tag, other }]
-          : []
+        return !release.draft && !release.prerelease && other && compare(other, own) < 0 ? [{ ...release, other }] : []
       })
       .sort((a, b) => compare(b.other, a.other))
+  }
+
+  /** The highest published release below this version, proven by its signed record; never the changelog or a tag. */
+  function predecessor(): Candidate['predecessor'] {
+    const last = olderReleases()[0]
+    if (!last) fail(`No published release before ${tag} can be its predecessor`)
+    const found = provenRelease(
+      {
+        version: last.tag.slice(1),
+        commit: ops.tagCommit(last.tag),
+        record: last.assets.includes(ASSET) ? ops.readAsset(last.tag) : null
+      },
+      (signedDigest) => ops.records(READY_TYPE, signedDigest),
+      legacy
+    )
+    return found ?? fail(`The ready record of ${last.tag} does not prove a predecessor`)
+  }
+
+  /** The digest of the version tag of an older published release that a channel holds, newest first. */
+  function olderOwner(channel: string, held: string | null): { tag: string; digest: string } | undefined {
+    if (held === null || held === digest) return undefined
+    const older = olderReleases()
     for (const release of older) if (ops.imageDigest(release.tag) === held) return { tag: release.tag, digest: held }
     return fail(`Cannot determine which published version image tag ${channel} holds`)
   }
@@ -385,9 +460,10 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
   function verify() {
     inTime()
     checkSource()
-    if (!deploysByDigest(ops.readFile(commit, CI)))
-      fail(`deploy_not_by_digest: the deploy job in ${CI} at ${commit} does not pull the index job's digest`)
-    const ciBuild = build()
+    if (!rehearsesByDigest(ops.readFile(commit, CI)))
+      fail(`qa_deploy_not_by_digest: qa-deploy in ${CI} at ${commit} does not rehearse the index job's digest`)
+    const from = predecessor()
+    const ciBuild = build(from)
     const children = platforms()
     const deployed = `sha-${commit.slice(0, 7)}`
     if (ops.imageDigest(deployed) !== digest) fail(`Image tag ${deployed} does not hold ${digest}`)
@@ -406,7 +482,9 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {
       ciAttempt: ciBuild.attempt,
       digest,
       platforms: children,
-      channels: [tag, minor, 'stable']
+      channels: [tag, minor, 'stable'],
+      predecessor: from,
+      operator: operatorLines(ops.readFile(commit, notesPath(version)))
     }
     const existing = ops.imageDigest(tag)
     if (existing !== null && existing !== digest) fail(`Image tag ${tag} already holds ${existing}`)

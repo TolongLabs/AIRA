@@ -4,16 +4,28 @@
         <!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-default" />
+            <polygon points="9 3.5, 4.06 0.17, 3.55 0.06, 3.11 0.35, 3.01 0.86, 3.3 1.29, 6.57 3.5, 3.3 5.71, 3.01 6.14, 3.11 6.65, 3.55 6.94, 4.06 6.83" class="m-default" />
           </marker>
           <marker id="arrowhead-emphasis" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-emphasis" />
+            <polygon points="9 3.5, 4.06 0.17, 3.55 0.06, 3.11 0.35, 3.01 0.86, 3.3 1.29, 6.57 3.5, 3.3 5.71, 3.01 6.14, 3.11 6.65, 3.55 6.94, 4.06 6.83" class="m-emphasis" />
           </marker>
           <marker id="arrowhead-security" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-security" />
+            <polygon points="9 3.5, 4.06 0.17, 3.55 0.06, 3.11 0.35, 3.01 0.86, 3.3 1.29, 6.57 3.5, 3.3 5.71, 3.01 6.14, 3.11 6.65, 3.55 6.94, 4.06 6.83" class="m-security" />
           </marker>
           <marker id="arrowhead-dashed" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-dashed" />
+            <polygon points="9 3.5, 4.06 0.17, 3.55 0.06, 3.11 0.35, 3.01 0.86, 3.3 1.29, 6.57 3.5, 3.3 5.71, 3.01 6.14, 3.11 6.65, 3.55 6.94, 4.06 6.83" class="m-dashed" />
+          </marker>
+          <marker id="edge-port-default" data-connector-port="" markerUnits="userSpaceOnUse" viewBox="0 0 6 6" markerWidth="6" markerHeight="6" refX="0" refY="3" orient="auto">
+            <circle cx="3" cy="3" r="2.4" class="m-default" />
+          </marker>
+          <marker id="edge-port-emphasis" data-connector-port="" markerUnits="userSpaceOnUse" viewBox="0 0 6 6" markerWidth="6" markerHeight="6" refX="0" refY="3" orient="auto">
+            <circle cx="3" cy="3" r="2.4" class="m-emphasis" />
+          </marker>
+          <marker id="edge-port-security" data-connector-port="" markerUnits="userSpaceOnUse" viewBox="0 0 6 6" markerWidth="6" markerHeight="6" refX="0" refY="3" orient="auto">
+            <circle cx="3" cy="3" r="2.4" class="m-security" />
+          </marker>
+          <marker id="edge-port-dashed" data-connector-port="" markerUnits="userSpaceOnUse" viewBox="0 0 6 6" markerWidth="6" markerHeight="6" refX="0" refY="3" orient="auto">
+            <circle cx="3" cy="3" r="2.4" class="m-dashed" />
           </marker>
           <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
             <path d="M 40 0 L 0 0 0 40" class="c-grid" stroke-width="0.5"/>
@@ -79,9 +91,9 @@
           svg[data-node-ui] [data-composition-frame-kind="security-group"] > [data-graph-role="structural-frame-label-mask"] { fill: color-mix(in srgb, var(--security-stroke) 9%, var(--mask)); stroke: color-mix(in srgb, var(--security-stroke) 36%, var(--mask)); }
           svg[data-node-ui] .phase-rule { opacity: .5; stroke-dasharray: none; }
           svg[data-node-ui] .phase-chip { stroke: var(--lane-stroke); stroke-width: .75px; }
-          svg[data-node-ui] g[data-edge-from] > rect.c-mask { rx: 7px; stroke: var(--lane-stroke); stroke-width: .75px; }
-          svg[data-node-ui][data-preset="blueprint"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask, .phase-chip) { rx: 2px; }
-          svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask, .phase-chip) { rx: 3px; }
+          svg[data-node-ui] g[data-edge-from] > rect.c-mask:not(.c-pill) { rx: 7px; stroke: var(--lane-stroke); stroke-width: .75px; }
+          svg[data-node-ui][data-preset="blueprint"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask:not(.c-pill), .phase-chip) { rx: 2px; }
+          svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask:not(.c-pill), .phase-chip) { rx: 3px; }
         </style>
 
         <!-- Background Grid -->
@@ -92,185 +104,185 @@
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
-          <path data-graph-role="automatic-crossover-underlay" d="M 100 140 L 100 168 Q 100 176 108 176 L 264 176 Q 272 176 272 168 L 272 152" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="updaterTimer" data-edge-to="updaterSvc" data-edge-label="triggers" data-edge-key="0" data-composition-points="100,140;100,176;272,176;272,152" data-composition-crossover="halo" data-composition-independent="true" d="M 100 140 L 100 168 Q 100 176 108 176 L 264 176 Q 272 176 272 168 L 272 152" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 100 140 L 100 164 Q 100 176 112 176 L 266 176 Q 272 176 272 170 L 272 152" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="updaterTimer" data-edge-to="updaterSvc" data-edge-label="triggers" data-edge-key="0" data-composition-points="100,140;100,176;272,176;272,152" data-composition-crossover="halo" data-composition-independent="true" d="M 100 140 L 100 164 Q 100 176 112 176 L 266 176 Q 272 176 272 170 L 272 152" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:1">
-          <path data-graph-role="automatic-crossover-underlay" d="M 200 124 L 184 124 Q 176 124 176 116 L 176 64 Q 176 56 184 56 L 412 56 Q 420 56 420 64 L 420 80" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="updaterSvc" data-edge-to="core" data-edge-label="pulls and recreates" data-edge-key="1" data-composition-points="200,124;176,124;176,56;420,56;420,80" data-composition-crossover="halo" data-composition-independent="true" d="M 200 124 L 184 124 Q 176 124 176 116 L 176 64 Q 176 56 184 56 L 412 56 Q 420 56 420 64 L 420 80" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 328 80 L 328 71.68 Q 328 64 335.68 64 L 416 64 Q 420 64 420 68 L 420 80" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="updaterSvc" data-edge-to="core" data-edge-label="rehearses, switches" data-edge-key="1" data-composition-points="328,80;328,64;420,64;420,80" data-composition-crossover="halo" data-composition-independent="true" d="M 328 80 L 328 71.68 Q 328 64 335.68 64 L 416 64 Q 420 64 420 68 L 420 80" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
-          <path data-graph-role="automatic-crossover-underlay" d="M 160 318 L 176 318 Q 184 318 184 310 L 184 293 Q 184 285 192 285 L 328 285 Q 336 285 336 293 L 336 309 Q 336 317 344 317 L 360 317" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="schedPath" data-edge-to="schedSvc" data-edge-label="triggers" data-edge-key="2" data-composition-points="160,318;184,318;184,285;336,285;336,317;360,317" data-composition-crossover="halo" data-composition-independent="true" d="M 160 318 L 176 318 Q 184 318 184 310 L 184 293 Q 184 285 192 285 L 328 285 Q 336 285 336 293 L 336 309 Q 336 317 344 317 L 360 317" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 160 318 L 172.48 318 Q 184 318 184 306.48 L 184 297 Q 184 285 196 285 L 324 285 Q 336 285 336 297 L 336 311 Q 336 317 342 317 L 360 317" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="schedPath" data-edge-to="schedSvc" data-edge-label="triggers" data-edge-key="2" data-composition-points="160,318;184,318;184,285;336,285;336,317;360,317" data-composition-crossover="halo" data-composition-independent="true" d="M 160 318 L 172.48 318 Q 184 318 184 306.48 L 184 297 Q 184 285 196 285 L 324 285 Q 336 285 336 297 L 336 311 Q 336 317 342 317 L 360 317" class="a-default" data-animate="edge" style="--step:2" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:3">
-          <path data-graph-role="automatic-crossover-underlay" d="M 260 348 L 260 364 Q 260 372 268 372 L 328 372 Q 336 372 336 364 L 336 339 Q 336 331 344 331 L 360 331" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="schedTimer" data-edge-to="schedSvc" data-edge-label="triggers" data-edge-key="3" data-composition-points="260,348;260,372;336,372;336,331;360,331" data-composition-crossover="halo" data-composition-independent="true" d="M 260 348 L 260 364 Q 260 372 268 372 L 328 372 Q 336 372 336 364 L 336 339 Q 336 331 344 331 L 360 331" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 260 348 L 260 358.4 Q 260 368 269.6 368 L 324 368 Q 336 368 336 356 L 336 337 Q 336 331 342 331 L 360 331" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="schedTimer" data-edge-to="schedSvc" data-edge-label="triggers" data-edge-key="3" data-composition-points="260,348;260,368;336,368;336,331;360,331" data-composition-crossover="halo" data-composition-independent="true" d="M 260 348 L 260 358.4 Q 260 368 269.6 368 L 324 368 Q 336 368 336 356 L 336 337 Q 336 331 342 331 L 360 331" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:4">
-          <path data-graph-role="automatic-crossover-underlay" d="M 504 304 L 528 304 Q 536 304 536 296 L 536 140" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="schedSvc" data-edge-to="gateway" data-edge-label="reconciles jobs" data-edge-key="4" data-composition-points="504,304;536,304;536,140" data-composition-crossover="halo" data-composition-independent="true" d="M 504 304 L 528 304 Q 536 304 536 296 L 536 140" class="a-default" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 504 304 L 524 304 Q 536 304 536 292 L 536 140" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="schedSvc" data-edge-to="gateway" data-edge-label="reconciles jobs" data-edge-key="4" data-composition-points="504,304;536,304;536,140" data-composition-crossover="halo" data-composition-independent="true" d="M 504 304 L 524 304 Q 536 304 536 292 L 536 140" class="a-default" data-animate="edge" style="--step:4" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:5">
-          <path data-graph-role="automatic-crossover-underlay" d="M 100 244 L 100 260 Q 100 268 108 268 L 252 268 Q 260 268 260 260 L 260 244" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="runnerSvc" data-edge-to="runner" data-edge-label="keeps running" data-edge-key="5" data-composition-points="100,244;100,268;260,268;260,244" data-composition-crossover="halo" data-composition-independent="true" d="M 100 244 L 100 260 Q 100 268 108 268 L 252 268 Q 260 268 260 260 L 260 244" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 100 244 L 100 256.48 Q 100 268 111.52 268 L 254 268 Q 260 268 260 262 L 260 244" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="runnerSvc" data-edge-to="runner" data-edge-label="keeps running" data-edge-key="5" data-composition-points="100,244;100,268;260,268;260,244" data-composition-crossover="halo" data-composition-independent="true" d="M 100 244 L 100 256.48 Q 100 268 111.52 268 L 254 268 Q 260 268 260 262 L 260 244" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:6">
-          <path data-graph-role="automatic-crossover-underlay" d="M 320 214 L 336 214 Q 344 214 344 206 L 344 172 Q 344 164 352 164 L 398 164 Q 406 164 406 156 L 406 140" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="runner" data-edge-to="core" data-edge-label="model calls" data-edge-key="6" data-composition-points="320,214;344,214;344,164;406,164;406,140" data-composition-crossover="halo" data-composition-independent="true" d="M 320 214 L 336 214 Q 344 214 344 206 L 344 172 Q 344 164 352 164 L 398 164 Q 406 164 406 156 L 406 140" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 304 184 L 304 172.56 Q 304 162 314.56 162 L 370.5 162 Q 376 162 376 156.5 L 376 140" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="runner" data-edge-to="core" data-edge-label="model calls" data-edge-key="6" data-composition-points="304,184;304,162;376,162;376,140" data-composition-crossover="halo" data-composition-independent="true" d="M 304 184 L 304 172.56 Q 304 162 314.56 162 L 370.5 162 Q 376 162 376 156.5 L 376 140" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
           <path data-graph-role="automatic-crossover-underlay" d="M 420 140 L 420 184" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="core" data-edge-to="data" data-edge-label="writes" data-edge-key="7" data-composition-points="420,140;420,184" data-composition-crossover="halo" data-composition-independent="true" d="M 420 140 L 420 184" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-edge-from="core" data-edge-to="data" data-edge-label="writes" data-edge-key="7" data-composition-points="420,140;420,184" data-composition-crossover="halo" data-composition-independent="true" d="M 420 140 L 420 184" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.5" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
         </g>
 
         <!-- Components -->
-        <g id="node-updaterTimer" data-node-id="updaterTimer" data-node-label="aira-updater.timer" tabindex="0" role="button" aria-label="Focus aira-updater.timer, every 15 min, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="every 15 min" data-node-context="Host">
-          <title>aira-updater.timer · every 15 min · Host</title>
+        <g id="node-updaterTimer" data-node-id="updaterTimer" data-node-label="aira-update-*.timer" tabindex="0" role="button" aria-label="Focus aira-update-*.timer, every 15 min, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="every 15 min" data-node-context="Host" data-node-card="">
+          <title>aira-update-*.timer · every 15 min · Host</title>
           <rect x="40" y="80" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="40" y="80" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:0" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46 86) scale(0.6875)">
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46.166666666666664 105.66666666666667) scale(0.5416666666666666)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="100" y="108" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">aira-updater.timer</text>
-        <text data-detail="context" x="100" y="124" class="t-muted" font-size="9" text-anchor="middle">every 15 min</text>
+          <text data-node-label="" data-detail-anchor="" x="61" y="105.5" class="t-primary" font-size="8.1" font-weight="600" text-anchor="start" data-card-width="95">aira-update-*.timer</text>
+          <text data-detail="context" x="61" y="122" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="95">every 15 min</text>
         </g>
 
-        <g id="node-updaterSvc" data-node-id="updaterSvc" data-node-label="aira-updater.service" tabindex="0" role="button" aria-label="Focus aira-updater.service, release-driven update, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="release-driven update" data-node-context="Host">
-          <title>aira-updater.service · release-driven update · Host</title>
+        <g id="node-updaterSvc" data-node-id="updaterSvc" data-node-label="aira-update-*.service" tabindex="0" role="button" aria-label="Focus aira-update-*.service, installs releases, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="installs releases" data-node-context="Host" data-node-card="">
+          <title>aira-update-*.service · installs releases · Host</title>
           <rect x="200" y="80" width="144" height="72" rx="8" class="c-mask"/>
           <rect x="200" y="80" width="144" height="72" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(206 86) scale(0.6875)">
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(209 110) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="272" y="114" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">aira-updater.service</text>
-        <text data-detail="context" x="272" y="130" class="t-muted" font-size="9" text-anchor="middle">release-driven update</text>
+          <text data-node-label="" data-detail-anchor="" x="229" y="111.5" class="t-primary" font-size="8.5" font-weight="600" text-anchor="start" data-card-width="109">aira-update-*.service</text>
+          <text data-detail="context" x="229" y="128" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="109">installs releases</text>
         </g>
 
-        <g id="node-core" data-node-id="core" data-node-label="aira container" tabindex="0" role="button" aria-label="Focus aira container, core 9881, site 9890, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="core 9881, site 9890" data-node-context="Host">
+        <g id="node-core" data-node-id="core" data-node-label="aira container" tabindex="0" role="button" aria-label="Focus aira container, core 9881, site 9890, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="core 9881, site 9890" data-node-context="Host" data-node-card="">
           <title>aira container · core 9881, site 9890 · Host</title>
           <rect x="360" y="80" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="360" y="80" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(366 86) scale(0.6875)">
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(369 89) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="420" y="108" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">aira container</text>
-        <text data-detail="context" x="420" y="124" class="t-muted" font-size="9" text-anchor="middle">core 9881, site 9890</text>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="389" y="99" class="t-primary" font-size="9.9" font-weight="600" text-anchor="start" data-card-width="85">aira container</text>
+          <text data-detail="context" x="366" y="122" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="108"><tspan x="366" dy="-6.5">core 9881, </tspan><tspan x="366" dy="13">site 9890</tspan></text>
         </g>
 
-        <g id="node-gateway" data-node-id="gateway" data-node-label="Hermes gateway" tabindex="0" role="button" aria-label="Focus Hermes gateway, bridge, sessions, cron, Host" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="bridge, sessions, cron" data-node-context="Host">
+        <g id="node-gateway" data-node-id="gateway" data-node-label="Hermes gateway" tabindex="0" role="button" aria-label="Focus Hermes gateway, bridge, sessions, cron, Host" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="bridge, sessions, cron" data-node-context="Host" data-node-card="">
           <title>Hermes gateway · bridge, sessions, cron · Host</title>
           <rect x="520" y="80" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="520" y="80" width="120" height="60" rx="8" class="c-messagebus" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(526 86) scale(0.6875)">
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(529 89) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
             <circle cx="5" cy="4.5" r="1" class="sigil-fill"/>
             <circle cx="10.5" cy="8" r="1" class="sigil-fill"/>
             <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="580" y="108" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Hermes gateway</text>
-        <text data-detail="context" x="580" y="124" class="t-muted" font-size="8.4" text-anchor="middle">bridge, sessions, cron</text>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="549" y="99" class="t-primary" font-size="9.2" font-weight="600" text-anchor="start" data-card-width="85">Hermes gateway</text>
+          <text data-detail="context" x="526" y="122" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="108"><tspan x="526" dy="-6.5">bridge, </tspan><tspan x="526" dy="13">sessions, cron</tspan></text>
         </g>
 
-        <g id="node-runnerSvc" data-node-id="runnerSvc" data-node-label="aira-runner.service" tabindex="0" role="button" aria-label="Focus aira-runner.service, always on, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="always on" data-node-context="Host">
+        <g id="node-runnerSvc" data-node-id="runnerSvc" data-node-label="aira-runner.service" tabindex="0" role="button" aria-label="Focus aira-runner.service, always on, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="always on" data-node-context="Host" data-node-card="">
           <title>aira-runner.service · always on · Host</title>
           <rect x="40" y="184" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="40" y="184" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46 190) scale(0.6875)">
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46.166666666666664 209.66666666666666) scale(0.5416666666666666)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="100" y="212" class="t-primary" font-size="9.8" font-weight="600" text-anchor="middle">aira-runner.service</text>
-        <text data-detail="context" x="100" y="228" class="t-muted" font-size="9" text-anchor="middle">always on</text>
+          <text data-node-label="" data-detail-anchor="" x="61" y="209.5" class="t-primary" font-size="8.1" font-weight="600" text-anchor="start" data-card-width="95">aira-runner.service</text>
+          <text data-detail="context" x="61" y="226" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="95">always on</text>
         </g>
 
-        <g id="node-runner" data-node-id="runner" data-node-label="runner.mjs :9882" tabindex="0" role="button" aria-label="Focus runner.mjs :9882, spawns claude per request, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="spawns claude per request" data-node-context="Host">
+        <g id="node-runner" data-node-id="runner" data-node-label="runner.mjs :9882" tabindex="0" role="button" aria-label="Focus runner.mjs :9882, spawns claude per request, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="spawns claude per request" data-node-context="Host" data-node-card="">
           <title>runner.mjs :9882 · spawns claude per request · Host</title>
           <rect x="200" y="184" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="200" y="184" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(206 190) scale(0.6875)">
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(209 193) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="260" y="212" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">runner.mjs :9882</text>
-        <text data-detail="context" x="260" y="228" class="t-muted" font-size="7.4" text-anchor="middle">spawns claude per request</text>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="229" y="203" class="t-primary" font-size="8.7" font-weight="600" text-anchor="start" data-card-width="85">runner.mjs :9882</text>
+          <text data-detail="context" x="206" y="226" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="108"><tspan x="206" dy="-6.5">spawns claude </tspan><tspan x="206" dy="13">per request</tspan></text>
         </g>
 
-        <g id="node-data" data-node-id="data" data-node-label="~/aira/data" tabindex="0" role="button" aria-label="Focus ~/aira/data, SQLite, snapshots, cache, Host" aria-pressed="false" data-node-kind="database" data-node-sublabel="SQLite, snapshots, cache" data-node-context="Host">
+        <g id="node-data" data-node-id="data" data-node-label="~/aira/data" tabindex="0" role="button" aria-label="Focus ~/aira/data, SQLite, snapshots, cache, Host" aria-pressed="false" data-node-kind="database" data-node-sublabel="SQLite, snapshots, cache" data-node-context="Host" data-node-card="">
           <title>~/aira/data · SQLite, snapshots, cache · Host</title>
           <rect x="360" y="184" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="360" y="184" width="120" height="60" rx="8" class="c-database" data-animate="node" style="--step:8" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(366 190) scale(0.6875)">
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(369 193) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="420" y="212" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">~/aira/data</text>
-        <text data-detail="context" x="420" y="228" class="t-muted" font-size="7.7" text-anchor="middle">SQLite, snapshots, cache</text>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="389" y="203" class="t-primary" font-size="12.6" font-weight="600" text-anchor="start" data-card-width="85">~/aira/data</text>
+          <text data-detail="context" x="366" y="226" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="108"><tspan x="366" dy="-6.5">SQLite, </tspan><tspan x="366" dy="13">snapshots, cache</tspan></text>
         </g>
 
-        <g id="node-schedPath" data-node-id="schedPath" data-node-label="aira-schedule.path" tabindex="0" role="button" aria-label="Focus aira-schedule.path, on schedule.json change, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="on schedule.json change" data-node-context="Host">
+        <g id="node-schedPath" data-node-id="schedPath" data-node-label="aira-schedule.path" tabindex="0" role="button" aria-label="Focus aira-schedule.path, on schedule.json change, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="on schedule.json change" data-node-context="Host" data-node-card="">
           <title>aira-schedule.path · on schedule.json change · Host</title>
           <rect x="40" y="288" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="40" y="288" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46 294) scale(0.6875)">
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(47.666666666666664 297.6666666666667) scale(0.6666666666666666)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="100" y="316" class="t-primary" font-size="10.3" font-weight="600" text-anchor="middle">aira-schedule.path</text>
-        <text data-detail="context" x="100" y="332" class="t-muted" font-size="8.1" text-anchor="middle">on schedule.json change</text>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="65" y="307" class="t-primary" font-size="8.1" font-weight="600" text-anchor="start" data-card-width="90">aira-schedule.path</text>
+          <text data-detail="context" x="45" y="330" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="110"><tspan x="45" dy="-6.5">on schedule.json </tspan><tspan x="45" dy="13">change</tspan></text>
         </g>
 
-        <g id="node-schedTimer" data-node-id="schedTimer" data-node-label="aira-schedule.timer" tabindex="0" role="button" aria-label="Focus aira-schedule.timer, every 1 min, safety net, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="every 1 min, safety net" data-node-context="Host">
+        <g id="node-schedTimer" data-node-id="schedTimer" data-node-label="aira-schedule.timer" tabindex="0" role="button" aria-label="Focus aira-schedule.timer, every 1 min, safety net, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="every 1 min, safety net" data-node-context="Host" data-node-card="">
           <title>aira-schedule.timer · every 1 min, safety net · Host</title>
           <rect x="200" y="288" width="120" height="60" rx="8" class="c-mask"/>
           <rect x="200" y="288" width="120" height="60" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(206 294) scale(0.6875)">
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(206.16666666666666 298.6666666666667) scale(0.5416666666666666)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="260" y="316" class="t-primary" font-size="9.8" font-weight="600" text-anchor="middle">aira-schedule.timer</text>
-        <text data-detail="context" x="260" y="332" class="t-muted" font-size="8.1" text-anchor="middle">every 1 min, safety net</text>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="221" y="307" class="t-primary" font-size="8.1" font-weight="600" text-anchor="start" data-card-width="95">aira-schedule.timer</text>
+          <text data-detail="context" x="204" y="330" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="112"><tspan x="204" dy="-6.5">every 1 min, </tspan><tspan x="204" dy="13">safety net</tspan></text>
         </g>
 
-        <g id="node-schedSvc" data-node-id="schedSvc" data-node-label="aira-schedule.service" tabindex="0" role="button" aria-label="Focus aira-schedule.service, schedule.py reconciler, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="schedule.py reconciler" data-node-context="Host">
+        <g id="node-schedSvc" data-node-id="schedSvc" data-node-label="aira-schedule.service" tabindex="0" role="button" aria-label="Focus aira-schedule.service, schedule.py reconciler, Host" aria-pressed="false" data-node-kind="backend" data-node-sublabel="schedule.py reconciler" data-node-context="Host" data-node-card="">
           <title>aira-schedule.service · schedule.py reconciler · Host</title>
           <rect x="360" y="288" width="144" height="72" rx="8" class="c-mask"/>
           <rect x="360" y="288" width="144" height="72" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(366 294) scale(0.6875)">
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(369 303) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="432" y="322" class="t-primary" font-size="10.7" font-weight="600" text-anchor="middle">aira-schedule.service</text>
-        <text data-detail="context" x="432" y="338" class="t-muted" font-size="9" text-anchor="middle">schedule.py reconciler</text>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="389" y="313" class="t-primary" font-size="8.5" font-weight="600" text-anchor="start" data-card-width="109">aira-schedule.service</text>
+          <text data-detail="context" x="366" y="336" class="t-muted" font-size="10.5" text-anchor="start" data-card-width="132"><tspan x="366" dy="-6.5">schedule.py </tspan><tspan x="366" dy="13">reconciler</tspan></text>
         </g>
 
         <!-- Connection labels -->
         <g data-detail="context" data-edge-from="updaterTimer" data-edge-to="updaterSvc" data-edge-label="triggers" data-edge-key="0">
-          <rect x="161.8" y="156" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="186" y="166" class="t-edge-default" font-size="8" text-anchor="middle">triggers</text>
+          <rect x="161.8" y="156" width="48.4" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="186" y="166" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">triggers</text>
         </g>
-        <g data-detail="context" data-edge-from="updaterSvc" data-edge-to="core" data-edge-label="pulls and recreates" data-edge-key="1">
-          <rect x="68.80000000000001" y="57.5" width="101.2" height="14" rx="3" class="c-mask"/>
-          <text x="119.4" y="67.5" class="t-edge-default" font-size="8" text-anchor="middle">pulls and recreates</text>
+        <g data-detail="context" data-edge-from="updaterSvc" data-edge-to="core" data-edge-label="rehearses, switches" data-edge-key="1">
+          <rect x="323.4" y="33.604651162790674" width="101.2" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="374" y="43.604651162790674" class="t-edge-default" font-size="10" font-weight="500" textLength="97.2" lengthAdjust="spacingAndGlyphs" text-anchor="middle">rehearses, switches</text>
         </g>
         <g data-detail="context" data-edge-from="schedPath" data-edge-to="schedSvc" data-edge-label="triggers" data-edge-key="2">
-          <rect x="273.8" y="265" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="298" y="275" class="t-edge-default" font-size="8" text-anchor="middle">triggers</text>
+          <rect x="273.8" y="265" width="48.4" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="298" y="275" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">triggers</text>
         </g>
         <g data-detail="context" data-edge-from="schedTimer" data-edge-to="schedSvc" data-edge-label="triggers" data-edge-key="3">
-          <rect x="273.8" y="352" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="298" y="362" class="t-edge-default" font-size="8" text-anchor="middle">triggers</text>
+          <rect x="273.8" y="348" width="48.4" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="298" y="358" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">triggers</text>
         </g>
         <g data-detail="context" data-edge-from="schedSvc" data-edge-to="gateway" data-edge-label="reconciles jobs" data-edge-key="4">
-          <rect x="495" y="202" width="82" height="14" rx="3" class="c-mask"/>
-          <text x="536" y="212" class="t-edge-default" font-size="8" text-anchor="middle">reconciles jobs</text>
+          <rect x="495" y="202" width="82" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="536" y="212" class="t-edge-default" font-size="10" font-weight="500" textLength="78" lengthAdjust="spacingAndGlyphs" text-anchor="middle">reconciles jobs</text>
         </g>
         <g data-detail="context" data-edge-from="runnerSvc" data-edge-to="runner" data-edge-label="keeps running" data-edge-key="5">
-          <rect x="143.8" y="248" width="72.4" height="14" rx="3" class="c-mask"/>
-          <text x="180" y="258" class="t-edge-default" font-size="8" text-anchor="middle">keeps running</text>
+          <rect x="143.8" y="248" width="72.4" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="180" y="258" class="t-edge-default" font-size="10" font-weight="500" textLength="68.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">keeps running</text>
         </g>
         <g data-detail="context" data-edge-from="runner" data-edge-to="core" data-edge-label="model calls" data-edge-key="6">
-          <rect x="312.6" y="169" width="62.8" height="14" rx="3" class="c-mask"/>
-          <text x="344" y="179" class="t-edge-default" font-size="8" text-anchor="middle">model calls</text>
+          <rect x="310.1534883720924" y="163.5348837209304" width="62.8" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="341.5534883720924" y="173.5348837209304" class="t-edge-default" font-size="10" font-weight="500" textLength="58.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">model calls</text>
         </g>
         <g data-detail="context" data-edge-from="core" data-edge-to="data" data-edge-label="writes" data-edge-key="7">
-          <rect x="426" y="155" width="38.8" height="14" rx="3" class="c-mask"/>
-          <text x="445.4" y="165" class="t-edge-default" font-size="8" text-anchor="middle">writes</text>
+          <rect x="426" y="155" width="38.8" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="445.4" y="165" class="t-edge-default" font-size="10" font-weight="500" textLength="34.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">writes</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->

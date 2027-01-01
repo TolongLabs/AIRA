@@ -1,0 +1,404 @@
+"""Host-managed updates (docs/trd/deployment.md#host-updater), with Docker, systemd, the release check and the
+installer faked. The installer's own transaction is tested in tests/contract and tests/install."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from argparse import Namespace
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "deploy"))
+
+from cli import auto, install  # noqa: E402
+from cli.result import CommandError  # noqa: E402
+
+OLD_IMAGE, NEW_IMAGE = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+OLD_DIGEST, NEW_DIGEST = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+
+
+def candidate(**more):
+    return {"result": "candidate", "version": "1.10.0", "tag": "v1.10.0", "digest": NEW_DIGEST, "commit": "c" * 40,
+            "record": '{"tag":"v1.10.0"}', "recordUrl": "http://releases.invalid/record", "follows": True,
+            "manual": [], "afterwards": [], "held": {}, "records": {}, **more}
+
+
+class Host:
+    """The one container, the answers of the release check and what the installer does."""
+
+    def __init__(self, test):
+        self.home = Path(tempfile.mkdtemp()).resolve() / "aira"
+        self.home.mkdir(mode=0o700)
+        test.addCleanup(shutil.rmtree, self.home.parent, True)
+        for name in ("compose.yml", ".env", "config.yml"):
+            install.atomic_write_text(self.home / name, "x\n")
+        self.core = {"imageId": OLD_IMAGE, "ref": auto.IMAGE + ":v1.9.0", "running": True}
+        self.answers = [candidate()]
+        self.asked, self.installs, self.systemctl, self.docker = [], [], [], []
+        self.lingering, self.selftest, self.refusal = True, True, None
+        # What the next installer runs do: (outcome action, reason, image that then runs, journal left).
+        self.plan = [("deployed", None, NEW_IMAGE, False)]
+        self.units = self.home.parent / "units"
+        install.ensure_private_dir(auto.folder(self.home))
+        old = auto.folder(self.home) / "trees" / "v1.9.0"
+        old.mkdir(parents=True, mode=0o700)
+        old.parent.chmod(0o700)
+        auto._point(self.home, old)
+        state = auto.load(self.home)
+        state["verifier"] = {"imageId": OLD_IMAGE, "digest": OLD_DIGEST, "version": "v1.9.0"}
+        auto.save(self.home, state)
+        self.enrol = state
+        for name, fake in (("_docker", self._docker), ("find", self._find), ("_install", self._install),
+                           ("_systemctl", self._systemctl), ("_lingering", lambda: self.lingering),
+                           ("_checked_image", self._checked), ("_tree", self._tree), ("_running", self._running)):
+            patcher = mock.patch.object(auto, name, fake)
+            patcher.start()
+            test.addCleanup(patcher.stop)
+        for target, name, fake in ((auto.notices, "_unit_dir", lambda: self.units),
+                                   (auto.compose, "run", lambda *a, **k: (0, "", ""))):
+            patcher = mock.patch.object(target, name, fake)
+            patcher.start()
+            test.addCleanup(patcher.stop)
+
+    def _running(self, home):
+        return self.core and dict(self.core)
+
+    def _docker(self, args, timeout_s=30):
+        self.docker.append(args)
+        if "self-test" in args:
+            return (0 if self.selftest else 1), ""
+        if "{{json .RepoDigests}}" in args:
+            return 0, json.dumps([f"{auto.IMAGE}@{OLD_DIGEST}"])
+        return 0, ""
+
+    def _find(self, image_id, request):
+        self.asked.append((image_id, json.loads(json.dumps(request))))
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return json.loads(json.dumps(answer))
+
+    def _checked(self, digest, commit=None):
+        return (None, self.refusal) if self.refusal else (NEW_IMAGE, None)
+
+    def _tree(self, home, tag, image_id):
+        tree = auto.folder(home) / "trees" / tag
+        tree.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return tree
+
+    def _install(self, home, tree, args, lock_fd):
+        os.fstat(lock_fd)
+        self.installs.append((tree.name, args))
+        action, reason, image, journal = self.plan.pop(0) if len(self.plan) > 1 else self.plan[0]
+        if action:
+            auto._write(home / "deploy-outcome.json", {"action": action, "reason": reason})
+        if image:
+            self.core["imageId"] = image
+            self.core["ref"] = auto.IMAGE + (":v1.10.0" if image == NEW_IMAGE else ":v1.9.0")
+        if journal:
+            (home / "deploy-journal.json").write_text("{}")
+        else:
+            (home / "deploy-journal.json").unlink(missing_ok=True)
+        return {"action": action, "reason": reason} if action else None
+
+    def _systemctl(self, *args):
+        self.systemctl.append(args)
+        if args[:2] == ("start", "--no-block"):
+            auto.run_once(self.home)
+        return True, "active" if args[0] == "is-active" and args[1].endswith(".timer") else "inactive"
+
+    def enrolled(self):
+        auto._write_units(self.home, self.enrol)
+        return self
+
+    def state(self):
+        return auto.load(self.home)
+
+    def run(self):
+        return auto.run_once(self.home)
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Host(self).enrolled()
+
+    def test_installs_the_next_release_and_moves_the_updater_to_it(self):
+        self.assertEqual(self.host.run()["result"], "deployed")
+        tree, args = self.host.installs[0]
+        self.assertEqual(tree, "v1.10.0")
+        self.assertEqual(args[:2][0], "--release")
+        self.assertEqual(Path(args[1]).read_text(), '{"tag":"v1.10.0"}')
+        self.assertEqual(args[2:], ["--image-id", NEW_IMAGE, "--from", OLD_IMAGE,
+                                    "--record-url", "http://releases.invalid/record"])
+        # Asked by the stored image id of the verifier, and asked twice before anything of the release ran.
+        self.assertEqual([image for image, _ in self.host.asked], [OLD_IMAGE, OLD_IMAGE])
+        self.assertEqual(self.host.asked[0][1]["installed"], {"version": "1.9.0", "digests": [OLD_DIGEST]})
+        state = self.host.state()
+        self.assertEqual(state["verifier"]["imageId"], NEW_IMAGE)
+        self.assertEqual(auto._current(self.host.home).name, "v1.10.0")
+        self.assertIsNone(state["attempt"])
+        self.assertEqual(state["tries"], {})
+        self.assertIn(["image", "tag", NEW_IMAGE, auto.VERIFIER_TAG + state["installId"]], self.host.docker)
+        self.assertEqual(len([a for a in self.host.docker if "self-test" in a and "none" in a]), 1)
+
+    def test_a_failed_self_test_keeps_the_old_updater_and_verifier(self):
+        self.host.selftest = False
+        self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertEqual(self.host.state()["verifier"]["imageId"], OLD_IMAGE)
+        self.assertEqual(auto._current(self.host.home).name, "v1.9.0")
+
+    def test_keeps_two_trees(self):
+        (auto.folder(self.host.home) / "trees" / "v1.8.0").mkdir()
+        self.host.selftest = False
+        self.host.run()
+        names = sorted(p.name for p in (auto.folder(self.host.home) / "trees").iterdir())
+        self.assertEqual(names, ["v1.10.0", "v1.9.0"])
+
+    def test_nothing_of_a_release_runs_when_the_second_answer_differs(self):
+        self.host.answers = [candidate(), candidate(held={NEW_DIGEST: ["withdrawn"]})]
+        last = self.host.run()
+        self.assertEqual((last["result"], last["reason"]), ("deferred", "release_changed"))
+        self.assertEqual(self.host.installs, [])
+
+    def test_a_seen_manual_line_holds_until_apply_also_when_the_text_is_gone(self):
+        self.host.answers = [candidate(held={NEW_DIGEST: ["withdrawn"]}), candidate()]
+        self.assertEqual(self.host.run()["reason"], "manual")
+        self.assertEqual(self.host.run()["reason"], "manual")
+        self.assertEqual(self.host.installs, [])
+        self.assertEqual(auto.apply(self.host.home, "v1.10.0", False, False)["result"], "deployed")
+        self.assertEqual(self.host.state()["held"], {})
+
+    def test_signed_operator_actions_hold(self):
+        self.host.answers = [candidate(manual=["move a file"])]
+        self.assertEqual(self.host.run()["reason"], "manual")
+        self.assertEqual(self.host.state()["hold"]["lines"], ["move a file"])
+
+    def test_a_gap_holds_and_needs_the_flag(self):
+        self.host.answers = [{"result": "hold", "reason": "gap"}]
+        self.assertEqual(self.host.run()["reason"], "gap")
+        self.host.answers = [candidate(follows=False)]
+        self.assertEqual(auto.apply(self.host.home, "v1.10.0", False, False)["reason"], "gap")
+        self.assertEqual(self.host.installs, [])
+        self.assertEqual(auto.apply(self.host.home, "v1.10.0", True, True)["result"], "deployed")
+        self.assertIn("--accept-photo-loss", self.host.installs[0][1])
+
+    def test_going_backwards_rejects_the_version_that_is_left(self):
+        self.host.core["ref"] = auto.IMAGE + ":v1.11.0"
+        self.host.answers = [candidate(follows=False)]
+        auto.apply(self.host.home, "v1.10.0", True, False)
+        self.assertEqual(self.host.state()["rejected"], {"v1.11.0": "left_by_owner"})
+
+    def test_a_label_holds_before_anything_runs(self):
+        self.host.refusal = "label"
+        self.assertEqual(self.host.run()["reason"], "label")
+        self.assertEqual(self.host.installs, [])
+
+    def test_a_rolled_back_release_is_tried_once(self):
+        self.host.plan = [("rolled_back", "unhealthy", None, False)]
+        self.assertEqual(self.host.run()["result"], "rolled_back")
+        for _ in range(3):
+            self.assertEqual(self.host.run()["reason"], "rejected")
+        self.assertEqual(len(self.host.installs), 1)
+
+    def test_an_attempt_without_a_recorded_outcome_is_rejected(self):
+        self.host.plan = [(None, None, None, False)]
+        self.assertEqual(self.host.run()["result"], "interrupted")
+        self.assertEqual(self.host.state()["rejected"], {"v1.10.0": "interrupted"})
+
+    def test_a_deferred_run_is_not_counted_and_waits_an_hour(self):
+        self.host.plan = [("deferred", "busy", None, False)]
+        self.assertEqual(self.host.run()["result"], "deferred")
+        self.assertEqual(self.host.state()["tries"], {"v1.10.0": 0})
+        self.assertEqual(self.host.run()["result"], "waiting")
+
+    def test_three_failures_reject_the_version(self):
+        self.host.plan = [("failed", "rehearsal_failed", None, False)]
+        for _ in range(3):
+            self.assertEqual(self.host.run()["result"], "failed")
+        self.assertEqual(self.host.run()["reason"], "rejected")
+        self.assertEqual(len(self.host.installs), 3)
+
+    def test_a_lock_timeout_leaves_the_attempt_open(self):
+        self.host.plan = [("failed", "locked", None, False)]
+        self.assertEqual(self.host.run()["result"], "open")
+        self.assertIsNotNone(self.host.state()["attempt"])
+
+    def test_a_journal_is_recovered_first_also_while_paused_and_without_the_release_check(self):
+        self.host.plan = [("rollback_failed", "unhealthy", None, True)]
+        self.host.run()
+        auto.off(self.host.home)
+        asked = len(self.host.asked)
+        self.host.plan = [(None, None, OLD_IMAGE, False)]
+        self.assertEqual(self.host.run()["result"], "interrupted")
+        self.assertEqual(self.host.installs[-1], ("v1.10.0", ["--finish"]))
+        self.assertEqual(len(self.host.asked), asked)
+        self.assertEqual(self.host.run()["result"], "paused")
+
+    def test_unfinished_host_work_is_finished_three_times_and_then_holds(self):
+        self.host.plan = [("deployed_host_files_failed", None, NEW_IMAGE, False)]
+        self.assertEqual(self.host.run()["reason"], "host_work_incomplete")
+        for _ in range(3):
+            self.host.run()
+        self.assertEqual([args for _, args in self.host.installs[1:]], [["--finish"]] * 3)
+        self.assertEqual(self.host.state()["hold"]["reason"], "host_work_incomplete")
+        # A verified next release may still install.
+        self.host.answers = [candidate(tag="v1.11.0", version="1.11.0")]
+        self.host.core["imageId"] = OLD_IMAGE
+        self.host.plan = [("deployed", None, NEW_IMAGE, False)]
+        self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertIsNone(self.host.state()["finish"])
+
+    def test_a_finish_completes_the_release(self):
+        self.host.plan = [("committed", None, NEW_IMAGE, False), ("deployed", None, None, False)]
+        self.host.run()
+        self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertEqual(self.host.state()["verifier"]["imageId"], NEW_IMAGE)
+
+    def test_a_running_run_is_left_alone(self):
+        lock = auto._Lock(self.host.home)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(self.host.run()["result"], "busy")
+        self.assertTrue(auto.off(self.host.home))
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Host(self)
+
+    def args(self, command, **more):
+        return Namespace(home=str(self.host.home), update_command=command, **more)
+
+    def test_bootstrap_enrols_paused_and_installs_through_the_unit(self):
+        self.host.answers = [candidate(follows=False)]
+        result = auto.run(self.args("bootstrap", version="v1.10.0", digest=NEW_DIGEST), "op")
+        self.assertEqual(result["outcome"], "ok", result)
+        state = self.host.state()
+        unit = self.host.units / (auto.UNIT_PREFIX + state["installId"] + ".service")
+        text = unit.read_text()
+        current = auto.folder(self.host.home) / "current" / "aira"
+        self.assertIn(f'"{current}" "--home" "{self.host.home}" "update" "run"', text)
+        for line in ("KillMode=process", "Restart=on-abnormal", "TimeoutStartSec=90min", "Type=oneshot"):
+            self.assertIn(line, text)
+        self.assertIn("OnCalendar=*:0/15", unit.with_suffix(".timer").read_text())
+        self.assertTrue((auto.folder(self.host.home) / "auto.off").exists())
+        before = (text, unit.stat().st_mtime_ns)
+        auto.run(self.args("on"), "op")
+        self.assertFalse((auto.folder(self.host.home) / "auto.off").exists())
+        self.assertEqual(unit.read_text(), before[0])
+        # dev2 runs its GitHub runner under the repository's other runner's name.
+        self.assertNotIn("aira-runner", json.dumps(self.host.systemctl))
+        self.assertEqual(sorted(p.name for p in self.host.units.iterdir()), [unit.name, unit.with_suffix(".timer").name])
+
+    def test_bootstrap_requires_the_typed_digest_and_lingering(self):
+        with self.assertRaises(CommandError):
+            auto.bootstrap(self.host.home, "v1.10.0", OLD_DIGEST)
+        self.host.lingering = False
+        with self.assertRaisesRegex(CommandError, "lingering"):
+            auto.bootstrap(self.host.home, "v1.10.0", NEW_DIGEST)
+        with self.assertRaisesRegex(CommandError, "lingering"):
+            auto.on(self.host.home)
+        self.assertFalse(self.host.units.exists())
+
+    def test_apply_needs_an_enrolled_install(self):
+        with self.assertRaisesRegex(CommandError, "not_enrolled"):
+            auto.apply(self.host.home, "v1.10.0", False, False)
+
+    def test_an_attended_run_that_fails_outright_ends_with_its_reason_and_is_not_repeated(self):
+        self.host.enrolled()
+
+        def refused(digest, commit=None):
+            raise auto.operational_error("image_pull_failed", "x", "update")
+
+        with mock.patch.object(auto, "_checked_image", refused):
+            with self.assertRaisesRegex(CommandError, "image_pull_failed"):
+                auto.run_once(self.host.home)
+            self.assertEqual(self.host.state()["last"]["reason"], "image_pull_failed")
+            auto._request(self.host.home, "apply", "v1.10.0")
+            with self.assertRaises(CommandError):
+                auto.run_once(self.host.home)
+        self.assertFalse((auto.folder(self.host.home) / "request.json").exists())
+        self.assertIsNotNone(self.host.state()["last"]["requestId"])
+
+    def test_status_shows_the_hold_the_attempt_and_the_next_command(self):
+        self.host.answers = [candidate(manual=["x"])]
+        self.host.run()
+        report = auto.run(self.args("status"), "op")["updater"]
+        self.assertEqual(report["installed"], "v1.9.0")
+        self.assertEqual(report["next"], "aira update apply v1.10.0")
+        self.assertIsInstance(report["lastGoodCheck"], int)
+        warnings = []
+        auto.on_status(self.host.home, warnings)
+        self.assertIn("manual", warnings[0])
+
+    def test_standalone_installs_refuse_with_a_reason(self):
+        manifest = install.Manifest(installId="0" * 32, mode="standalone", project="aira", uid=os.geteuid())
+        with mock.patch.object(install, "read_manifest", lambda home: manifest):
+            for command in auto.COMMANDS:
+                with self.assertRaisesRegex(CommandError, "standalone"):
+                    auto.run(self.args(command), "op")
+
+    def test_systemd_calls_reach_the_user_manager(self):
+        with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x", "AIRA_DATA_DIR": "/x"}):
+            env = auto._env()
+        self.assertEqual(env["XDG_RUNTIME_DIR"], f"/run/user/{os.getuid()}")
+        self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", env)
+        self.assertNotIn("AIRA_DATA_DIR", env)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class LockHandOverTests(unittest.TestCase):
+    """The installer holds the run's lock after the updater died; what the installer starts does not."""
+
+    def test_the_installer_holds_the_lock_and_its_children_do_not(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home, True)
+        tree = home / "tree"
+        (tree / "scripts" / "updater").mkdir(parents=True)
+        shutil.copy(ROOT / "scripts" / "updater" / "limit.py", tree / "scripts" / "updater" / "limit.py")
+        worker = tree / "worker.mjs"
+        worker.write_text(
+            "import { spawn } from 'node:child_process'\nimport { writeFileSync, existsSync } from 'node:fs'\n"
+            "const home = process.argv.at(-1)\n"
+            "const child = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' }); child.unref()\n"
+            "writeFileSync(home + '/child', String(child.pid))\n"
+            "const wait = () => existsSync(home + '/go') ? process.exit(0) : setTimeout(wait, 50); wait()\n")
+        lock = auto._Lock(home)
+        lock.acquire()
+        probe = os.open(lock.path, os.O_RDWR)
+        self.addCleanup(os.close, probe)
+
+        def held():
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(probe, fcntl.LOCK_UN)
+            return False
+
+        command = ["python3", "-I", "-S", str(tree / "scripts" / "updater" / "limit.py"), "30", shutil.which("node"),
+                   str(worker), str(home)]
+        import subprocess
+        process = subprocess.Popen(command, pass_fds=(lock.fd,), start_new_session=True)
+        self.addCleanup(process.wait)
+        deadline = time.monotonic() + 10
+        while not (home / "child").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        child = int((home / "child").read_text())
+        self.addCleanup(os.kill, child, 9)
+        lock.release()  # The updater is gone.
+        self.assertTrue(held())
+        (home / "go").touch()
+        process.wait(timeout=10)
+        os.kill(child, 0)  # The child lives on, without the lock.
+        self.assertFalse(held())
+
+
+if __name__ == "__main__":
+    unittest.main()
