@@ -87,19 +87,19 @@ watching is on, the YouTube row explains that its saved value still applies to i
 Both active DMs and groups can opt in to media delivery and configure its nested switches. The catalog describes installation-wide support. Effective values and
 inheritance still come from `GET /api/chats` and writes use the existing settings endpoint.
 
-| Route                   | Answer                                                                                                                                                                                                                                                    |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/health`       | `status` (`ready` or `starting`), `version`, `activeTurns`, and per model role whether it is configured and whether its breaker is open                                                                                                                   |
-| `GET /api/chats`        | `chats`: each chat's id, WhatsApp id, type, storedLabel (editable), label (falling back to `channel_directory.json` by `waId`, or `identity.display_name` for DMs, when empty), status, and every setting key with its value and the level it came from   |
-| `GET /api/settings`     | With `level` and `scope`: the raw values set at that one level. A bad level or scope gets 400                                                                                                                                                             |
-| `GET /api/turns`        | The newest turn rows, newest first, at most `limit` (default 50, at most 200), optionally for one `chat` and `before` a time. A `limit` outside 1 to 200 gets 400 `invalid_limit`; a `before` that is not an ISO-8601 timestamp gets 400 `invalid_before` |
-| `GET /api/turns/:id`    | One turn row with its model calls, tool calls and failure rows. The id is URL-decoded; a malformed escape gets 400 `invalid_turn_id`                                                                                                                      |
-| `GET /api/report`       | The figures of `bun run report`, always over the last 7 days, read from the newest verified snapshot. With no snapshot it gets 404 `no_snapshot`                                                                                                          |
-| `GET /api/memory`       | With `chat` (required, else 400): that chat's memory items: id, kind, subject, key, value, status, updated time                                                                                                                                           |
-| `GET /api/characters`   | `characters`: each loaded pack's id, display name, aliases when configured, source (`repository` or `data`) and languages. `faults`: each pack that did not load, with its id and reason                                                                  |
-| `GET /api/tools`        | `features`: tools grouped by feature `key`, each with `name`, `mode` (`implicit`, `explicit` or `both`) and slash-prefixed `commands`, read from the registry                                                                                             |
-| `GET /api/model-status` | Per reply model role (`main`, `fallback`): a live check of its endpoint and key, its newest model call, and its balance where the provider reports one. Served only as `/owner-api/core/model-status`. See [Model Status](#model-status)                  |
-| `GET /api/feedback/:id` | One report by `report_id`: state, issued and received times, checked answers, and the existing turn records named by `turn_ids`. It never returns `ref`; unknown ids get 404. Answers are untrusted text and never enter a model prompt                   |
+| Route                   | Answer                                                                                                                                                                                                                                                                                         |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`       | `status` (`ready` or `starting`), `version`, `activeTurns`, and per model role whether it is configured and whether its breaker is open                                                                                                                                                        |
+| `GET /api/chats`        | `chats`: each chat's id, WhatsApp id, type, storedLabel (editable), label (falling back to `channel_directory.json` by `waId`, or `identity.display_name` for DMs, when empty), status, and every setting key with its value and the level it came from                                        |
+| `GET /api/settings`     | With `level` and `scope`: the raw values set at that one level. A bad level or scope gets 400                                                                                                                                                                                                  |
+| `GET /api/turns`        | The newest turn rows, newest first, at most `limit` (default 50, at most 200), optionally for one `chat` and `before` a time. A `limit` outside 1 to 200 gets 400 `invalid_limit`; a `before` that is not an ISO-8601 timestamp gets 400 `invalid_before`                                      |
+| `GET /api/turns/:id`    | One turn row with its model calls, tool calls and failure rows. The id is URL-decoded; a malformed escape gets 400 `invalid_turn_id`                                                                                                                                                           |
+| `GET /api/report`       | The figures of `bun run report`, always over the last 7 days, read from the newest verified snapshot. With no snapshot it gets 404 `no_snapshot`                                                                                                                                               |
+| `GET /api/memory`       | With `chat` (required, else 400): that chat's memory items: id, kind, subject, key, value, status, updated time                                                                                                                                                                                |
+| `GET /api/characters`   | `characters`: each loaded pack's id, display name, aliases when configured, source (`repository` or `data`) and languages. `faults`: each pack that did not load, with its id and reason. Each pack also carries its `toolFooter`. `footerKinds` lists each footer kind with its default label |
+| `GET /api/tools`        | `features`: tools grouped by feature `key`, each with `name`, `mode` (`implicit`, `explicit` or `both`) and slash-prefixed `commands`, read from the registry                                                                                                                                  |
+| `GET /api/model-status` | Per reply model role (`main`, `fallback`): a live check of its endpoint and key, its newest model call, and its balance where the provider reports one. Served only as `/owner-api/core/model-status`. See [Model Status](#model-status)                                                       |
+| `GET /api/feedback/:id` | One report by `report_id`: state, issued and received times, checked answers, and the existing turn records named by `turn_ids`. It never returns `ref`; unknown ids get 404. Answers are untrusted text and never enter a model prompt                                                        |
 
 ### Model Status
 
@@ -171,8 +171,9 @@ revision and audit count intact. The classic direct API still accepts its origin
 - A write needs `Content-Type: application/json` (else 415) and a body of at most 16 KB (else 413 `body_too_large`)
   that the route's schema accepts (else 400). Only `PUT` is accepted on a write path (else 405). An unknown chat
   gets 404. A chat id in a path is URL-decoded; a malformed escape gets 400 `invalid_chat_id`.
-- `Host` must be an IP address or `localhost`, with a port. Any other name gets 403 `host_refused`, so a page that
-  rebinds its own name to the private address cannot reach the API.
+- `Host` must be an IP address or `localhost`, with a port. Any other name gets 403 (`origin_refused` on a protected
+  route, `host_refused` on a classic `/api/` write), so a page that rebinds its own name to the private address cannot
+  reach the API.
 - A request that carries `Origin` gets 403 `origin_refused` unless that origin is the API's own (`http://` and the
   request's `Host`) or is listed in `site.allowedOrigins`, which is empty by default. A request with no `Origin` is
   accepted when `Host` passes the check.
@@ -370,7 +371,7 @@ and unknown outcomes. System service actions use the host owner service and veri
 
 ## Build
 
-Vite builds the dashboard entry and nine classic HTML entries into the release image. The dashboard loads its
+Vite builds the dashboard entry and eight classic HTML entries into the release image. The dashboard loads its
 workspaces on demand. The [site build instructions](../../site/README.md) cover local setup and the preview.
 
 ## Serving The Site
@@ -440,9 +441,9 @@ The browser keeps the existing storage key and sends the credential only on prot
 Authenticated `GET /owner-api/core/health` retains its legacy envelope. In standalone it also includes
 `schemaVersion: 1`, `installationMode: standalone`, `configuration`, `chatbot`, `chatbotReason`,
 `repliesBlocked` and
-`capabilities`. Until the corresponding integration is implemented and verified, the boolean capability
-fields `hostOwnerService`, `subscriptionRunner`, `fileBrowser`, and `gatewayConnection`
-are false; the dashboard must not call absent services or treat those capabilities as an error.
+`capabilities`. The boolean capability fields `hostOwnerService`,
+`subscriptionRunner` and `fileBrowser` are false; the dashboard must not call absent services or treat those
+capabilities as an error. `gatewayConnection` is true only while the attached Hermes route is connected.
 The boolean `reportDocuments` describes a currently connected, explicitly document-capable typed route;
 it is false for v1, text-only and disconnected routes. This is transport availability, not live send evidence.
 The boolean `inboundMedia` requires the current negotiated direct-media route and an applied reader.
@@ -850,9 +851,10 @@ Return the submission ID and outcome only. A lookup miss returns 404. No retry d
 ### Preview mount
 
 The staging entry is `/app/preview/overview`. A direct GET or HEAD on a registered preview route returns
-the dashboard document. The classic entry preserves the original nine documents and root redirect. Resolve fingerprinted
-assets under /app/assets/ and local font and glyph assets under /app/dashboard/. An unknown page or file
-returns 404. The preview uses the same API origin and credential controls as the installed console.
+the dashboard document. The classic entry preserves the eight original documents and the root redirect;
+`/app/notices.html` redirects to Routines. Resolve fingerprinted assets under /app/assets/ and local font and glyph
+assets under /app/dashboard/. An unknown page or file returns 404. The preview uses the same API origin and credential
+controls as the installed console.
 
 ### Protected core queries and scoped settings
 
