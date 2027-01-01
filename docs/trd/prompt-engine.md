@@ -151,10 +151,9 @@ the two new questions add no model call
 1. **Rules.** Code scores the newest three user messages against each mood's patterns. Newer messages weigh more:
    the newest weighs 3, the one before 2, the one before that 1. A tie keeps the earliest mood in the map. No
    match returns the pack's default mood. This costs no model call (`src/prompt/mood.ts`).
-2. **Judge Override.** When `judge.mood` is on, the judge model receives the mood list with tones and the recent
-   messages inside `<messages untrusted="true">`. It must answer with JSON holding a mood key and a probability
-   from 0 to 1. Its choice replaces the rule result only for a known mood at or above
-   `judge.moodMinProbability`.
+2. **Judge Override.** When `judge.mood` is on, the hosted judge gets the recent messages as data and the mood
+   list with tones as one `choice` question. Its choice replaces the rule result only for a known mood at or above
+   `judge.moodMinProbability`. A standalone install has no judge and uses the rules alone.
 3. **Failure.** A bad parse, an unknown mood, a low probability, or a timeout past `judge.timeoutMs` keeps the
    rule result. The judge call aborts on timeout. The turn record notes which source chose the mood.
 
@@ -187,9 +186,12 @@ own words. It never sees the persona, the shape or AIRA's replies.
 | `demanding` | Several dependent steps, numbers to work out, conflicting evidence, a decision that must be checked, or code |
 
 Message length, mood and list formatting are not criteria for reasoning. A failure, a timeout or a malformed answer
-to either question returns no coverage and no reasoning; mood keeps its own fallback. The spend guard that stops the mood question from
-80% of the monthly budget stops these questions too. The model-seam judge stays mood-only, so without the hosted
-judge coverage and reasoning are always absent.
+to either question returns no coverage and no reasoning; mood keeps its own fallback. The spend guard stops these two
+questions from 80% of the monthly budget; the mood question continues. Without the hosted judge, coverage and reasoning
+are always absent.
+
+**Gap:** the spend guard should stop the mood question from 80% of the monthly budget too, as
+[Models](models.md) says. It does not.
 
 ## Reply Depth
 
@@ -336,12 +338,12 @@ record.
 2. Remove speaker name tags and leading indentation. Remove stray markup tags: a `<…>` or `</…>` of at most 60
    characters, delimiters included, whose first character after `<` or `</` is a letter or an emoji, and that holds no
    `@` and no `://`. Comparisons such as `x<5` and faces such as `(>_<)` stay.
-3. Apply an explicit format request, if code detected one. It wins over the shape. See
-   [Format Requests](#format-requests).
-4. Enforce the reply shape's length. A bypass skips this step.
-5. Repair list formatting. Then turn a single line break between two prose lines into a blank line, when both lines
+3. Enforce the reply shape's length. A bypass skips this step.
+4. Repair list formatting. Then turn a single line break between two prose lines into a blank line, when both lines
    hold at least 30 characters, neither is indented, and the first ends with `.`, `!`, `?`, `~` or `)`. Lists and their
    indented continuations, quotes, bare link lines (`http`, `https` or `www.`, any case) and code are untouched.
+5. Apply an explicit format request, if code detected one. It wins over the shape. See
+   [Format Requests](#format-requests).
 6. Hold faces to the offer. A face in the reply that this turn did not offer is replaced by the first offered face
    not already in the reply; with none left, it is removed with the space before it. A face here is any face of the
    bound pack, matched longest first, or a bracketed run of at most 20 characters that holds a symbol (Unicode category
