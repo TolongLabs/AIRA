@@ -1,14 +1,15 @@
 # Install and Operate Standalone AIRA
 
 Standalone AIRA opens the private owner dashboard before a model or messaging account is connected. It does not
-migrate an existing legacy installation. See [legacy host installation](trd/deployment.md#install) for a host
-already managed by the CI deployment or release timer.
+migrate an existing legacy installation. See [legacy host installation](trd/deployment.md#install) for a
+host-managed installation.
 
 ## Supported Host
 
 - Linux amd64 with systemd; tested on Ubuntu 24.04.
 - Git, Python 3.10 or later (standard library), local rootful Docker Engine and Compose v2 or later.
 - An ordinary non-root owner with Docker access, at least 2 GiB of free disk space and Docker enabled at boot.
+- For [automatic updates](#automatic-updates) (not in v1.11.0 or earlier): a systemd user manager with lingering.
 
 The CLI does not install packages, invoke `sudo`, join groups or edit shell startup files. Node.js and Bun are not
 needed on the installation host. No model key, Hermes or registry login is needed for setup. See the
@@ -17,18 +18,18 @@ needed on the installation host. No model key, Hermes or registry login is neede
 ## Install and Open the Dashboard
 
 ```sh
-git clone --branch v1.9.0 https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.11.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
 
 1. Setup pulls `ghcr.io/tolonglabs/aira:stable`, verifies the service and prints the actual dashboard URL. A usable
    local desktop opens it; `--no-open` prints without opening. Opener failure does not stop the installed service.
-2. On an SSH host, run `./aira dashboard`. It prints a forwarding command like this one, where `9890` after the second
-   address is the real site port and can differ:
+2. On an SSH host, run `./aira dashboard`. It prints a forwarding command like this one, where `9890` is the real
+   site port and can differ:
 
    ```text
-   ssh -N -L 127.0.0.1:9890:127.0.0.1:9890 <user>@<host>
+   ssh -N -o ExitOnForwardFailure=yes -L 9890:127.0.0.1:9890 <user>@<host>
    ```
 
    Copy the printed command and put your own login in place of `<user>@<host>`, brackets included. Run it on your laptop
@@ -37,7 +38,7 @@ cd AIRA
    the URL.
 
 3. On the installation host, run `./aira dashboard --show-token` in an interactive owner terminal. Paste the token into
-   the dashboard sign-in form and select **Save token**. JSON and non-interactive modes never print the token. Never
+   the dashboard sign-in bar and select **Sign in**. JSON and non-interactive modes never print the token. Never
    put it in a URL, command argument or support log.
 
 `./aira login` replaces steps 2 and 3. It needs a core of v1.9.0 or later: a newer launcher alone cannot sign in to the
@@ -53,8 +54,8 @@ The commands below assume `aira` is available; substitute the printed path or `.
 
 ## Which Version You Have
 
-These commands install the v1.9.0 launcher. The guide inside a tag is frozen, and this page is the corrected one. It can
-also describe commands your release lacks.
+These commands install the v1.11.0 launcher. The guide inside a tag is frozen, and this page is the corrected one. It
+can also describe commands your release lacks.
 
 **Coming from v1.8.0:** `start`, `whatsapp`, `login`, `pack`, `agents`, `update notices` and `attach-web-photos` are new
 in v1.9.0. They need both the launcher and the core of v1.9.0, so do both updates below: the core first, then the
@@ -65,6 +66,7 @@ launcher.
 - **Core:** a fresh setup and `aira update` pull `stable`, which points to the most recently promoted release. It can
   differ from both your checkout and the latest published release.
 - **Core update:** `aira update` changes the core only. The installed launcher stays as it was.
+  [Automatic updates](#automatic-updates) also move only the core.
 - **Launcher update:** clone the newer tag into a new folder and run `./aira setup` there. Replace `vX.Y.Z` with
   the release tag. Setup keeps the installed image, ports and data, and does not attach, update or restart Hermes.
   It does start a stopped AIRA service.
@@ -78,7 +80,8 @@ cd AIRA-vX.Y.Z
 ## Guided Start
 
 `aira start` leads you from a supported host to a WhatsApp reply that you have seen. It uses the same steps as the rest
-of this guide. Before the first installation, run it from the checkout:
+of this guide. Like `setup`, it turns [automatic updates](#automatic-updates) on for a new installation (not in v1.11.0
+or earlier). Before the first installation, run it from the checkout:
 
 ```sh
 ./aira start
@@ -365,8 +368,8 @@ With agents installed, `attach-web-photos --disable` still works. Photos cannot 
 ## Compatibility Evidence
 
 The verified foundation adds opt-in, synthetic-only compatibility evidence. It does not establish real account
-pairing or live delivery. The supported messaging baseline is unchanged while
-[#402](https://github.com/TolongLabs/AIRA/issues/402) remains open.
+pairing or live delivery. The supported messaging baseline is unchanged:
+[#402](https://github.com/TolongLabs/AIRA/issues/402) was closed on 26 Nov 2026 without a live test.
 
 | Area                   | Evidence and Boundary                                                                                                                                                                        |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -495,9 +498,12 @@ user manager with lingering (`loginctl enable-linger`), and a published release.
 ```sh
 aira update status          # what runs, the last run and why updates wait
 aira update off             # pause; on resumes
-aira update apply vX.Y.Z    # install this release now; this also approves what holds it
+aira update apply vX.Y.Z    # install this release now; this also approves its holds
 aira update remove          # delete the updater; also run this before you remove the install folder
 ```
+
+To go over a gap (a skipped or rejected earlier release) or back to an older release, also add `--accept-gap`. A
+database migration only promises that the release just before still runs, so keep your backups.
 
 **Messages sent while AIRA updates may stay unanswered.** They are not counted, repeated or reported; people write again.
 Nothing is sent about an update: look at `aira update status` or `aira status`.
