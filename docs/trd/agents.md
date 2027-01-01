@@ -142,9 +142,9 @@ curl -fsS -o ~/.codex/aira/session-end.sh "$raw/scripts/session-end.sh" &&
   mv -n ~/.codex/aira/hooks.json ~/.codex/hooks.json
 ```
 
-If `~/.codex/hooks.json` was there before, the last command leaves it alone. Add the two events to it by hand, and
-change a new address there by hand too. With
-another `CODEX_HOME`, use that folder in place of `~/.codex`.
+If `~/.codex/hooks.json` was there before, the last command leaves it alone. Add the two events to it by hand. To
+change the address later, edit it there by hand too: running these commands again does not replace it. With another
+`CODEX_HOME`, use that folder in place of `~/.codex`.
 
 **A new hook does not run until you trust it.** Open Codex, send `/hooks` and trust both. Do this again after a change
 to a hook, such as a new address. Codex reports a session that you quit, but **not a closed terminal window** or a
@@ -213,7 +213,8 @@ Direct slash replies use [Title Case labels](tools.md#direct-command-answers). O
 Before the first connection, DM `/dev` shows the setup guide. Give each supported app one bullet with its add and
 login commands together, because they run in order. Then explain the browser approval, the code and Finish. The
 `agents_lookup` setup topic returns the same commands. Both then offer the optional
-[Claude Code plugin](#claude-code-plugin).
+[Claude Code plugin](#claude-code-plugin), and link to the optional [Codex](#codex-hooks) and
+[OpenCode](#opencode-plugin) steps, which are too long for a chat.
 
 ### Access Requests
 
@@ -432,6 +433,8 @@ total or any disk warning. Exclude agent tables from archival and exclude the sp
 Use guarded transitions. Before reducing access, advance a counter outside backups. Commit the new epoch and all
 cancellations together. Unlink after commit. If the database lags or a required counter is missing, revoke all
 connections and shares. Expire silent sessions after seven days. Keep native ids for one year after a session ends.
+The saved order of a [group list](#commands) holds opaque session ids and no names. Each page keeps its own copy. The
+minute sweep deletes all of them when the order is 30 minutes old, whatever became of their delivery.
 No agent text belongs in logs, diagnostics, memory, SQLite, snapshots or archives. Ordinary chat requests and names
 already mentioned in chat remain in its history. The bridge can retain its last 512 messages in memory.
 
