@@ -100,7 +100,7 @@ function isFooterLine(line: string): boolean {
   return /^_\p{Extended_Pictographic}\uFE0F? [^_\n]+_$/u.test(line.trim())
 }
 
-const SKIP_START = /^(?:```|`|https?:\/\/|www\.|\/[a-z]|@)/i
+const SKIP_START = /^(?:`|~~~|https?:\/\/|www\.|\/[a-z]|@)/i
 /** A list is left as written, so its items keep one style. */
 const LIST_START = /^\s*(?:[-*•]|\d+[.)])\s/
 const LEADING = /^[\s*_~>"'“‘([\-•·]*(?:\p{Extended_Pictographic}️?\s*)*[\s*_~>"'“‘([\-•·]*/u
@@ -125,21 +125,41 @@ export function capitaliseBubble(bubble: string, protectedNames?: string[]): str
   return lead + first.toUpperCase() + rest.slice(1)
 }
 
-const FENCE_OPEN = /^ {0,3}(`{3,})[^`]*$/
-const FENCE_CLOSE = /^ {0,3}(`{3,})\s*$/
+const FENCE_OPEN = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/
+
+/**
+ * The marker of the code that is still open after this line: a fence, `inline` for code opened mid-line, or ''.
+ * Tildes and mid-line backticks are also ordinary text, so they open code only when `rest` closes it.
+ */
+function openCode(line: string, open: string, rest: string): string {
+  const odd = (line.match(/`{3,}/g)?.length ?? 0) % 2 === 1
+  if (open === 'inline') return odd ? '' : open
+  if (open) return FENCE_CLOSE.exec(line)?.[1]?.startsWith(open) ? '' : open
+  const [, backticks, tildes] = FENCE_OPEN.exec(line) ?? []
+  if (backticks) return backticks
+  if (tildes) return new RegExp(`^ {0,3}${tildes}~*\\s*$`, 'm').test(rest) ? tildes : ''
+  return odd && rest.includes('```') ? 'inline' : ''
+}
 
 /** Capitalises the first letter of every paragraph: text after a blank line or a bubble break line. Code stays. */
 export function capitaliseParagraphs(text: string, protectedNames?: string[]): string {
   const parts = text.split(new RegExp(`(\\n(?:[ \\t]*\\n|[ \\t]*${BUBBLE_BREAK}[ \\t]*\\n)+)`))
-  let fence = 0
+  let code = ''
+  let at = 0
   return parts
     .map((part, i) => {
-      if (i % 2 === 1) return part
-      const written = fence > 0 ? part : capitaliseBubble(part, protectedNames)
-      for (const line of part.split('\n')) {
-        if (fence === 0) fence = FENCE_OPEN.exec(line)?.[1]?.length ?? 0
-        else if ((FENCE_CLOSE.exec(line)?.[1]?.length ?? 0) >= fence) fence = 0
+      if (i % 2 === 1) {
+        at += part.length
+        return part
       }
+      const written = code ? part : capitaliseBubble(part, protectedNames)
+      for (const line of part.split('\n')) {
+        at += line.length
+        code = openCode(line, code, text.slice(at))
+        at++
+      }
+      at--
       return written
     })
     .join('')

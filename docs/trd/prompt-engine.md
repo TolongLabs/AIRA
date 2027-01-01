@@ -355,7 +355,9 @@ record.
 9. Split into bubbles.
 10. Capitalise the first letter of each bubble and each paragraph. The step skips a bubble that starts with code, a link, a command or
     a mention or a list, and a first word that already holds a capital, such as `iPhone`. Leading markup, quote marks and emoji
-    are passed over. Text inside a fenced code block stays as written, also after a blank line. This holds whatever a
+    are passed over. Text inside a code block stays as written, also after a blank line. A code block
+    is fenced with backticks or tildes, or opened with three backticks in the middle of a line. Tildes
+    and mid-line backticks count only when the reply closes them. This holds whatever a
     pack's speech rules say. A pack whose card sets `capitaliseBubbles: false`
     skips the step, and its replies keep the first letters the model wrote.
 11. Add the tool footer, below.
