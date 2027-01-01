@@ -17,7 +17,7 @@ below run inside the turn, in this order. The first failing check ends the turn 
 | 2   | Chat is known, active, and bound to a valid character              | No reply. Failure record and operator alert.       |
 | 3   | Sender is allowed in this chat. Scheduled turns skip this check    | No reply. Record only.                             |
 | 4   | Delivery allowed for its kind; replies and research always pass    | No send. Record with reason `muted` or `quiet`.    |
-| 5   | Spend cap                                                          | The pack's limit line.                             |
+| 5   | Spend cap. Research delivery skips it                              | The pack's limit line. A media notice is dropped.  |
 
 - **Group addressing is the gateway's.** The core runs no mention, reply, or free-response check. The gateway
   forwards only addressed group messages, and the core answers every group message it receives. See
@@ -175,9 +175,9 @@ a reply.
   alerts the operator.
 - The full start-up order, with the storage checks and the recovery pass, is in
   [Persistence](storage.md#start-up-sequence). A health endpoint reports ready only after all of it passes.
-- On SIGTERM the core stops admitting turns, lets running turns finish up to `shutdown.graceMs`, releases its job
-  leases and closes the database. See [Persistence](storage.md#shutdown). Drain starts each queued batch at once,
-  then waits for the running turns or the grace timeout.
+- On SIGTERM the core stops admitting turns, lets running turns finish up to `shutdown.graceMs` and closes the
+  database. Drain starts each queued batch at once, then waits for the running turns or the grace timeout.
+  [Persistence](storage.md#shutdown) owns what happens to jobs, and where shutdown falls short.
 
 ## Social Link Check
 
@@ -206,10 +206,17 @@ An alert is a durable JSON line appended to `alerts.jsonl` on the data volume, p
 The operator reads this file; direct delivery to the owner's chat is not configured. Each line contains the alert
 kind and timestamp, never message text or identity. A `social_check` line also names its `types`, each a platform and
 a case type. Alerts are rate limited per kind. `social_layout` differs in both, as below.
-Spend alerts are raised when a recorded call crosses 80% or 100% of the monthly budget. Unmarked gateway requests raise
-a binding alert. Start-up faults raise a deploy health alert when storage is available. Kinds: invalid pack or binding,
-auth failure on a model role, breaker open, memory job failed after its last retry, feedback sync failure, a social link
-type that stopped working, spend at 80% and 100%, migration or deploy health failure.
+A reply-loop call that crosses 80% or 100% of the monthly budget raises a spend alert. **Gap:** memory, research and
+Agents spend can cross either mark with no alert. An unmarked gateway request gets no reply and a failure record, with
+no alert. Start-up faults raise a deploy health alert when storage is available.
+
+Kinds:
+
+- invalid pack or binding, and migration or deploy health failure
+- auth failure on a model role, breaker open, and spend at 80% and 100%
+- memory job failed after its last retry, feedback sync failure, and a social link type that stopped working
+- storage (low space, a write error or a failed snapshot), `backup_stale` and `turn_interrupted`
+- the `agents_*` kinds of [Agents MCP](agents.md)
 
 `social_layout` reports a post page that holds the post and that AIRA could not read. It is raised from the first case,
 with the failure kind `media_unreadable`. A later reader that fills the whole post stops the alert, because the member
@@ -220,14 +227,14 @@ type.
 
 ## Configuration
 
-| Key                    | Default             | Effect                                                        |
-| ---------------------- | ------------------- | ------------------------------------------------------------- |
-| `turn.batchMs`         | 1500                | Window that merges quick messages                             |
-| `shutdown.graceMs`     | 20000               | Time for running turns at shutdown                            |
-| `alerts.minGapMs`      | 900000              | Minimum gap between alerts of one kind                        |
-| `social.check.enabled` | false               | The weekly [social link check](#social-link-check)            |
-| `records.windowDays`   | Set in `config.yml` | Window rows older than this are not read                      |
-| `maxWindowMessages`    | 40                  | Cap on window rows read per turn; the app leaves this default |
+| Key                    | Default             | Effect                                                     |
+| ---------------------- | ------------------- | ---------------------------------------------------------- |
+| `turn.batchMs`         | 1500                | Window that merges quick messages                          |
+| `shutdown.graceMs`     | 20000               | Time for running turns at shutdown                         |
+| `alerts.minGapMs`      | 900000              | Minimum gap between alerts of one kind                     |
+| `social.check.enabled` | false               | The weekly [social link check](#social-link-check)         |
+| `records.windowDays`   | Set in `config.yml` | Window rows older than this are not read                   |
+| `context.maxMessages`  | 40                  | Chat setting: [window rows per turn](data.md#setting-keys) |
 
 Code lives in `src/turn/pipeline.ts` (queueing, admission, batching, deadlines), `src/turn/deliver.ts` (the
 delivery rule), `src/turn/window.ts` (claims and reads), and `src/storage/turns.ts` (inbound rows, open and close).
