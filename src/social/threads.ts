@@ -1,7 +1,7 @@
 import { fetchPostPage, fillMetaPost, type JsonObject, metaPhotoUrls, walkPageData } from './meta.js'
 import { array, base, capped, imageUrl, nonNegativeInteger, object, string } from './parsers.js'
 import type { SocialPost, SocialThreadPost } from './types.js'
-import type { SocialPostTarget } from './urls.js'
+import { platformOwnsHost, type SocialPostTarget } from './urls.js'
 
 /** The most earlier posts of a thread a post carries. */
 const MAX_THREAD_POSTS = 3
@@ -49,6 +49,13 @@ function threadPosts(results: JsonObject[], media: JsonObject, maxTextChars: num
 }
 
 /** The page of a Threads post; a short or share link has no profile until its redirect names the post. */
+export function isInvalidPostRedirect(response: Response, requested: string): boolean {
+  const location = response.headers.get('location')
+  if (response.status < 300 || response.status >= 400 || !location || !URL.canParse(location, requested)) return false
+  const { hostname, search } = new URL(location, requested)
+  return platformOwnsHost(hostname, 'threads') && search === '?error=invalid_post'
+}
+
 export function fetchThreadsPage(
   fetcher: typeof fetch,
   target: SocialPostTarget,

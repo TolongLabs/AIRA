@@ -16,7 +16,7 @@ import {
 } from './parsers.js'
 import { parseRedditFeedPost } from './redditFeed.js'
 import { BROWSER_USER_AGENT } from './replies/common.js'
-import { fetchThreadsPage, parseThreadsPage } from './threads.js'
+import { fetchThreadsPage, isInvalidPostRedirect, parseThreadsPage } from './threads.js'
 import type { PlayableVideo, PostField } from './types.js'
 import {
   isFacebookPost,
@@ -441,7 +441,14 @@ function threadsPageReader(env: ReaderEnv): SocialReader {
     timeoutMs: Math.max(env.httpTimeoutMs, Math.min(5000, 2 * env.httpTimeoutMs)),
     isConfigured: () => true,
     async read(target, ctx): Promise<ReaderResult> {
-      const fetched = await fetchThreadsPage(ctx.fetcher, target, ctx.signal)
+      let gone = false
+      const watched: typeof fetch = async (input, init) => {
+        const response = await ctx.fetcher(input, init)
+        gone ||= isInvalidPostRedirect(response, String(input))
+        return response
+      }
+      const fetched = await fetchThreadsPage(watched, target, ctx.signal)
+      if (gone) return { ok: false, reason: 'missing_post' }
       if ('reason' in fetched) return { ok: false, reason: fetched.reason }
       if (!fetched.response.ok) return { ok: false, reason: `http_${fetched.response.status}` }
       const html = await fetched.response.text()
