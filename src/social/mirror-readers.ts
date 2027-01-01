@@ -223,7 +223,9 @@ function redditPost(document: unknown, target: SocialPostTarget, maxChars: numbe
   if (native?.platform !== 'reddit' || native.needsRedirect || native.id !== target.id)
     return { ok: false, reason: 'identity_mismatch' }
   const body = capped(row.selftext, maxChars)
-  if (isRemovedRedditRow(row, body, capped(row.title, maxChars))) return { ok: false, reason: 'missing_post' }
+  // The whole fields: the text limit can cut a placeholder, which would then pass for a post that is still up.
+  if (isRemovedRedditRow(row, capped(row.selftext, Infinity), capped(row.title, Infinity)))
+    return { ok: false, reason: 'missing_post' }
 
   const post = base(target)
   post.text = body
