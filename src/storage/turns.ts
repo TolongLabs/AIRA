@@ -73,17 +73,36 @@ export function receiveInbound(
       if (reply === undefined || row.turn_id === null) return { status: 'dropped' }
       return { status: 'answered', turnId: row.turn_id, reply }
     }
-    // A later turn may hold the message: it claimed it after this message's own turn stopped.
-    const running = db
-      .prepare(
-        `SELECT turn_id FROM turn WHERE state = 'running' AND turn_id IN (
-           SELECT ? UNION SELECT turn_id FROM session_message
-             WHERE chat_id = ? AND mid = ? AND role = 'user' AND ${MEMBER_ROW})`
-      )
-      .pluck()
-      .get(row.turn_id, input.chatId, input.mid) as string | undefined
+    const running = runningTurnOf(db, input, row.turn_id)
     return running === undefined ? { status: 'retry' } : { status: 'running', turnId: running }
   })
+}
+
+/** The running turn that holds a message: its own, or a later one that claimed it after its own turn stopped. */
+function runningTurnOf(db: Db, key: InboundKey, ownTurnId: string | null): string | undefined {
+  return db
+    .prepare(
+      `SELECT turn_id FROM turn WHERE state = 'running' AND turn_id IN (
+         SELECT ? UNION SELECT turn_id FROM session_message
+           WHERE chat_id = ? AND mid = ? AND role = 'user' AND ${MEMBER_ROW})`
+    )
+    .pluck()
+    .get(ownTurnId, key.chatId, key.mid) as string | undefined
+}
+
+/**
+ * True while no turn has settled a message of this sender or runs for it, and also while it has no inbound row. A
+ * waiting message has an open row too: the caller asks its queue.
+ */
+export function isUnsettled(db: Db, input: InboundKey & { sender: string }): boolean {
+  const row = db
+    .prepare(
+      `SELECT state, turn_id, sender_id = (SELECT subject_id FROM identity WHERE wa_id = ?) AS own
+       FROM inbound_message WHERE chat_id = ? AND mid = ?`
+    )
+    .get(input.sender, input.chatId, input.mid) as (InboundRow & { own: number | null }) | undefined
+  if (!row) return true
+  return row.state === 'received' && row.own === 1 && runningTurnOf(db, input, row.turn_id) === undefined
 }
 
 /** An already owned native event cannot fall through to ordinary completion or a different route. */

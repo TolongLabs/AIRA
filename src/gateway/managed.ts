@@ -65,8 +65,10 @@ export function createManagedGateway(options: ManagedGatewayOptions) {
     const { schemaVersion: _version, runtimeId: _runtime, text, ...admission } = data
     if (!options.modelReady()) return refused(503, 'model_setup_required')
     if (data.mid.startsWith(PORTABLE_REMINDER_PREFIX)) return refused(400, 'invalid_body')
-    // Every check and the replay mark, before any other write.
-    const admitted = access.admit(admission)
+    // Every check and the replay mark, before any other write. A repeat passes only for a message a crash left.
+    const admitted = access.admit(admission, (db, chatId, sender) =>
+      options.turns().mayRepeat(db, { chatId, mid: data.mid, sender })
+    )
     if (!admitted.ok) {
       if (admitted.code === 'access_unavailable') return refused(503, admitted.code)
       // A repeat starts no turn and issues nothing; no other refusal says more than that.

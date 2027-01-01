@@ -45,6 +45,9 @@ export type Admission =
   /** `chatId` comes with `duplicate` alone, so the caller can return the first turn's stored result. */
   | { ok: false; code: Refusal; chatId?: string }
 
+/** Asked about an accepted id: may its repeat run, because no turn settled, runs or waits for the message? */
+export type MayRepeat = (db: Db, chatId: string, sender: string) => boolean
+
 export interface Grant {
   requestId: string
   kind: 'dm' | 'group'
@@ -59,7 +62,7 @@ export function createAdmission(context: AccessContext) {
   const { now, limits } = context
   const refuse = (code: Refusal): Admission => ({ ok: false, code })
 
-  function check(db: Db, current: Current, turn: z.output<typeof turnSchema>): Admission {
+  function check(db: Db, current: Current, turn: z.output<typeof turnSchema>, mayRepeat?: MayRepeat): Admission {
     const { key, binding, link } = current
     const group = turn.kind === 'group'
     if (group ? !binding.groups : turn.twin !== undefined) return refuse('not_granted')
@@ -94,20 +97,24 @@ export function createAdmission(context: AccessContext) {
     const at = now().getTime()
     db.prepare('DELETE FROM access_seen WHERE scope_id = ? AND expires_at <= ?').run(scope.id, now().toISOString())
     const midHash = keyedHash(key, 'mid', turn.mid)
-    const accepted = db
-      .prepare('SELECT accepted FROM access_seen WHERE scope_id = ? AND mid_hash = ?')
-      .pluck()
-      .get(scope.id, midHash) as number | undefined
-    if (accepted === 1) return { ok: false, code: 'duplicate', chatId: scope.chat_id! }
-    if (accepted === 0) return refuse('seen_before_activation')
-    if (turn.sentAt <= scope.cutoff!) return refuse('before_cutoff')
-    if (turn.sentAt * 1000 > at + scope.allowance_ms!) return refuse('from_future')
-    if (at - turn.sentAt * 1000 > MAX_AGE_MS) return refuse('too_old')
-    if (markCount(db, scope.id) >= limits.marks) return refuse('marks_full')
-    db.prepare(
-      'INSERT INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ?, 1, ?)'
-    ).run(scope.id, midHash, turn.sentAt, new Date(at + MARK_TTL_MS).toISOString())
-    db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(now().toISOString(), scope.id)
+    const mark = db
+      .prepare('SELECT accepted, sent_at FROM access_seen WHERE scope_id = ? AND mid_hash = ?')
+      .get(scope.id, midHash) as { accepted: number; sent_at: number } | undefined
+    if (mark?.accepted === 0) return refuse('seen_before_activation')
+    if (mark && !mayRepeat?.(db, scope.chat_id!, speaker.sender))
+      return { ok: false, code: 'duplicate', chatId: scope.chat_id! }
+    // A repeat that may run is judged by the time of its first admission, and marks nothing again.
+    const sentAt = mark?.sent_at ?? turn.sentAt
+    if (sentAt <= scope.cutoff!) return refuse('before_cutoff')
+    if (sentAt * 1000 > at + scope.allowance_ms!) return refuse('from_future')
+    if (at - sentAt * 1000 > MAX_AGE_MS) return refuse('too_old')
+    if (!mark) {
+      if (markCount(db, scope.id) >= limits.marks) return refuse('marks_full')
+      db.prepare(
+        'INSERT INTO access_seen (scope_id, mid_hash, sent_at, accepted, expires_at) VALUES (?, ?, ?, 1, ?)'
+      ).run(scope.id, midHash, turn.sentAt, new Date(at + MARK_TTL_MS).toISOString())
+      db.prepare('UPDATE access_scope SET last_seen = ? WHERE id = ?').run(now().toISOString(), scope.id)
+    }
     return {
       ok: true,
       chatId: scope.chat_id!,
@@ -133,7 +140,7 @@ export function createAdmission(context: AccessContext) {
   }
 
   /** Every check and the replay mark in one transaction. */
-  function admit(input: AccessTurn): Admission {
+  function admit(input: AccessTurn, mayRepeat?: MayRepeat): Admission {
     const key = context.key()
     if (!key) return refuse('access_unavailable')
     const current = context.current(key)
@@ -144,7 +151,7 @@ export function createAdmission(context: AccessContext) {
     let chats: string[] = []
     const result = context.storage.tx((db) => {
       chats = context.closeOtherBindings(db, current.link)
-      return check(db, current, turn.data)
+      return check(db, current, turn.data, mayRepeat)
     })
     context.cancel(chats)
     return result

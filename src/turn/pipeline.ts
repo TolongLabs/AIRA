@@ -47,7 +47,7 @@ import {
 } from '../settings/chats.js'
 import { platformSwitchOn, resolveSettings } from '../settings/settings.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
-import { advanceTurn, closeTurn, closeTurnAsFailed, openTurn, receiveInbound } from '../storage/turns.js'
+import { advanceTurn, closeTurn, closeTurnAsFailed, isUnsettled, openTurn, receiveInbound } from '../storage/turns.js'
 import {
   admitPhotoIngress,
   authoredHash,
@@ -285,6 +285,8 @@ export interface TurnService {
   drain(graceMs: number): Promise<void>
   /** How many chats have a turn running or waiting. */
   active(): number
+  /** Whether the repeat of an admitted message may run: no turn settled it, runs for it or waits for it. */
+  mayRepeat(db: Db, message: { chatId: string; mid: string; sender: string }): boolean
   /** Ends what this chat has running or waiting. Nothing of it is answered. */
   cancel(chatId: string): void
 }
@@ -2736,6 +2738,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
 
   return {
     handle,
+    mayRepeat: (db, message) =>
+      !queues.get(message.chatId)?.pending.some((waiter) => waiter.mid === message.mid) && isUnsettled(db, message),
     handlePhotoIngress,
     resumeOwnedPhoto,
     handleScheduled,
@@ -2747,7 +2751,15 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       if (!queue) return
       if (queue.timer) clearTimeout(queue.timer)
       queue.timer = undefined
-      for (const waiter of queue.pending.splice(0))
+      const waiting = queue.pending.splice(0)
+      // A managed chat's admission would let a repeat run a row that stays open: what is cancelled is dropped.
+      storage.tx((db) => {
+        const drop = db.prepare(
+          "UPDATE inbound_message SET state = 'dropped', closed_at = ? WHERE chat_id = ? AND mid = ? AND state = 'received'"
+        )
+        for (const waiter of waiting) if (waiter.grantEpoch !== undefined) drop.run(isoNow(now), chatId, waiter.mid)
+      })
+      for (const waiter of waiting)
         for (const settler of waiter.settlers) settler.resolve({ content: '', replayed: true })
       if (queue.current) queue.abort?.abort()
       else queues.delete(chatId)

@@ -3,6 +3,7 @@ import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { setSetting } from '../../src/settings/settings.js'
+import { interruptRunningTurns } from '../../src/storage/recovery.js'
 import {
   accessFlow,
   filesHolding,
@@ -362,5 +363,104 @@ describe('group mentions end to end', () => {
     expect(f.asked.filter((entry) => entry.path === 'report').at(-2)!.answer).toBeUndefined()
     renameSync(key + '.away', key)
     await until(() => expect(f.rows('SELECT state FROM access_scope')).toEqual([{ state: 'revoked' }]))
+  }, 60_000)
+})
+
+describe('a repeat of a group message that a crash left', () => {
+  type Flow = Awaited<ReturnType<typeof groupFlow>>
+  /** The turn request the runtime sent for the nth mention, again, as a repeat of it. */
+  const repeat = async (f: Flow, n = 0, over: object = {}) => {
+    const { body } = f.asked.filter((entry) => entry.path === 'turn')[n]!
+    const response = await fetch(f.core().gatewayUrl + '/v3/aira/access/turn', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + f.core().linkToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, ...over })
+    })
+    return (await response.json()) as { disposition: string; deliveries: unknown[] }
+  }
+  const silent = { disposition: 'no_reply', deliveries: [] }
+
+  /** A mention whose turn the core stopped in, as recovery leaves it after the restart. */
+  async function interrupted() {
+    const held = heldModel([{ text: 'late reply' }, { text: 'reply after restart' }])
+    const f = await groupFlow(held.model)
+    await f.approved()
+    await f.emit([f.mention('question one')])
+    await until(() => expect(f.model.requests).toHaveLength(1))
+    interruptRunningTurns(f.core().app.storage)
+    held.release()
+    await sleep(300)
+    await f.restartCore()
+    // The new core's clock starts at the real time, behind the one that stamped the message.
+    const { sentAt } = f.asked.find((entry) => entry.path === 'turn')!.body as { sentAt: number }
+    f.core().skipTo(sentAt * 1000)
+    expect(f.sent()).toEqual([])
+    return f
+  }
+
+  it('runs and answers once when the turn was interrupted', async () => {
+    const f = await interrupted()
+    const marks = f.rows('SELECT * FROM access_seen')
+    expect((await repeat(f)).deliveries).toHaveLength(1)
+    expect(f.model.requests).toHaveLength(2)
+    expect(JSON.stringify(f.model.requests[1])).toContain('question one')
+    expect(await repeat(f)).toMatchObject(silent)
+    expect(f.model.requests).toHaveLength(2)
+    expect(f.rows('SELECT * FROM access_seen')).toEqual(marks)
+  }, 60_000)
+
+  it('runs and answers once when the message never got a turn', async () => {
+    const f = await interrupted()
+    // A stop right after admission leaves the mark alone.
+    f.run('DELETE FROM session_message; DELETE FROM inbound_message')
+    expect((await repeat(f)).deliveries).toHaveLength(1)
+    expect(JSON.stringify(f.model.requests[1])).toContain('question one')
+    expect(await repeat(f)).toMatchObject(silent)
+  }, 60_000)
+
+  it('stays refused for another sender, and once the message is too old', async () => {
+    const f = await interrupted()
+    expect(await repeat(f, 0, { sender: SECOND })).toMatchObject(silent)
+    f.core().skipTo(Date.now() + 11 * 60_000)
+    expect(await repeat(f)).toMatchObject(silent)
+    expect(f.model.requests).toHaveLength(1)
+  }, 60_000)
+
+  it('stays refused while the message runs or waits', async () => {
+    const held = heldModel([{ text: 'reply one' }, { text: 'reply two' }])
+    const f = await groupFlow(held.model)
+    await f.approved()
+    await f.emit([f.mention('question one')])
+    await until(() => expect(f.model.requests).toHaveLength(1))
+    expect(await repeat(f)).toMatchObject(silent)
+    const first = f.asked.find((entry) => entry.path === 'turn')!.body
+    // A second message waits behind the first, asked for directly: the runtime holds one turn of a chat at a time.
+    const waiting = { ...first, mid: randomUUID(), text: 'question two' }
+    const queued = repeat(f, 0, waiting)
+    await sleep(200)
+    expect(await repeat(f, 0, waiting)).toMatchObject(silent)
+    held.release()
+    expect((await queued).deliveries).toHaveLength(1)
+    expect(await repeat(f, 0, waiting)).toMatchObject(silent)
+    expect(f.model.requests).toHaveLength(2)
+  }, 60_000)
+
+  it('stays refused for a message that was dropped from the queue', async () => {
+    const held = heldModel()
+    const f = await groupFlow(held.model)
+    await f.approved()
+    await f.emit([f.mention('question one')])
+    await until(() => expect(f.model.requests).toHaveLength(1))
+    const first = f.asked.find((entry) => entry.path === 'turn')!.body
+    const waiting = { ...first, mid: randomUUID(), text: 'question two' }
+    const queued = repeat(f, 0, waiting)
+    await sleep(200)
+    const chat = f.rows<{ chat_id: string }>("SELECT chat_id FROM chat WHERE type = 'group'")[0]!.chat_id
+    f.core().app.turns.cancel(chat)
+    expect(await queued).toMatchObject(silent)
+    held.release()
+    await sleep(200)
+    expect(await repeat(f, 0, waiting)).toMatchObject(silent)
+    expect(f.model.requests).toHaveLength(1)
   }, 60_000)
 })
