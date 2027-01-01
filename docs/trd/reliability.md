@@ -183,8 +183,9 @@ type that stopped working, spend at 80% and 100%, migration or deploy health fai
 `social_layout` reports a post page that holds the post and that AIRA could not read. It is raised from the first case,
 with the failure kind `media_unreadable`. A later reader that fills the whole post stops the alert, because the member
 lost nothing. A post that stays partly filled or unread raises it
-([ADR-0297](../decisions/0297-alert-only-when-an-unreadable-page-costs-the-member.md)). Its line also names the `platform`,
-`linkType` and `reader`, and never a URL, post ID, chat ID or text. Its rate limit is per platform and link type.
+([ADR-0297](../decisions/0297-alert-only-when-an-unreadable-page-costs-the-member.md)). Its line also names the
+`platform`, `linkType` and `reader`, and never a URL, post ID, chat ID or text. Its rate limit is per platform and link
+type.
 
 ## Configuration
 

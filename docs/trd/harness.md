@@ -188,8 +188,8 @@ platform outage would block every merge. Platforms treat addresses differently, 
 - A `paid` case is never run, and the check never passes a paid reader's key to the viewer.
 - `attachment` asks for what autofetch needs: an attachment the post owns, of a kind the platform may send. A YouTube
   Short needs none.
-- A result is `pass`, `fail`, `gone`, `inconclusive` or `skipped`. `gone` means a reader answered that the post is not there
-  (`missing_post`, HTTP 404 or 410). The case needs a new link; the reader is not broken. Other empty pages are
+- A result is `pass`, `fail`, `gone`, `inconclusive` or `skipped`. `gone` means a reader answered that the post is not
+  there (`missing_post`, HTTP 404 or 410). The case needs a new link; the reader is not broken. Other empty pages are
   `fail`, because a broken parser looks the same.
 - An `unavailable` case passes only when a reader answered that the post is not there. A timeout, a network error or a
   missing extractor fails it. A refusal, a bot check, a redirect or a broken extractor is `inconclusive`: it proves
