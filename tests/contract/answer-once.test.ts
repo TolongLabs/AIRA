@@ -231,6 +231,54 @@ describe('a message another turn claimed', () => {
 const row = (core: Pick<TestCore, 'storage'>, mid: string) =>
   core.storage.read((db) => db.prepare('SELECT state FROM inbound_message WHERE mid=?').pluck().get(mid))
 
+describe('a crashed command that another message follows', () => {
+  async function app(text: string) {
+    const model = queueModel([{ text: 'model reply' }])
+    const started = await startApp(model)
+    const chat = started.app.storage.read((db) =>
+      db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT)
+    ) as string
+    const send = async (mid: string, words: string, sender?: string) =>
+      (await started.gateway.send(msg(mid, words, sender))).content
+    const senderId = ensureSubject(started.app.storage, 'test-member-alice')
+    receiveInbound(started.app.storage, {
+      chatId: chat,
+      mid: 'mid-1',
+      senderId,
+      onNew: (db) => void storeUserMessage(db, { chatId: chat, senderId, content: text, mid: 'mid-1' })
+    })
+    openTurn(started.app.storage, {
+      turnId: 'turn-mid-1',
+      chatId: chat,
+      senderId,
+      kind: 'reply',
+      mids: ['mid-1'],
+      also: (db) => void claimPending(db, chat, 'turn-mid-1', 'mid-1')
+    })
+    interruptRunningTurns(started.app.storage)
+    return { ...started, model, send }
+  }
+
+  it('runs when it is repeated', async () => {
+    const { app: core, model, send } = await app('/help')
+    expect(await send('mid-2', 'invented words', 'test-member-bob')).toContain('Model reply')
+    expect(model.requests).toHaveLength(1)
+    // The newer turn did not claim the command.
+    expect(claimer(core, 'mid-1')).toBe('interrupted')
+    expect(row(core, 'mid-1')).toBe('received')
+    expect(await send('mid-1', '/help')).toContain('Commands You Can Use Here')
+  })
+
+  it('runs when its repeat waits behind the newer message', async () => {
+    const { send } = await app('/help')
+    const newer = send('mid-2', 'invented words', 'test-member-bob')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const repeated = send('mid-1', '/help')
+    expect(await newer).toContain('Model reply')
+    expect(await repeated).toContain('Commands You Can Use Here')
+  })
+})
+
 describe('a confirmation handed to Agents', () => {
   /** A turn that claimed `mid-1` and its own `mid-2`, and handed a confirmation to Agents. */
   async function handedOver() {

@@ -2,6 +2,7 @@ import { aboveFloor } from '../access/floor.js'
 import { PORTABLE_HISTORY_VISIBLE, PORTABLE_REMINDER_PREFIX, portableHistoryArgs } from '../gateway/reminder-scope.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import { type Db, isoNow, type Storage } from '../storage/database.js'
+import { MEMBER_ROW } from '../storage/turns.js'
 import type { WindowMessage } from './types.js'
 
 // The conversation window (docs/trd/system.md#gateway-contract). The core keeps its own window in SQLite and
@@ -45,14 +46,15 @@ export function storeUserMessage(
 /**
  * Claims the chat's unanswered user messages for a turn, up to and including the latest stored message of
  * `upToMid`, one id or the ids of a batch. A message after it waits for its own turn, so a command is never answered
- * inside another turn.
+ * inside another turn. For the same reason `runsAlone` names the member texts that only their own turn claims.
  */
 export function claimPending(
   db: Db,
   chatId: string,
   turnId: string,
   upToMid?: string | readonly string[],
-  excludePortable = false
+  excludePortable = false,
+  runsAlone?: (content: string) => boolean
 ): number {
   const last =
     upToMid === undefined
@@ -65,10 +67,24 @@ export function claimPending(
             )
             .get(chatId, JSON.stringify([upToMid].flat())) as { id: number | null }
         ).id
+  const own = new Set(upToMid === undefined ? [] : [upToMid].flat())
+  const apart = runsAlone
+    ? (
+        db
+          .prepare(
+            `SELECT id, mid, content FROM session_message
+             WHERE chat_id = ? AND role = 'user' AND mid IS NOT NULL AND ${MEMBER_ROW}`
+          )
+          .all(chatId) as { id: number; mid: string; content: string }[]
+      )
+        .filter((row) => !own.has(row.mid) && runsAlone(row.content))
+        .map((row) => row.id)
+    : []
   return db
     .prepare(
       `UPDATE session_message SET turn_id = ?
        WHERE chat_id = ? AND role = 'user' AND id <= ?
+         AND id NOT IN (SELECT value FROM json_each(?))
          AND ${aboveFloor('session_message')}
          AND (? = 0 OR mid IS NULL OR substr(mid,1,?) <> ?)
          AND (mid IS NULL OR mid NOT LIKE 'notice-%')
@@ -82,6 +98,7 @@ export function claimPending(
       turnId,
       chatId,
       last ?? Number.MAX_SAFE_INTEGER,
+      JSON.stringify(apart),
       Number(excludePortable),
       PORTABLE_REMINDER_PREFIX.length,
       PORTABLE_REMINDER_PREFIX,

@@ -1851,7 +1851,9 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
             } else {
               // A repeat can join a batch behind a newer message, so the newest waiter may hold an older one.
               const mids = batch.map((waiter) => waiter.mid)
-              claimPending(db, chat.chatId, turnId, mids, deps.mayRunPortableReminder !== undefined)
+              claimPending(db, chat.chatId, turnId, mids, deps.mayRunPortableReminder !== undefined, (content) =>
+                COMMAND_TEXT.test(content)
+              )
             }
           }
         },
