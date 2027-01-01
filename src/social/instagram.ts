@@ -56,7 +56,7 @@ function sameReel(path: string, target: SocialPostTarget): boolean {
   return parseOfficialSocialPostUrl(url)?.canonicalUrl === target.canonicalUrl
 }
 
-/** Instagram's own error route for the requested Reel, in the page data. */
+/** Instagram's own error route for the requested post, in the page data. */
 function errorRoute(html: string, target: SocialPostTarget): 'age_restricted' | 'unavailable' | null {
   let found: 'age_restricted' | 'unavailable' | null = null
   walkPageData(html, (route) => {
@@ -260,7 +260,7 @@ export function parseInstagramPageResult(
     return { status: 'post', post }
   }
   const reel = target.canonicalUrl === `https://www.instagram.com/reel/${target.id}/`
-  const route = reel ? errorRoute(html, target) : null
+  const route = errorRoute(html, target)
   if (!gated && route === 'unavailable') return { status: 'unavailable' }
   const restricted = reel && (route === 'age_restricted' || restrictedReel(html, target))
   if (!gated && !restricted) return { status: 'none' }
