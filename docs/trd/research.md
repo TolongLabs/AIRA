@@ -4,6 +4,9 @@ How `/research` finds, reads and summarises sources in the background, and how t
 findings into a PDF. [Tools](tools.md) owns the command list; this module owns the job, the findings shape, the PDF
 offer and the renderer.
 
+Research and the PDF offer are for legacy installs only. A standalone install registers neither `/research` nor `/pdf`.
+It has `/doc` only when the route can deliver documents.
+
 ## At a Glance
 
 | Topic     | Contract                                                                                                    |
@@ -140,7 +143,8 @@ While a job's offer is open, the next message in that chat from the requester is
   to `A4`, `#2f6fde`, 10.5 pt, cover on, sources appendix on, and an empty header. The setting key `report.format`
   overrides `render.report` for one chat; `/doc` and the research offer read it, and the owner site does not edit it.
 - **Output.** At most 30 pages and 5 MB; past either, the render fails and the turn says so in the pack's error line.
-  The PDF is stored through `putFile` in the `file` table with the files retention, named from the title.
+  The PDF is stored through `putFile` in the `file` table under its content hash. A standalone delivery names it
+  `report.pdf`. No retention applies: nothing removes the file.
 - **Text safety.** The template prints every field as plain text. No field is evaluated as Typst markup, so a page's
   words cannot run code or reach the file system.
 
