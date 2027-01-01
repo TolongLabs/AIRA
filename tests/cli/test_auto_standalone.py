@@ -243,9 +243,10 @@ class PruneTests(unittest.TestCase):
         state["made"] = list(records)
         auto.save(self.host.home, state)
 
-    def installs(self, action="deployed", image=NEW_IMAGE):
+    def installs(self, action="deployed", image=NEW_IMAGE, published=True):
         """One run whose installer reports what it made."""
-        self.made(9)
+        if published:
+            self.made(9)
         real = self.host._install
 
         def install_(home, tree, args, lock_fd):
@@ -322,6 +323,7 @@ class PruneTests(unittest.TestCase):
 
     def test_i9_removes_the_staging_folder_of_a_backup_that_was_cut_short(self):
         record = self.made(2, committed=False)
+        (self.backups / record["backupId"]).rmdir()
         staging = self.backups / f".{record['backupId']}.abcdefgh.staging"
         staging.mkdir()
         self.seed(record, self.made(1), self.made(3))
@@ -976,6 +978,30 @@ class TakeoverTests(unittest.TestCase):
                 self.host.run()
                 self.assertIsNone(self.host.state()["hold"])
 
+    def test_an_owners_current_is_left_and_the_adoption_stays_pending(self):
+        link = auto.folder(self.host.home) / "current"
+        link.unlink()
+        link.write_text("mine")
+        (self.host.home / "update.json").unlink()
+        auto._write(self.host.home / "deploy-outcome.json", {"action": "deployed"})
+        self.host.core["imageId"] = NEW_IMAGE
+        for _ in range(auto.TRIES + 1):
+            self.host.run()
+            self.assertEqual(link.read_text(), "mine")
+            self.assertEqual(self.host.state()["adopting"]["version"], "v1.10.0")
+        link.unlink()
+        self.host.run()
+        self.assertEqual((auto._current(self.host.home) / ".image").read_text(), NEW_IMAGE)
+        self.assertIsNone(self.host.state()["adopting"])
+
+    def test_an_adoption_without_an_earlier_link_points_nowhere_when_it_is_given_up(self):
+        state = self.host.state()
+        state.update(attempt=None, adopting={"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE})
+        (auto.folder(self.host.home) / "current").unlink()
+        with mock.patch.object(auto, "_self_test", return_value=False):
+            auto._adopt(self.host.home, state)
+        self.assertFalse(os.path.lexists(auto.folder(self.host.home) / "current"))
+
 
 class LostRecoveryTests(unittest.TestCase):
     def setUp(self):
@@ -1010,6 +1036,7 @@ class LostRecoveryTests(unittest.TestCase):
 class CarefulCleanupTests(PruneTests):
     def test_n2_takes_only_the_staging_folder_that_a_backup_makes(self):
         record = self.made(2, committed=False)
+        (self.backups / record["backupId"]).rmdir()
         cut = self.backups / f".{record['backupId']}.ab_3xy9z.staging"
         copy = self.backups / f".{record['backupId']}.owner-copy.staging"
         link = self.backups / f".{record['backupId']}.abcdefgh.staging"
@@ -1020,13 +1047,39 @@ class CarefulCleanupTests(PruneTests):
         self.installs()
         self.assertEqual((cut.exists(), copy.is_dir(), link.is_symlink()), (False, True, True))
 
+    def owners(self, number):
+        """A folder of the owner that is named as a staging folder."""
+        folder = self.backups / f".{str(number) * 32}.original.staging"
+        folder.mkdir()
+        return folder
+
+    def test_a_failed_attempt_leaves_a_folder_beside_a_published_backup(self):
+        self.seed(self.made(1), self.made(2, committed=False))
+        folders = [self.owners(1), self.owners(2)]
+        self.assertEqual(self.installs("rolled_back", None), "rolled_back")
+        self.assertEqual([folder.exists() for folder in folders], [True, True])
+
+    def test_a_committed_update_owns_no_staging_folder_even_without_its_backup(self):
+        self.seed(self.made(1), self.made(2, committed=False))
+        (self.backups / ("1" * 32)).rmdir()
+        folder = self.owners(1)
+        self.assertEqual(self.installs("rolled_back", None), "rolled_back")
+        self.assertTrue(folder.exists())
+
+    def test_the_full_cleanup_leaves_a_folder_beside_a_published_backup(self):
+        self.seed(self.made(1), self.made(2), self.made(3))
+        folder = self.owners(1)
+        self.assertEqual(self.installs(), "deployed")
+        self.assertTrue(folder.exists())
+        self.assertNotIn("1", self.kept())
+
     def test_i9_a_failed_attempt_loses_only_its_staging_folder_at_once(self):
         self.seed(self.made(1), self.made(3))
         staging = self.backups / f".{'9' * 32}.abcdefgh.staging"
         staging.mkdir()
-        self.assertEqual(self.installs("rolled_back", None), "rolled_back")
+        self.assertEqual(self.installs("rolled_back", None, published=False), "rolled_back")
         self.assertFalse(staging.exists())
-        self.assertEqual((self.host.removed, self.kept()), ([], ["1", "3", "9"]))
+        self.assertEqual((self.host.removed, self.kept()), ([], ["1", "3"]))
 
     def test_i7_one_cleanup_in_a_run_and_uncertainty_keeps_it_owed(self):
         self.seed(self.made(1), self.made(3))
