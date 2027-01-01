@@ -14,7 +14,8 @@ AIRA targets Node 24 at runtime and uses Bun as its package manager and script r
 
 ## Branches And Commits
 
-Branch from `main`. Every change lands through a pull request.
+Branch from `main`. Every change lands through a pull request, with a rebase merge: each commit lands on `main` as you
+wrote it. See [History on Main](docs/references/git-workflow.md#history-on-main).
 
 Write commit messages and pull request titles using Conventional Commits (`<type>(<scope>): <description>`). The husky
 `commit-msg` hook runs commitlint on commits; nothing lints pull request titles. Keep each commit message to one
