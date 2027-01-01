@@ -225,7 +225,8 @@ class RunningTests(TempTest):
             "dashboard", "0" * 32, cli_result.conflict_error("owner_auth_failed", "Refused.")))
         shown = "\r\n".join((token, "ok: dashboard", "state: installation=installed service=running",
                              f"dashboard: http://127.0.0.1:{advertised}/overview",
-                             f"forwarding: ssh -N -L 127.0.0.1:9890:127.0.0.1:{forwarded} <user>@<host>"))
+                             "forwarding: ssh -N -o ExitOnForwardFailure=yes "
+                             f"-L {forwarded}:127.0.0.1:{forwarded} <user>@<host>"))
         answers = {"--json": (4, refusal), "--non-interactive": (4, "error [owner_auth_failed]: no")}
         run.pty_output = lambda argv: answers.get(argv[1], (0, shown))
         run.run = lambda *args, **kwargs: (4, "", "error [owner_auth_failed]: no")

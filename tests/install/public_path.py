@@ -397,8 +397,9 @@ class Run:
         site = state["ports"][0]
         # What the owner is told to open and to forward must be where Docker really listens.
         printed = shown.splitlines()
+        tunnel = f"ssh -N -o ExitOnForwardFailure=yes -L {site}:127.0.0.1:{site} <user>@<host>"
         if f"dashboard: http://127.0.0.1:{site}/overview" not in printed \
-                or f"forwarding: ssh -N -L 127.0.0.1:9890:127.0.0.1:{site} <user>@<host>" not in printed:
+                or f"forwarding: {tunnel}" not in printed:
             raise Fail("printed_address_differs_from_the_mapping", port=site)
         status, _, page = smoke.http_call(site, "GET", "/overview")
         script = re.search(rb'<script[^>]*\ssrc="(/[^"]+)"', page)
