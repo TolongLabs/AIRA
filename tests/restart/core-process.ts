@@ -141,6 +141,15 @@ function readBody(request: IncomingMessage): Promise<Record<string, string>> {
 
 // A control port for the parts of the persistence layer that no chat message reaches.
 async function control(path: string, body: Record<string, string>): Promise<unknown> {
+  if (path === '/notice') {
+    const text = await turns.handleMediaNotice!({
+      chatWaId: 'test-chat-a',
+      mid: 'mid-notice',
+      text: 'invented link',
+      causes: ['invented cause']
+    })
+    return { text }
+  }
   if (path === '/file') {
     const data = Buffer.from(body['content'] ?? '', 'utf8')
     if (crashPoint === 'mid-file') {
