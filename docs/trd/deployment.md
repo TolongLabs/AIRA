@@ -1401,9 +1401,10 @@ that settles it. It removes a unit only by the ownership rule of [notice units](
 
 `aira update` stays as before: it takes `stable` with no release check and no order, so it also passes a hold. In an
 enrolled stable install it holds `updater/auto.lock` and refuses with `update_running` while a run holds it. It first
-settles an open attempt, and refuses with `update_open` when that is not possible. A successful one ends unfinished host
-work. `apply` refuses `--accept-photo-loss`. A commit that the timer recovers from a manual update's journal, and whose
-WhatsApp runtime did not move, is kept as unfinished host work; its image does not become the verifier.
+settles an open attempt, and refuses with `update_open` when that is not possible. When no image is left to settle
+with, it drops the attempt and takes over. A successful one ends unfinished host work. `apply` refuses
+`--accept-photo-loss`. A commit that the timer recovers from a manual update's journal, and whose WhatsApp runtime did
+not move, is kept as unfinished host work; its image does not become the verifier.
 
 **Messages that arrive while AIRA switches are not counted, repeated or reported, and may stay unanswered.** Setup and
 `docs/INSTALL.md` say so. The switch starts only with zero active turns. Nothing is sent about an update. Its state is
