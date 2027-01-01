@@ -205,7 +205,14 @@ def _own_link(home):
     return link.is_symlink() and Path(os.readlink(link)).parent == folder(home) / "trees"
 
 
+def _foreign_link(home):
+    """Something else stands at `updater/current`. It is the owner's, and nothing replaces it."""
+    return os.path.lexists(folder(home) / "current") and not _own_link(home)
+
+
 def _point(home, tree):
+    if _foreign_link(home):
+        raise _refuse("unsafe_storage", "updater/current is not the updater's own link.", "Move it away, then retry.")
     temporary = folder(home) / "current.tmp"
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(tree)
@@ -390,7 +397,10 @@ def _self_test(home, tree, image_id):
 def _adopt(home, state):
     """After a complete install: move `updater/current`, the verifier's id and its tag to the new release, from a tree
     copied from its own image. The entry stays until all three agree. It gets TRIES tries; a self-test that fails ends
-    them at once. An adoption that is given up puts the previous pointer back."""
+    them at once. An adoption that is given up puts the previous pointer back. It waits, and costs no try, while
+    something of the owner stands at `updater/current`."""
+    if _foreign_link(home):
+        return
     entry = state["adopting"]
     version, image_id = entry["version"], entry["imageId"]
     passed, agreed = None, False
@@ -398,7 +408,8 @@ def _adopt(home, state):
         if _have(image_id):
             tree = _tree(home, version, image_id)
             entry["tree"] = str(tree)
-            entry.setdefault("previous", str(_current(home)))
+            if _current(home):
+                entry.setdefault("previous", str(_current(home)))
             save(home, state)
             passed = _self_test(home, tree, image_id)
             if passed:
@@ -529,10 +540,13 @@ def _pull_recorded(home, state, digest, commit):
         raise
 
 
-def _staging(home, backup_id):
-    """The staging folders of this backup, named as `tempfile` makes them. Anything else beside them is not ours."""
+def _staging(home, entry):
+    """The staging folders of a backup that was cut short, named as `tempfile` makes them. Publishing renames the folder
+    into the backup, so beside a published backup, or for a committed update, a folder of that name is not ours."""
     root = home / "data" / "deploy-recovery"
-    name = re.compile(rf"\.{backup_id}\.[a-z0-9_]{{8}}\.staging")
+    if entry["committed"] or os.path.lexists(root / entry["backupId"]):
+        return []
+    name = re.compile(rf"\.{entry['backupId']}\.[a-z0-9_]{{8}}\.staging")
     if root.is_symlink() or not root.is_dir():
         return []
     return [path for path in root.iterdir() if name.fullmatch(path.name) and not path.is_symlink() and path.is_dir()]
@@ -568,7 +582,7 @@ def _delete_made(home, state):
     if state["cleanup"] == "staging":  # An attempt that did not deploy: only its unfinished copy goes.
         left = []
         for entry in state["made"]:
-            for copy in _staging(home, entry["backupId"]):
+            for copy in _staging(home, entry):
                 shutil.rmtree(copy, ignore_errors=True)
                 left += [copy] if os.path.lexists(copy) else []
         state["cleanup"] = "staging" if left else False
@@ -615,7 +629,7 @@ def _delete_made(home, state):
                 failed = True
         root = home / "data" / "deploy-recovery"
         backup = root / entry["backupId"]
-        copies = [backup, *_staging(home, entry["backupId"])]
+        copies = [backup, *_staging(home, entry)]
         for copy in copies:
             if not copy.is_symlink():
                 shutil.rmtree(copy, ignore_errors=True)
@@ -1150,8 +1164,7 @@ def _enrol(home, state):
         raise _refuse("install_incomplete", "The standalone installation is not complete.", "Run aira setup.")
     if manifest.uid != os.geteuid() or manifest.gid != os.getegid():
         raise _refuse("path_unwritable", "The install belongs to another user.", "Use the installation owner.")
-    link = folder(home) / "current"
-    if os.path.lexists(link) and not _own_link(home):
+    if _foreign_link(home):
         raise _refuse("unsafe_storage", "updater/current is not the updater's own link.", "Move it away, then retry.")
     if _journal(home):
         raise _refuse("update_open", "An update is not settled.", "Run aira update, then retry.")

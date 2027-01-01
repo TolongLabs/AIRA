@@ -966,9 +966,10 @@ copied anew from the release's own image, never from the tree that installed it.
 
 The entry stays until all of them agree, and holds the pointer it started from. An image that cannot be inspected, a
 Docker call that fails or a tag that cannot be set keeps it for the next run, for 3 tries in all. A self-test that fails
-ends it at once. An adoption that is given up puts the previous pointer back and keeps the old verifier. `status` shows
-it under `adoption`, and a failed self-test under `selfTestFailed`. The verifier runs by the stored id, never by a tag.
-A missing image holds. Every verifier container carries one name of the install and is removed when it times out, and
+ends it at once. An adoption that is given up puts the previous pointer back and keeps the old verifier. Something at
+`updater/current` that is not the updater's own link is never replaced: the adoption waits until it is gone. `status`
+shows it under `adoption`, and a failed self-test under `selfTestFailed`. The verifier runs by the stored id, never by a
+tag. A missing image holds. Every verifier container carries one name of the install and is removed when it times out, and
 again before the next run.
 
 A run keeps the tree of `updater/current` and those an open entry names. It removes another folder in `updater/trees/`
@@ -1443,9 +1444,9 @@ attempts included. It deletes nothing while an attempt, a journal or unfinished 
 Docker answers that a name is there, that it is not, or nothing certain. On an uncertain answer, or an `.env` that
 cannot be read, a run deletes nothing: everything is read before the first deletion. A run makes at most one such
 cleanup. A name that is confirmed gone leaves the record. Backups include the staging folder of a backup that was cut
-short: a real folder named `.<backupId>.<8 characters>.staging`, as the backup makes it. An attempt that ends without a
-deployment has only its staging folders removed, without waiting for one. A deletion that did not happen is tried again
-on later runs.
+short: a real folder named `.<backupId>.<8 characters>.staging`, as the backup makes it. Beside a published backup, or
+for a committed update, a folder of that name is the owner's and stays. An attempt that ends without a deployment has
+only its staging folders removed, without waiting for one. A deletion that did not happen is tried again on later runs.
 
 A pin alone does not free a pulled image, because its registry reference still holds it; the removal of that reference
 does. Removal is plain `docker image rm`, never forced. What a manual update made stays, and nothing is pruned by
