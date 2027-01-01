@@ -34,7 +34,7 @@ export interface SocialPostViewerDependencies {
   runExtractor?: typeof runYtDlp
   now?: () => number
   warn?: (platform: SocialPlatform, reason: string) => void
-  /** A post page held the post and AIRA could not read it. */
+  /** A post page held the post, AIRA could not read it, and no other reader filled the whole post. */
   onUnrecognisedLayout?: (detail: { platform: SocialPlatform; linkType: SocialLinkType; reader: string }) => void
 }
 
@@ -363,7 +363,8 @@ export class SocialPostViewer {
       // Only a Threads share is still unresolved here. Its reader follows it, so a page that opened was a post.
       const opened = outcome.attempts.some((attempt) => attempt.ok || attempt.reason === 'unrecognised_layout')
       const linkType = resolved.lookupKey.startsWith('threads:share:') && opened ? 'post' : linkTypeOf(resolved)
-      this.reportLayout(resolved.platform, linkType, outcome.attempts)
+      // A later reader that filled the whole post cost the member nothing (ADR-0297).
+      if (outcome.status !== 'readable') this.reportLayout(resolved.platform, linkType, outcome.attempts)
       observe?.({
         ...resolution,
         linkType,
