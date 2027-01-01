@@ -438,7 +438,12 @@ A repeat of an accepted id starts no second turn and issues nothing once its mes
 One case runs: the same sender repeats a message that a crash or a rejected request left unsettled, as
 [Repeat Requests](reliability.md#repeat-requests) defines it. The repeat passes every check above, the cutoff and the
 age by the time of its mark. It writes no mark, counts against no limit of marks, and runs one turn. A message that a
-cancellation removed from the queue is dropped. An id first seen
+cancellation removed from the queue is dropped.
+
+The runtime asks for a turn once and never asks again. So a lost managed message is answered only if WhatsApp or the
+bridge delivers it again.
+
+An id first seen
 before activation is refused for the life of its mark, also after a restart. Marks live for fourteen days, at most
 2 000 per scope. The mark of a join, and that of a message or a group notice whose report ended an approval or an
 activation, are apart. When a scope is full, new traffic is refused until marks expire; an old mark is never dropped
