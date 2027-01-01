@@ -69,7 +69,10 @@ inserted once. A repeat resolves like this:
 | Otherwise    | Runs again as a retry.                                                 |
 
 A turn can also claim an earlier stored message that no turn answered, for example one left by a crash. It never
-claims a member's command-shaped message: that message runs only as its own turn, when it is repeated. A member's
+claims or reads a member's command-shaped message for ten minutes from its arrival: until then that message runs only
+as its own turn, when it is repeated. After that it is an ordinary stored message, claimed and seen like any other. The
+rule reads any `/name` token, also inside plain text. A turn's window always holds its own messages, whatever
+`context.maxMessages` says. A member's
 message claimed this way follows the claiming turn. A row that code stored (a reminder, research findings, a job or a
 notice) does not: its own request runs or replays by the table, whatever the claiming turn did.
 
@@ -86,8 +89,22 @@ notice) does not: its own request runs or replays by the table, whatever the cla
 - A [managed chat](access-requests.md#turns-and-delivery) also marks each message id at admission. A repeat passes
   that mark only while the message is unsettled: it has no inbound row yet, or its row is open with no turn running
   or waiting for it. Every other repeat stays refused.
-- A direct command that committed a change and then lost its turn does not run again. Its repeat answers from the
-  stored result ([Tools](tools.md#explicit-calls-text-commands)).
+
+#### Work a Lost Turn Committed
+
+A repeat can reopen a message whose turn was interrupted, or failed with no reply, after a tool had committed a change.
+Code then answers, and asks no model and runs no tool.
+
+- The lost turns are the message's own turn and a later turn of the same sender that claimed it. Scheduled turns and
+  owned photo turns are not counted.
+- Any receipt of such a turn counts: direct commands, skill-style commands and implicit calls alike. Read-only tools
+  write none. A receipt for a call that changed nothing, such as a busy research request or a forget search, does not
+  count.
+- The reply names each committed change, one line each, from its receipt. Work the message asked for that had not
+  committed is not run. The member asks again for it.
+- A file that the receipt names and storage still holds is attached. One that is gone is said to be gone.
+- The repeat's turn takes over the receipts and the open messages of the lost turns, and its reply answers them all.
+  If it is lost too, the next repeat finds the same receipts. It runs alone, never merged with a newer message.
 
 ### Owned photo turns
 
