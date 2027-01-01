@@ -156,7 +156,8 @@ Contract: [Tools And Commands](trd/tools.md).
 When turns should see more or less history.
 
 1. Set `records.windowDays` in configuration.
-2. Change the injected `maxWindowMessages` dependency if the 40-message default is not wanted.
+2. Set the chat setting `context.maxMessages` (0 to 100, default 40). The injected `maxWindowMessages` dependency
+   overrides it in code.
 
 Files: `src/turn/pipeline.ts`, `src/turn/window.ts`.
 
@@ -241,7 +242,8 @@ Contract: [Prompt Engine](trd/prompt-engine.md).
 
 When replies should run shorter or longer.
 
-1. Change `LENGTH_CHARS` for the short, default or long code limit.
+1. Change `LENGTH_CHARS` for the short, default or long code limit. With `replyLength: auto` (the default setting),
+   an applied coverage decision sets the limit from `COVERAGE_CHARS`; otherwise the pack's default length applies.
 2. Check `drawShape` uses that limit unless a bypass removes it.
 3. Check the cleaner: a command list lifts the limit, research tools raise it to at least long,
    and an explicit format request skips enforcement.
@@ -323,8 +325,9 @@ When a chat should gain or lose a capability.
 2. The registry drops disabled tools before the model sees them.
 3. For MCP tools, also list the chat in the server chats allowlist and switch on `mcp.<server id>`.
 
-Built-in defaults are on for memory, reminders, search, social, photos, media, research, reports
-and the tool footer; off for proactive, voice, lessons and owner (`src/settings/keys.ts`).
+Built-in defaults are on for memory, context, reminders, search, social, photos, media, auto effort, research,
+reports and the tool footer; off for proactive, context chaining, identify, voice, lessons, feedback, agents, owner
+and autofetch (`src/settings/keys.ts`).
 
 Files: `src/tools/registry.ts`.
 
@@ -483,13 +486,15 @@ Contract: [Models](trd/models.md).
 When a platform needs a new reader, or social extraction breaks because yt-dlp is missing.
 
 1. Add host and URL normalization in `parseSocialPostUrl`.
-2. Implement and dispatch the fetch path in `SocialPostViewer.lookupUncached`.
+2. Implement the reader in `src/social/readers.ts` and return it from `readersFor`. `SocialPostViewer.lookup` runs
+   the chain.
 3. Add the parser mapping to `SocialPost`, and update URL and media selection where the platform exposes video.
 4. Without yt-dlp, check `isYtDlpAvailable` for the configured binary path and set the availability
    state on both `SocialPostViewer` and `ReplyReader`.
 5. The unavailable path returns `binary_missing`, or the platform's working fallback path.
 
-Files: `src/social/urls.ts`, `src/social/viewer.ts`, `src/social/parsers.ts`,
+Files: `src/social/urls.ts`, `src/social/viewer.ts`, `src/social/readers.ts`,
+`src/social/parsers.ts`,
 `src/social/yt-dlp.ts`, `src/social/replies/service.ts`.
 
 Check: `tests/contract/social-urls.test.ts`, `tests/contract/social-service.test.ts`.
@@ -671,12 +676,13 @@ Contract: [Owner Site](trd/site.md).
 
 When the site needs a new page.
 
-1. Add a source entry under `site/src/entries/` and register it in the `rollupOptions.input` map.
-2. Add the `.html` file at the site root: the build is multi-page, not a single-page app.
-3. Add the nav item to the `NAV` array and to the scope table in `docs/trd/site.md`.
+1. Add the destination to `destinations` in `site/src/dashboard/navigation.ts`, and its view and icon in
+   `site/src/dashboard/entry.tsx`. The dashboard is one document; standalone serves no classic entry page.
+2. Add the path to the `dashboardPage` pattern in `src/api/server.ts`, so a direct load finds it.
+3. Add the page to the scope table in `docs/trd/site.md`.
 4. `DESIGN.md` wins for anything visual; a new page needs a design pass first.
 
-Files: `site/vite.config.ts`, `site/src/components/shell.tsx`, `docs/trd/site.md`.
+Files: `site/src/dashboard/navigation.ts`, `site/src/dashboard/entry.tsx`, `src/api/server.ts`, `docs/trd/site.md`.
 
 Check: the `site` CI job (`bun run build`).
 
