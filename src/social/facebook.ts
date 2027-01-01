@@ -79,10 +79,13 @@ function pfbidStory(html: string, found: JsonObject[], target: SocialPostTarget)
   if (!url) return undefined
   const postId = canonicalPostId(url)
   if (!postId) return undefined
-  const story = found.find((item) => item.post_id === postId)
-  if (/^\d+$/.test(owner)) return array(story?.actors).some((actor) => object(actor).id === owner) ? story : undefined
+  if (/^\d+$/.test(owner)) {
+    return found.find(
+      (item) => item.post_id === postId && array(item.actors).some((actor) => object(actor).id === owner)
+    )
+  }
   const page = /^\/([^/]+)\/posts\//.exec(url.pathname)?.[1]
-  return page?.toLowerCase() === owner.toLowerCase() ? story : undefined
+  return page?.toLowerCase() === owner.toLowerCase() ? found.find((item) => item.post_id === postId) : undefined
 }
 
 /**

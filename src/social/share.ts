@@ -61,13 +61,14 @@ function release(response: Response): void {
  * each answer read without following it. A hop may land on an HTTPS address of the platform's own domain that names
  * no post, and is followed once. Any other `Location` must parse as an official link of the share's own platform.
  * A hop to another host or platform, a missing `Location`, a further share after the last allowed hop, or a timeout
- * fails the link. Resolves to null on any failure.
+ * fails the link. Resolves to null on any failure, and calls `onTimeout` first when its own time limit ended it.
  */
 export async function resolveShareLink(
   share: SocialPostTarget,
   fetcher: typeof fetch,
   signal?: AbortSignal,
-  onRedirect?: (count: number) => void
+  onRedirect?: (count: number) => void,
+  onTimeout?: () => void
 ): Promise<SocialPostTarget | null> {
   if (signal?.aborted) return null
   // One wall-time budget for the whole resolution, ended by its timer or the caller's abort. Each fetch races the
@@ -75,7 +76,10 @@ export async function resolveShareLink(
   // no hop and populates no cache. Response bodies are released without a wait, so no cleanup extends the budget.
   const budget = new AbortController()
   const timeoutMs = SHARE_LIMITS[share.platform] ?? SHARE_TIMEOUT_MS
-  const timer = setTimeout(() => budget.abort(), timeoutMs)
+  const timer = setTimeout(() => {
+    onTimeout?.()
+    budget.abort()
+  }, timeoutMs)
   const onCallerAbort = () => budget.abort()
   signal?.addEventListener('abort', onCallerAbort, { once: true })
   let url = share.canonicalUrl

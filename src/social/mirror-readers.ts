@@ -199,6 +199,19 @@ function originalRedditPhoto(row: Record<string, unknown>): string | undefined {
   return original.href
 }
 
+const REMOVED_TEXT = /^\[\s*(?:removed|deleted|removed by reddit\b[^\]]*)\s*\]$/i
+
+/**
+ * True unless the archive row shows a post that is still up. The archive keeps what it first read, so a later deletion
+ * shows only in `_meta`. The one removal read again is a post the automatic filter held, whose text came back.
+ */
+function isRemovedRedditRow(row: Record<string, unknown>, body: string, title: string): boolean {
+  const meta = object(row._meta)
+  if (meta.was_deleted_later === true || REMOVED_TEXT.test(body) || REMOVED_TEXT.test(title)) return true
+  const restored = row.removed_by_category === 'automod_filtered' && meta.was_initially_deleted === true && body !== ''
+  return Boolean(row.removed_by_category) && !restored
+}
+
 function redditPost(document: unknown, target: SocialPostTarget, maxChars: number, allowGroup: boolean): ReaderResult {
   const entries = array(object(document).data)
   const row = entries.map(object).find((candidate) => candidate.id === target.id)
@@ -210,8 +223,7 @@ function redditPost(document: unknown, target: SocialPostTarget, maxChars: numbe
   if (native?.platform !== 'reddit' || native.needsRedirect || native.id !== target.id)
     return { ok: false, reason: 'identity_mismatch' }
   const body = capped(row.selftext, maxChars)
-  const removed = /^\[(?:removed|deleted)\]$/i.test(body) || Boolean(row.removed_by_category)
-  if (removed) return { ok: false, reason: 'missing_post' }
+  if (isRemovedRedditRow(row, body, capped(row.title, maxChars))) return { ok: false, reason: 'missing_post' }
 
   const post = base(target)
   post.text = body

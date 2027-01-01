@@ -353,7 +353,9 @@ function parseFacebook(url: URL, host: string, unknown: boolean): SocialPostTarg
     // `/<page>/photos/[<slug or a.set>/]<id>` names the same photo as `?fbid=<id>`. `albums` and `tagged` are lists.
     const photo = /^\/photo(?:\.php)?\/?$/.test(url.pathname)
       ? url.searchParams.get('fbid')
-      : url.pathname.match(/^\/[\w.-]+\/photos\/(?!(?:albums|tagged)\/)(?:[^/]+\/)?(\d+)\/?$/)?.[1]
+      : /\/photos\/(?:albums|tagged)\//i.test(url.pathname)
+        ? undefined
+        : url.pathname.match(/^\/[\w.-]+\/photos\/(?:[^/]+\/)?(\d+)\/?$/)?.[1]
     if (photo && NUMERIC_ID.test(photo)) {
       return {
         ...target('facebook', photo, `https://www.facebook.com/photo/?fbid=${photo}`),
