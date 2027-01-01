@@ -399,7 +399,7 @@ The container's user has the same uid, so the core writes the data folder and th
   container and requires `{"ok":true}` within five seconds. API-only installs skip this request.
   The container and the host have separate loopback interfaces. A subscription install must provide a route from
   the core to the runner and a return route from the runner to the configured tool server. The runner health
-  check covers only the first direction. The GitHub Actions runner used to deploy is a separate process.
+  check covers only the first direction.
 
 ![The host units, what triggers them and what they run](../diagrams/host-units.svg)
 
@@ -860,7 +860,7 @@ Run by the operator on the host, with each step that changes the host confirmed 
    `host` is the path the gateway writes in its notes, so it must match that path exactly. `container` must match the
    mount point in `deploy/compose.yml`. See [Models](models.md#media-watching).
 
-3. Get the image: pull the release, or, before the first release, build it from a checkout with
+3. Get the image: pull the release. To test a build, build it from a checkout with
    `docker build -f deploy/Dockerfile -t aira-local:<commit> .` and set `AIRA_IMAGE=aira-local`,
    `AIRA_VERSION=<commit>`.
 4. `docker compose --env-file .env up -d`, then poll `GET /health` until ready.
@@ -1277,7 +1277,7 @@ gives no evidence, so the deploy keeps deferring.
 
 ### Standalone stable update
 
-The host CLI uses the same deployment transaction on a host without Bun or Node. A legacy or CI-managed install
+The host CLI runs its own update transaction on a host without Bun or Node. A legacy or CI-managed install
 keeps its existing updater and management channel: `aira update` reports that channel without changing it. Only an
 installed, authenticated, running standalone stable install can enter the portable update transaction. An explicit
 compatible local image is permitted for fixtures. The normal target is the public `stable` image.
@@ -1622,13 +1622,15 @@ The synthetic gateway check must exercise the intended turn branch. A previous d
 when its health checks pass. Preserve host-specific configuration, write credentials atomically with private file
 permissions and require a fresh verified snapshot before a version change.
 
-The built updater includes `offline-snapshot.py` beside its JavaScript entry point. When the core is unavailable,
-the host runs this helper against the container’s data mount and verifies the backup with SQLite. After a verified
+The built updater includes `offline-snapshot.py` beside its JavaScript entry point. The host runs this helper
+against the container’s data mount for the backup of every switch, on the frozen core, and of a stopped core in a
+repair. It verifies the backup with SQLite. After a verified
 copy, it removes offline snapshots older than 14 days.
 
-The timer skips a `sha-*` installation managed by main-branch CI. A version-tagged installation follows releases.
-An unreachable owner console records `owner_console_failed`. An isolated turn failure records `synthetic_turn_failed`.
-Install the release timer in the gateway owner’s systemd user manager so its checks use that owner’s site token.
+A host install whose image tag is not `vX.Y.Z` has no known version: the timer holds it as `unknown_installed`.
+A failed owner console check or synthetic turn in the rehearsal records `rehearsal_failed`, and nothing is switched.
+Run `aira update bootstrap` ([Bootstrap](#bootstrap)) as the gateway owner, so that the checks read that owner’s
+site token.
 
 ### Dashboard entry recovery
 
