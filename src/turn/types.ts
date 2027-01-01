@@ -290,6 +290,8 @@ export interface ToolOffer {
 
 /** A command this chat may use (docs/trd/tools.md#explicit-calls-text-commands). */
 export interface CommandMatch {
+  /** Keys a direct call in place of its turn's id: the message's, so that its repeat replays a committed result. */
+  callKey?: string
   /** Position among direct calls. Distinguishes their idempotency keys within a turn. */
   index?: number
   /** A plain confirmation of an open offer uses the pack line. */

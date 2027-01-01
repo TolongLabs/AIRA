@@ -193,7 +193,7 @@ export function createCommandRouter(
 
     async runDirect(match, context) {
       const result = await registry.call(match.tool, match.args ?? {}, context, {
-        callId: match.index ? `${context.turnId}:command:${match.index}` : `${context.turnId}:command`,
+        callId: `${match.callKey ?? context.turnId}:command${match.index ? `:${match.index}` : ''}`,
         source: 'command'
       })
       if (!result.ok) {
