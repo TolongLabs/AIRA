@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.11.0](https://github.com/TolongLabs/AIRA/compare/v1.10.0...v1.11.0) (2027-01-01)
+
+
+### Features
+
+* **agents:** link exit steps in the setup card ([0f9043d](https://github.com/TolongLabs/AIRA/commit/0f9043dab3f5d20191e6f4dd8723f36269e9990b))
+
+
+### Bug Fixes
+
+* **agents:** delete an expired group list order ([b12661c](https://github.com/TolongLabs/AIRA/commit/b12661c6fb735747df96f53f60252975ba7fb3d5))
+* **cli:** name why a core is refused ([6decac3](https://github.com/TolongLabs/AIRA/commit/6decac3c9d1b7f7ec729dd4c0078714013709f1d)), refs [#744](https://github.com/TolongLabs/AIRA/issues/744)
+* **cli:** notice a stop signal at a question ([cafdb76](https://github.com/TolongLabs/AIRA/commit/cafdb7625b70525d6b5f1f0136c5bbd395477d1f))
+* **deploy:** save a late first core once more ([bb53b1d](https://github.com/TolongLabs/AIRA/commit/bb53b1d84b3af0e9bac12521e19bcebca4ed57af)), refs [#744](https://github.com/TolongLabs/AIRA/issues/744)
+* **format:** keep a photo sent to someone else ([602df6b](https://github.com/TolongLabs/AIRA/commit/602df6b5a5d289f555a22ee46418542634b31c12))
+* **format:** keep tilde or mid-line code ([e5a2fff](https://github.com/TolongLabs/AIRA/commit/e5a2fff1166dd3b0fb1944b995ac0b48524ca499))
+* **format:** remove a photo claim about a reply ([31b8d30](https://github.com/TolongLabs/AIRA/commit/31b8d30cc52c1d5fde92f53756fca6db47358238))
+
+
+### Reverts
+
+* **format:** keep a photo sent to someone else ([c771ff5](https://github.com/TolongLabs/AIRA/commit/c771ff52e83354ca5b7403b3a6525312122de9f6))
+
 ## [1.10.0](https://github.com/TolongLabs/AIRA/compare/v1.9.0...v1.10.0) (2027-01-01)
 
 
