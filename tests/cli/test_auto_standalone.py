@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_auto import NEW_IMAGE, OLD_DIGEST, OLD_IMAGE, REAL_INSTALL, Host, candidate  # noqa: E402
+from test_auto import NEW_DIGEST, NEW_IMAGE, OLD_DIGEST, OLD_IMAGE, REAL_INSTALL, Host, candidate  # noqa: E402
 
 from cli import auto, install  # noqa: E402
 from cli.result import CommandError  # noqa: E402
@@ -196,6 +196,280 @@ class OlderLauncherTests(unittest.TestCase):
         warnings = []
         auto.on_status(self.host.home, warnings)
         self.assertIn(self.current, warnings[0])
+
+
+class PruneTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        self.host.removed, self.host.refuse = [], set()
+        docker = self.host._docker
+
+        def fake(command, timeout_s=30):
+            if command[:2] == ["image", "rm"]:
+                self.host.removed.append(command[2])
+                return (1 if command[2] in self.host.refuse else 0), ""
+            return docker(command, timeout_s)
+
+        patcher = mock.patch.object(auto, "_docker", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.backups = self.host.home / "data" / "deploy-recovery"
+
+    def made(self, number, committed=True):
+        """A record of an earlier installer, with its backup on disk."""
+        record = {"backupId": str(number) * 32, "pins": [f"aira-standalone-555:next-{number}"],
+                  "committed": committed}
+        (self.backups / record["backupId"]).mkdir(parents=True)
+        return record
+
+    def seed(self, *records):
+        state = self.host.state()
+        state["made"] = list(records)
+        auto.save(self.host.home, state)
+
+    def installs(self, action="deployed", image=NEW_IMAGE):
+        """One run whose installer reports what it made."""
+        self.made(9)
+        real = self.host._install
+
+        def install_(home, tree, args, lock_fd):
+            result = real(home, tree, args, lock_fd)
+            auto._write(home / "deploy-outcome.json", {"action": action, "reason": None, "made": {
+                "backupId": "9" * 32, "pins": ["aira-standalone-555:next-9"]}})
+            return result
+
+        self.host.plan = [(action, None, image, False)]
+        with mock.patch.object(auto, "_install", install_):
+            return self.host.run()["result"]
+
+    def kept(self):
+        return sorted(path.name[0] for path in self.backups.iterdir())
+
+    def test_keeps_the_last_two_committed_updates_and_nothing_it_did_not_record(self):
+        self.seed(self.made(1), self.made(2, committed=False), self.made(3))
+        (self.backups / ("7" * 32)).mkdir()  # A manual update's.
+        self.assertEqual(self.installs(), "deployed")
+        self.assertEqual(self.kept(), ["3", "7", "9"])
+        self.assertEqual(self.host.removed, ["aira-standalone-555:next-1", "aira-standalone-555:next-2"])
+        self.assertEqual([r["backupId"][0] for r in self.host.state()["made"]], ["3", "9"])
+
+    def test_never_removes_the_pin_that_env_names(self):
+        install.atomic_write_text(self.host.home / ".env",
+                                  "AIRA_IMAGE='aira-standalone-555'\nAIRA_VERSION='next-1'\n")
+        self.seed(self.made(1), self.made(3))
+        self.installs()
+        self.assertEqual(self.host.removed, [])
+        self.assertEqual(self.kept(), ["3", "9"])
+
+    def test_a_kept_update_owns_the_pin_it_uses_even_when_a_failed_attempt_made_it(self):
+        used = auto.update._pin_ref("5" * 32, OLD_IMAGE, "prev")
+        self.seed(self.made(1), {**self.made(2, committed=False), "pins": [used]})
+        self.installs()
+        self.assertNotIn(used, self.host.removed)
+        self.assertIn(used, self.host.state()["made"][-1]["pins"])
+
+    def test_a_deletion_that_fails_is_not_a_failed_update(self):
+        self.host.refuse = {"aira-standalone-555:next-1"}
+        self.seed(self.made(1), self.made(3))
+        self.assertEqual(self.installs(), "deployed")
+        self.assertIn("aira-standalone-555:next-1", self.host.state()["made"][0]["pins"])
+
+    def test_deletes_nothing_after_a_run_that_did_not_end_deployed(self):
+        self.seed(self.made(1), self.made(3))
+        self.assertEqual(self.installs("rolled_back", None), "rolled_back")
+        self.assertEqual((self.host.removed, self.kept()), ([], ["1", "3", "9"]))
+        self.assertEqual(len(self.host.state()["made"]), 3)
+
+
+class RemoveTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+
+    def test_removes_the_units_the_verifier_tag_and_the_folder(self):
+        unit = auto._unit(self.host.state())
+        auto.run(args(self.host, "remove"), "op")
+        self.assertEqual(list(self.host.units.glob("*")), [])
+        self.assertFalse(auto.folder(self.host.home).exists())
+        self.assertIn(("disable", "--now", unit + ".timer"), self.host.systemctl)
+        self.assertIn(["image", "rm", auto.VERIFIER_TAG + unit[len(auto.UNIT_PREFIX):]], self.host.docker)
+
+    def test_refuses_while_an_update_is_open(self):
+        (self.host.home / "update.json").write_text("{}")
+        with self.assertRaises(CommandError) as raised:
+            auto.run(args(self.host, "remove"), "op")
+        self.assertEqual(raised.exception.code, "update_open")
+        self.assertTrue(auto.folder(self.host.home).exists())
+
+    def test_leaves_a_unit_that_names_another_folder(self):
+        service = self.host.units / (auto._unit(self.host.state()) + ".service")
+        other = self.host.home.parent / "other"
+        other.mkdir()
+        service.write_text(f'[Service]\nExecStart="x" "--home" "{other}"\n')
+        service.chmod(0o600)
+        result = auto.run(args(self.host, "remove"), "op")
+        self.assertTrue(service.exists())
+        self.assertTrue(result["warnings"])
+
+
+class ManualUpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        state = self.host.state()
+        state["finish"] = {"version": "v1.10.0", "tries": auto.TRIES, "imageId": NEW_IMAGE}
+        auto.save(self.host.home, state)
+
+    def test_waits_for_no_run_and_refuses_beside_one(self):
+        lock = auto._Lock(self.host.home)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        with self.assertRaises(CommandError) as raised:
+            auto.manual(self.host.home, lambda: self.fail("ran"))
+        self.assertEqual(raised.exception.code, "update_running")
+
+    def test_a_successful_one_ends_unfinished_host_work(self):
+        auto.manual(self.host.home, lambda: {"outcome": "ok", "warnings": ["x" + auto.update.NOT_MOVED]})
+        self.assertIsNotNone(self.host.state()["finish"])
+        auto.manual(self.host.home, lambda: {"outcome": "ok", "warnings": []})
+        self.assertIsNone(self.host.state()["finish"])
+
+
+class SetupSentenceTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self)
+        auto.folder(self.host.home).joinpath("current").unlink()
+        auto.folder(self.host.home).joinpath("auto.json").unlink()
+
+    def test_says_that_aira_updates_itself_and_how_to_turn_it_off(self):
+        sentence = auto.after_setup(self.host.home)
+        for words in ("AIRA updates itself", "may stay unanswered", f"aira update off --home {self.host.home}"):
+            self.assertIn(words, sentence)
+        self.assertTrue(auto.updating(self.host.home))
+
+    def test_says_why_updates_stay_manual(self):
+        self.host.lingering = False
+        sentence = auto.after_setup(self.host.home)
+        self.assertIn("Updates stay manual", sentence)
+        self.assertIn("lingering", sentence.lower())
+        self.assertFalse(auto.updating(self.host.home))
+
+
+class PulledReferenceTests(unittest.TestCase):
+    """The registry references of the updater's own pulls, over a small image store."""
+
+    REF = auto.IMAGE + "@" + NEW_DIGEST
+
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        host = self.host
+        host.references, host.containers, host.refuse, host.removals = {}, set(), set(), []
+        docker = host._docker
+
+        def fake(command, timeout_s=30):
+            if command[:2] == ["image", "rm"]:
+                host.removals.append(command[2:])
+                if command[2] in host.refuse:
+                    return 1, ""
+                host.references.pop(command[2], None)
+                return 0, ""
+            if command[:2] == ["image", "inspect"] and command[-1].startswith((auto.IMAGE + "@", "aira-standalone-")):
+                image = host.references.get(command[-1])
+                return (0, image) if image else (1, "")
+            if command[:2] == ["ps", "-a"] and "ancestor=" in command[-1]:
+                return 0, "c1" if command[-1].rpartition("=")[2] in host.containers else ""
+            return docker(command, timeout_s)
+
+        patcher = mock.patch.object(auto, "_docker", fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def pulls(self):
+        """The real check of a pulled release would put the reference there."""
+        def checked(digest, commit=None):
+            self.host.references[auto.IMAGE + "@" + digest] = NEW_IMAGE
+            return NEW_IMAGE, None
+
+        return mock.patch.object(auto, "_checked_image", checked)
+
+    def test_records_a_reference_only_when_it_was_absent_before_the_pull(self):
+        with self.pulls():
+            self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertEqual(self.host.state()["pulled"], [self.REF])
+
+    def test_a_reference_that_was_already_there_is_not_the_updaters(self):
+        self.host.references[self.REF] = NEW_IMAGE
+        with self.pulls():
+            self.host.run()
+        self.assertEqual(self.host.state()["pulled"], [])
+
+    def test_a_pull_that_fails_records_nothing(self):
+        with mock.patch.object(auto, "_checked_image", side_effect=auto.operational_error("image_pull_failed", "x",
+                                                                                          "update")), \
+                self.assertRaises(CommandError):
+            self.host.run()
+        self.assertEqual(self.host.state()["pulled"], [])
+
+    def seed(self, count):
+        """`count` earlier committed updates, oldest first: record n installed image n, pulled by its reference.
+        The ids start at 6, so that none is one of the fixture's own."""
+        state = self.host.state()
+        for number in range(6, 6 + count):
+            image, digest = "sha256:" + str(number) * 64, "sha256:" + str(number) * 64
+            self.host.references[f"{auto.IMAGE}@{digest}"] = image
+            state["pulled"].append(f"{auto.IMAGE}@{digest}")
+            state["made"].append({"backupId": str(number) * 32, "pins": [], "committed": True, "digest": digest})
+        auto.save(self.host.home, state)
+
+    def delete(self):
+        auto._delete_made(self.host.home, self.host.state())
+        return [reference[-1] for reference in self.host.state()["pulled"]]
+
+    def test_keeps_the_references_of_the_last_two_updates_and_removes_without_force(self):
+        self.seed(4)
+        self.assertEqual(self.delete(), ["8", "9"])
+        self.assertEqual(self.host.removals, [[auto.IMAGE + "@sha256:" + n * 64] for n in "67"])
+
+    def test_never_removes_the_reference_of_an_image_that_is_in_use(self):
+        image = "sha256:" + "5" * 64
+        reference = auto.IMAGE + "@" + image
+        # The last case is the control: with nothing that holds it, the same reference goes.
+        for name in ("running", "verifier", "selected by .env", "with a container", "held", "unused"):
+            with self.subTest(name=name):
+                host = self.host
+                host.references, host.containers, host.removals = {reference: image}, set(), []
+                before = host.core["imageId"]
+                state = host.state()
+                state.update(pulled=[reference], made=[], held={}, verifier={**state["verifier"], "imageId": OLD_IMAGE})
+                if name == "running":
+                    host.core["imageId"] = image
+                if name == "verifier":
+                    state["verifier"]["imageId"] = image
+                if name == "selected by .env":
+                    host.references["aira-standalone-555:next-5"] = image
+                    install.atomic_write_text(host.home / ".env",
+                                              "AIRA_IMAGE='aira-standalone-555'\nAIRA_VERSION='next-5'\n")
+                if name == "with a container":
+                    host.containers = {image}
+                if name == "held":
+                    state["held"] = {image: ["by hand"]}
+                auto.save(host.home, state)
+                auto._delete_made(host.home, host.state())
+                expected = ([[reference]], []) if name == "unused" else ([], [reference])
+                self.assertEqual((host.removals, host.state()["pulled"]), expected)
+                host.core["imageId"] = before
+                install.atomic_write_text(host.home / ".env", "x\n")
+
+    def test_nothing_goes_while_an_attempt_or_a_journal_is_open(self):
+        self.seed(3)
+        (self.host.home / "update.json").write_text("{}")
+        self.assertEqual(self.delete(), ["6", "7", "8"])
+
+    def test_a_failed_removal_stays_recorded_and_the_update_is_deployed(self):
+        self.seed(2)
+        old = auto.IMAGE + "@sha256:" + "6" * 64
+        self.host.refuse = {old}
+        with self.pulls():
+            self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertIn(old, self.host.state()["pulled"])
 
 
 if __name__ == "__main__":

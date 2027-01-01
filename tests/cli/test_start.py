@@ -518,6 +518,12 @@ class HintTests(unittest.TestCase):
         guide.report = {"warnings": ["The Hermes route is unverified; run aira doctor."]}
         self.assertEqual(guide._observed()[2], ["The Hermes route is unverified; run aira doctor --home /srv/aira"])
 
+    def test_the_command_that_turns_updates_off_names_the_installation_once(self):
+        guide = self.guide("/srv/aira")
+        command = "Turn that off with: aira update off"
+        for said in (command, command + " --home /srv/aira"):
+            self.assertEqual(guide._hint(said), command + " --home /srv/aira")
+
     def test_a_path_with_quotes_and_spaces_stays_on_one_line(self):
         home = "/srv/a long folder name/it's here/and some more words/aira"
         command = "aira doctor --home " + shlex.quote(home)

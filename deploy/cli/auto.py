@@ -8,6 +8,7 @@ docs/trd/deployment.md#standalone-automatic-updates lists. The state, every hold
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -21,10 +22,10 @@ import time
 import uuid
 from pathlib import Path
 
-from . import compose, install, notices, update
+from . import compose, install, launcher, notices, update
 from .result import CommandError, conflict_error, error_envelope, ok_envelope, operational_error
 
-COMMANDS = ("run", "status", "on", "off", "apply", "bootstrap")
+COMMANDS = ("run", "status", "on", "off", "apply", "bootstrap", "remove")
 IMAGE = "ghcr.io/tolonglabs/aira"
 HOST_LABEL = "io.tolonglabs.aira.host"
 STANDALONE_LABEL = "io.tolonglabs.aira.standalone-updater"
@@ -34,6 +35,13 @@ SCHEMA = 1
 FIND = "dist/scripts/updater/find.js"
 UNIT_PREFIX = "aira-update-"
 VERIFIER_TAG = "aira-updater:verifier-"
+# The only names that the updater deletes: a pin and a backup that its own installer recorded, and the registry
+# reference of a pull of its own.
+PIN_PREFIX = "aira-standalone-"
+BACKUP_RE = re.compile(r"[0-9a-f]{32}")
+# How setup's two sentences about updates begin.
+SENTENCE = "AIRA updates itself"
+STAYS_MANUAL = "Updates stay manual"
 # Written first into every tree: only a folder that names itself here is ever removed.
 MARK = ".aira-tree"
 # The reader takes 4 MiB: the state is cut down before it is written over this.
@@ -131,7 +139,7 @@ def load(home):
                       f"{shlex.quote(str(current))} update status --home {shlex.quote(str(home))}")
     return {"schemaVersion": SCHEMA, "installId": uuid.uuid4().hex, "verifier": None, "attempt": None, "finish": None,
             "tries": {}, "rejected": {}, "held": {}, "records": {}, "hold": None, "notBefore": None, "last": None,
-            "lastCheck": None, "afterwards": None, "adopting": None, **(state or {})}
+            "lastCheck": None, "afterwards": None, "adopting": None, "made": [], "pulled": [], **(state or {})}
 
 
 def save(home, state):
@@ -463,6 +471,100 @@ def _success(home, state, attempt):
     _adopt(home, state)
 
 
+def _record(state, made, committed, digest, uses):
+    """Keep what a standalone installer made, by exact name, until it is deleted."""
+    if not isinstance(made, dict) or not BACKUP_RE.fullmatch(str(made.get("backupId"))):
+        return
+    pins = [pin for pin in made.get("pins") or [] if isinstance(pin, str) and pin.startswith(PIN_PREFIX)]
+    entry = {"backupId": made["backupId"], "pins": pins, "committed": committed, "digest": digest}
+    earlier = [old for old in state["made"] if old["backupId"] != entry["backupId"]]
+    if committed:  # A pin that an earlier attempt made and this update uses is now this update's.
+        taken = [pin for old in earlier for pin in old["pins"] if pin in uses and pin not in pins]
+        entry["pins"] = pins + taken
+        earlier = [{**old, "pins": [pin for pin in old["pins"] if pin not in taken]} for old in earlier]
+    state["made"] = earlier + [entry]
+
+
+def _image_of(ref):
+    """The image id behind a name, or None."""
+    code, out = _docker(["image", "inspect", "--format", "{{.Id}}", ref])
+    return out if code == 0 else None
+
+
+def _pull_recorded(home, state, digest, commit):
+    """`_checked_image`, noting the reference first when the pull is the updater's own: only such a one is ever
+    removed. A kill after the pull keeps the note; a pull that fails takes it back."""
+    ref = f"{IMAGE}@{digest}"
+    # 1 is Docker's answer for a name that is not there. Any other failure says nothing, so nothing is claimed.
+    new = ref not in state["pulled"] and _docker(["image", "inspect", "--format", "{{.Id}}", ref])[0] == 1
+    if new:
+        state["pulled"].append(ref)
+        save(home, state)
+    try:
+        return _checked_image(digest, commit)
+    except CommandError:
+        if new:
+            state["pulled"].remove(ref)
+            save(home, state)
+        raise
+
+
+def _delete_references(home, state, keep, selected):
+    """Remove the reference of each earlier own pull whose image nothing uses. A pin keeps the image on disk, and so
+    does this reference when the pin is gone."""
+    kept = {f"{IMAGE}@{entry.get('digest')}" for entry in keep}
+    names = [selected, *(pin for entry in keep for pin in entry["pins"])]
+    used = {_image_of(name) for name in names} | {(state["verifier"] or {}).get("imageId"),
+                                                  (state["adopting"] or {}).get("imageId")}
+    core = _running(home)
+    if not core:
+        return
+    used.add(core["imageId"])
+    left = []
+    for ref in state["pulled"]:
+        image = _image_of(ref)
+        if (ref in kept or ref.partition("@")[2] in state["held"] or image in used
+                or (image and _docker(["ps", "-a", "-q", "--filter", f"ancestor={image}"]) != (0, ""))):
+            left.append(ref)
+        # Never forced. One that is gone already fails too, and only one that may still be there stays.
+        elif (_docker(["image", "rm", ref])[0] != 0
+              and _docker(["image", "inspect", "--format", "{{.Id}}", ref])[0] != 1):
+            left.append(ref)
+    state["pulled"] = left
+
+
+def _delete_made(home, state):
+    """Keep the last two committed updates; delete the rest of what the installer made. A pin that `.env` names and
+    anything of an open entry stays. What cannot be deleted stays recorded for a later run."""
+    if _journal(home) or state["attempt"] or state["finish"]:
+        return
+    keep = [entry for entry in state["made"] if entry["committed"]][-2:]
+    env = compose.parse_env_file(home / ".env")
+    kept = {pin for entry in keep for pin in entry["pins"]}
+    selected = f"{env.get('AIRA_IMAGE')}:{env.get('AIRA_VERSION')}"
+    left, pulled = [], state["pulled"]
+    for entry in state["made"]:
+        if entry in keep:
+            left.append(entry)
+            continue
+        # Removing a tag that is already gone fails too: only an image that may still be there keeps its record.
+        pins = [pin for pin in entry["pins"] if pin not in kept
+                and (pin == selected or (_docker(["image", "rm", pin])[0] != 0
+                                         and _docker(["image", "inspect", "--format", "{{.Id}}", pin])[0] != 1))]
+        backup = home / "data" / "deploy-recovery" / entry["backupId"]
+        if not backup.is_symlink():
+            shutil.rmtree(backup, ignore_errors=True)
+        if pins or os.path.lexists(backup):
+            left.append({**entry, "pins": pins, "committed": False})
+    changed = left != state["made"]
+    state["made"] = left
+    # After the pins: an image is freed only when its last name goes.
+    with contextlib.suppress(CommandError):
+        _delete_references(home, state, keep, selected)
+    if changed or state["pulled"] != pulled:
+        save(home, state)
+
+
 def _settle(home, state, result):
     """What became of the open attempt, from the durable outcome, the journal and the image that runs."""
     attempt = state["attempt"]
@@ -482,6 +584,10 @@ def _settle(home, state, result):
     if reason == "locked":
         action = "deferred"
     core = _running(home)
+    install_id = (install.read_manifest(home) or install.Manifest()).installId
+    uses = [update._pin_ref(install_id, attempt.get("from") or "", "prev"),
+            update._pin_ref(install_id, attempt["imageId"], "next")]
+    _record(state, outcome.get("made"), bool(core) and core["imageId"] == attempt["imageId"], attempt["digest"], uses)
     if action == "deferred":
         state["tries"][version] = max(0, state["tries"].get(version, 1) - 1)
         state.update(attempt=None, notBefore=int(time.time()) + DELAY_S)
@@ -661,7 +767,8 @@ def _discover(home, state, lock_fd, request):
 
     if standalone and _photos_active(home):
         return held("web_photos_active", version)
-    image_id, refusal = _checked_image(digest, answer["commit"])
+    image_id, refusal = (_pull_recorded(home, state, digest, answer["commit"]) if standalone
+                         else _checked_image(digest, answer["commit"]))
     if not refusal and standalone and not _labelled(image_id, STANDALONE_LABEL):
         refusal = "label"
     if refusal:
@@ -743,6 +850,8 @@ def run_once(home):
                 raise
         state = load(home)
         _prune(home, state)
+        if (state["last"] or {}).get("result") == "deployed" and _standalone(home):
+            _delete_made(home, state)
         return state["last"]
     finally:
         lock.release()
@@ -931,6 +1040,85 @@ def enrol(home):
         lock.release()
 
 
+def updating(home):
+    """Whether this installation installs releases by itself now."""
+    return bool(_current(home)) and not os.path.lexists(folder(home) / "auto.off")
+
+
+def possible():
+    """Whether this account can run the timer at all, as far as can be asked before an installation exists."""
+    return _lingering() and _systemctl("show-environment")[0]
+
+
+def sentence(home=None):
+    """What setup and the guided start say, since neither asks."""
+    option = "" if not home or home == launcher.fresh_home_default() else f" --home {shlex.quote(str(home))}"
+    return (f"{SENTENCE}; a message sent during an update may stay unanswered. "
+            f"Turn that off with: aira update off{option}")
+
+
+def after_setup(home):
+    """Turn automatic updates on for the installation that setup just made. Never fails setup."""
+    try:
+        enrol(home)
+    except CommandError as err:
+        return f"{STAYS_MANUAL}: {err.message}"
+    except (OSError, ValueError, compose.RunError):
+        return f"{STAYS_MANUAL}: the updater could not be set up."
+    return sentence(home)
+
+
+def manual(home, call):
+    """Run a manual `aira update` that the timer cannot overlap. A successful one leaves no host work of the updater."""
+    if not folder(home).is_dir() or not _standalone(home):
+        return call()
+    lock = _Lock(home)
+    try:
+        lock.acquire(timeout_s=0)
+    except CommandError:
+        raise _refuse("update_running", "The updater is working.", "Run aira update status, then retry.") from None
+    try:
+        result = call()
+        if result["outcome"] == "ok" and not any(w.endswith(update.NOT_MOVED) for w in result["warnings"]):
+            with contextlib.suppress(CommandError, OSError):
+                state = load(home)
+                if state["finish"]:
+                    state["finish"] = None
+                    save(home, state)
+        return result
+    finally:
+        lock.release()
+
+
+def remove(home):
+    """Delete the units, the verifier tag and `updater/`. Returns a warning for a unit that was left."""
+    lock = _Lock(home)
+    try:
+        lock.acquire(timeout_s=0)
+    except CommandError:
+        raise _refuse("update_running", "The updater is working.", "Run aira update status, then retry.") from None
+    try:
+        state = load(home)
+        if state["attempt"] or _journal(home):
+            raise _refuse("update_open", "An update is not settled.", "Run aira update run, then retry.")
+        units, warnings = notices._unit_dir(), []
+        service, timer = units / (_unit(state) + ".service"), units / (_unit(state) + ".timer")
+        if os.path.lexists(service) or os.path.lexists(timer):
+            if notices._ours(service, home):
+                _systemctl("disable", "--now", timer.name)
+                for path in (timer, service, units / "timers.target.wants" / timer.name):
+                    path.unlink(missing_ok=True)
+                _systemctl("daemon-reload")
+            else:
+                warnings.append(f"The units {_unit(state)} were left: they could not be read or name another folder.")
+        if state["verifier"]:
+            _docker(["image", "rm", VERIFIER_TAG + state["installId"]])
+        shutil.rmtree(folder(home))
+        return warnings
+    finally:
+        lock.release()
+
+
 def on(home):
     _require_lingering()
     state = load(home)
@@ -1026,7 +1214,8 @@ def add_parsers(actions, globals_):
     helps = {"run": "The timer's entry: recover, else install the next release.",
              "status": "Show the timer, the last run and any hold.", "on": "Resume automatic updates.",
              "off": "Pause automatic updates.", "apply": "Install one release now.",
-             "bootstrap": "Enrol a host-managed installation."}
+             "bootstrap": "Enrol a host-managed installation.",
+             "remove": "Delete the updater of a standalone installation."}
     for name, text in helps.items():
         parser = actions.add_parser(name, help=text)
         globals_(parser, True)
@@ -1059,6 +1248,8 @@ def _home(args):
 def run(args, op):
     home = _home(args)
     command = args.update_command
+    if command == "remove" and not _standalone(home):
+        raise _refuse("capability_unavailable", "Only a standalone installation removes its updater this way.")
     if _standalone(home):
         if command == "bootstrap":
             raise _refuse("capability_unavailable", "A standalone installation has no bootstrap; run aira update on.")
@@ -1077,6 +1268,8 @@ def run(args, op):
         warnings.append("Automatic updates are paused; run aira update on when aira update status looks right.")
     elif command == "on":
         on(home)
+    elif command == "remove":
+        warnings.extend(remove(home))
     elif command == "off" and off(home):
         warnings.append("An update is under way; it finishes.")
     report = status(home)

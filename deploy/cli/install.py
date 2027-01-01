@@ -1011,6 +1011,7 @@ def run_setup(opts, reviewed=None):
     home = manifest = None
     checks, warnings = [], []
     stage = "discover"
+    fresh = False
     try:
         home, _ = resolve_home(opts.home)
         refuse_foreign_target(home)
@@ -1034,6 +1035,7 @@ def run_setup(opts, reviewed=None):
             if manifest and manifest.mode == "standalone" and os.path.lexists(home / "update.json"):
                 raise conflict_error("repair_required", "An unfinished update needs recovery.",
                                      recovery="Run aira update; it recovers the prior pinned image before starting another candidate.")
+            fresh = manifest.stage == "prepared" if manifest else not looks_like_install(home)
             if manifest and manifest.stage == "prepared":
                 result = _fresh(home, manifest, opts, checks, warnings, op, reviewed)
             elif looks_like_install(home):
@@ -1059,6 +1061,12 @@ def run_setup(opts, reviewed=None):
         err = operational_error("path_unwritable", "Setup could not read or write a required owned file.", stage,
                                 "Check permissions and disk space, then retry setup.")
         result = _failed_setup(home, err, op, checks, warnings)
+    # A new installation only, outside the deploy lock: the timer may start a run at once.
+    if (fresh and getattr(opts, "auto_update", False)
+            and (result["outcome"] == "ok" or result["error"]["code"] == "persistence_degraded")):
+        from . import auto  # auto imports this module
+
+        result["warnings"].append(auto.after_setup(home))
     operations.log_event("setup", op, result.get("error", {}).get("stage", "commit"),
                          result.get("error", {}).get("code", "installed"), result["outcome"],
                          duration_ms=timer.elapsed_ms())
