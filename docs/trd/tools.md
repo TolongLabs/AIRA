@@ -677,7 +677,7 @@ Connected sessions use [Agents MCP](agents.md) with separate, per-person access.
 - `market_quote` takes up to 20 symbols. `market_news` defaults to 8 headlines, at most 15. `market_analyse` defaults
   to a 1-year span with news. Provider calls carry `owner.timeoutMs`, 15 seconds by default, and news stays within 7
   days. Short names resolve through ticker, index and coin alias tables before lookup.
-- **Gap:** a provider call should time out inside the tool's own time limit. `owner.timeoutMs` equals the 15-second
+- **Gap ([#766][gap-766]):** a provider call should time out inside the tool's own time limit. `owner.timeoutMs` equals the 15-second
   tool default, so the tool limit ends first and a hung provider fails the whole call.
 - Watchlists, alerts and positions are keyed by WhatsApp chat id in the host file, while receipts name the chat by its
   internal id.
@@ -756,3 +756,5 @@ registry over that protocol so both runners use identical tools. See [Models](mo
 `FEEDBACK_SYNC_URL` and `FEEDBACK_SYNC_SECRET` are required together in the host environment before sync can run.
 They have no checked-in values. `feedback.formUrl` and `feedback.referenceEntryId` are empty in the repository's
 default configuration; the host supplies the deployed form contract.
+
+[gap-766]: https://github.com/TolongLabs/AIRA/issues/766

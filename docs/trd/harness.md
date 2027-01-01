@@ -113,13 +113,13 @@ A gate's stored value changes only in a pull request that says why.
 The [release rehearsal](deployment.md#release-rehearsal) also proves, after a push to `main`, that the latest published
 release serves a migrated database.
 
-**Gap:** the migration test should check that rows written by the previous release survive every later migration.
+**Gap ([#767][gap-767]):** the migration test should check that rows written by the previous release survive every later migration.
 `tests/migration/baseline.json` still names no released version, so the test seeds no rows.
 
 Every gate is a test that `bun run test` runs, and CI runs that command on every pull request. A `fetch` to any other
 host fails: the test setup refuses the request.
 
-**Gap:** a test that calls any host but its own machine should fail. `node:http`, sockets, child processes and the
+**Gap ([#767][gap-767]):** a test that calls any host but its own machine should fail. `node:http`, sockets, child processes and the
 Python suites are not blocked.
 
 The Privacy Scan finds WhatsApp ids and
@@ -466,3 +466,5 @@ Two controls disable chaining or inject a conflicting venue in another chat. Eac
 the example character and a simulated gateway. Only the grader sees the acceptance criteria. The test checks
 the final bubbles for required and forbidden tokens and grades paraphrases separately. A missing model,
 invalid verdict or failed assertion fails the run. Record the revision and per-case checks with the PR.
+
+[gap-767]: https://github.com/TolongLabs/AIRA/issues/767
