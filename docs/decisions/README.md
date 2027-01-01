@@ -586,7 +586,7 @@ The owner site: its front end, write protection, hosting and footer editing. 15 
 
 ## Deployment
 
-Images, deploys, repository process, records of failures and retention checks. 35 records, in ID order.
+Images, deploys, repository process, records of failures and retention checks. 36 records, in ID order.
 
 | ID       | Date       | Decision                                                               | Status                   |
 | -------- | ---------- | ---------------------------------------------------------------------- | ------------------------ |
@@ -620,11 +620,12 @@ Images, deploys, repository process, records of failures and retention checks. 3
 | ADR-0251 | 2026-12-30 | [Install the Published Tag][ADR-0251]                                  | Amended by [ADR-0284]    |
 | ADR-0259 | 2026-12-30 | [Guide the First Setup With One Command][ADR-0259]                     | Accepted                 |
 | ADR-0263 | 2026-12-30 | [Hold Messages While the Core Restarts][ADR-0263]                      | Accepted                 |
-| ADR-0265 | 2026-12-30 | [Offer Update Notices That Only the CLI Shows][ADR-0265]               | Accepted                 |
+| ADR-0265 | 2026-12-30 | [Offer Update Notices That Only the CLI Shows][ADR-0265]               | Amended by [ADR-0300]    |
 | ADR-0284 | 2027-01-01 | [Check the Install Documents With a CommonMark Parser][ADR-0284]       | Accepted                 |
 | ADR-0286 | 2027-01-01 | [Draw the Guided Setup as One Thread][ADR-0286]                        | Accepted                 |
-| ADR-0292 | 2027-01-01 | [Hosts Install Public Releases by Themselves][ADR-0292]                | Accepted                 |
+| ADR-0292 | 2027-01-01 | [Hosts Install Public Releases by Themselves][ADR-0292]                | Amended by [ADR-0300]    |
 | ADR-0293 | 2027-01-01 | [Prove a Release on a Hosted Runner Before Publication][ADR-0293]      | Accepted                 |
+| ADR-0300 | 2027-01-02 | [Standalone Installs Update Themselves][ADR-0300]                      | Accepted                 |
 
 [ADR-0163]: 0163-build-one-container-image-per-tagged-release.md
 [ADR-0164]: 0164-deploy-every-merge-to-main-through-a-self-hosted-runner.md
@@ -661,6 +662,7 @@ Images, deploys, repository process, records of failures and retention checks. 3
 [ADR-0286]: 0286-draw-the-guided-setup-as-one-thread.md
 [ADR-0292]: 0292-hosts-install-public-releases-by-themselves.md
 [ADR-0293]: 0293-prove-a-release-on-a-hosted-runner-before-publication.md
+[ADR-0300]: 0300-standalone-installs-update-themselves.md
 
 ## Search Depth
 

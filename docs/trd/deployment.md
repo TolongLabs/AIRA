@@ -421,6 +421,7 @@ differ from both the tag and the latest published release.
 
 - **Commands:** the README quick start and `docs/INSTALL.md` use only what the named release has. The guide lists every
   other command in a sentence of the form ``**Not in vX.Y.Z:** `name`.`` A section about such a command starts with it.
+- **Older releases:** `**Not in vX.Y.Z or earlier:**` marks what that release and every one before it lack.
 - **Each release** changes the version in both documents.
 - **The development checkout** is for contributors and may document commands the release lacks.
 - **Upgrading:** `aira update` changes the core and never the host launcher. To upgrade the launcher, check out the newer
@@ -872,8 +873,9 @@ A host-managed install installs public releases by itself ([ADR-0292](../decisio
 Nothing connects to the host: a user timer reads the published releases, checks the next one and runs the installer that
 the release image carries, `scripts/deploy-host.ts`. The host needs Docker, Python 3 and a systemd user manager with
 lingering, not Node or Bun to update. Two optional parts run under the host's own `/usr/bin/node`: the dashboard
-settings service (`aira-settings.service`) and the subscription runner (`aira-runner.service`). A standalone install keeps its [own update](#standalone-stable-update), and refuses every
-subcommand below.
+settings service (`aira-settings.service`) and the subscription runner
+(`aira-runner.service`). A standalone install runs the same updater with its own installer.
+[Standalone Automatic Updates](#standalone-automatic-updates) lists what differs.
 
 The rule behind every step: **the running core serves until its successor has proved itself on a copy, and the switch
 is one short step.** The gateway sends a request again for 14 seconds, so the port may be closed for at most 12.
@@ -1299,7 +1301,109 @@ authentication and unchanged ports. Report `update_rolled_back` (exit 1), or `ro
 backup reference and journal retained. A later update first recovers an unfinished journal and never blindly starts
 another candidate. A routine rollback uses current data; it never restores an older snapshot over later writes.
 Do not prune images or mutate another project. Record the operation ID, stage, result and previous/candidate image
-IDs in the bounded private update log. There is no automatic stable update timer in the portable milestone.
+IDs in the bounded private update log.
+
+### Standalone Automatic Updates
+
+A standalone install can install public releases by itself
+([ADR-0300](../decisions/0300-standalone-installs-update-themselves.md)). The updater is the
+[Host Updater](#host-updater): the same units, state, lock, commands, [adoption](#adoption),
+[release check](#finding-a-release), holds, attempts and limits. The transaction is the
+[standalone update](#standalone-stable-update). The host needs Python 3, Docker and a systemd user manager with
+lingering, not Node.
+
+| What Differs      | Standalone Install                                                                                  |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| Accepted install  | `standalone`, management `stable`, setup complete, run by its owner. A CI-managed one is refused    |
+| Installed version | `version` of `/app/host/package.json` in the running image. `.env` names a channel or a local pin   |
+| Release marker    | Labels `io.tolonglabs.aira.host=1` and `io.tolonglabs.aira.standalone-updater=1`, else hold `label` |
+| Installer         | The release's own CLI: `python3 -I -B <tree>/aira update install`                                   |
+| Journal           | `update.json`                                                                                       |
+| Enrolment         | `aira setup` or `aira update on`. There is no `bootstrap`                                           |
+| Extra holds       | `web_photos_active`: the separate photo capability is active                                        |
+
+#### Standalone Installer
+
+`update install` takes the host installer's options: `--release`, `--image-id`, `--from`, `--record-url` and
+`--install`, or `--finish [--settle] --install`. It writes `deploy-outcome.json` before it removes its journal: a commit
+as `committed`, and as `deployed` once the WhatsApp runtime has moved. It prints the same result line. These options,
+the line and the label are fixed between releases.
+
+It runs the [standalone update](#standalone-stable-update) on the given image id and never pulls `stable`. Under
+`deploy.lock`, the image that runs must be `--from`. Free space must cover the data that the backup copies plus 2 GiB.
+
+| What Happened                                                                   | Outcome                   |
+| ------------------------------------------------------------------------------- | ------------------------- |
+| Committed, and the managed WhatsApp runtime moved or there is none              | `deployed`                |
+| Committed, and the runtime did not move                                         | `committed`               |
+| Turns stay active, `--from` differs, too little space, or photos became active  | `deferred`                |
+| The deploy lock stays taken                                                     | `failed`, reason `locked` |
+| Anything else before the switch, a failed backup included; the old image serves | `failed`                  |
+| A failure after the switch, and the previous image was restored                 | `rolled_back`             |
+| The previous image was not restored                                             | `rollback_failed`         |
+
+The [outcome rules](#host-updater) then apply, so a rolled-back release is never tried again by itself, and its
+successor waits as a `gap`. `--finish` first recovers `update.json`, with the recovery of the standalone update. It then
+moves the WhatsApp runtime to the running image, and never pulls or switches forward. With `--settle` it only recovers.
+A runtime that needs a new bridge bundle downloads it after the commit, and WhatsApp stays off until the move
+completes.
+
+**A kill before the switch costs a try, not the release.** A home computer can be shut down at any moment. Before the
+installer starts, the updater records the outcome `failed`, reason `interrupted`. Just before the installer stops the
+core, it records `interrupted`. So a kill before the stop gets the usual 3 tries. A kill from the stop on leaves the old
+version and rejects the release, as on a host. The host's rule does not change.
+
+#### Enrolment and Removal
+
+`aira setup` turns automatic updates on for a new installation. `--no-auto-update`, on `setup` and `start`, leaves them
+off. Setup of an existing installation changes nothing about updates. There is no question to answer, so `setup` and
+the [guided start](guided-start.md) say it in one sentence: AIRA updates itself, a message sent during an update may
+stay unanswered, and `aira update off` turns it off.
+
+`aira update on` enrols an installation that has no updater, and resumes a paused one. Enrolment takes the running
+image: it needs both labels and a registry digest. That image becomes the first verifier, its tree is unpacked, and the
+units are written. It is trusted as setup trusts it, through TLS and content digests.
+
+Without a systemd user manager, lingering, both labels or a registry digest, setup still finishes. It says in one
+sentence that updates stay manual, and why. `aira update on` refuses with the same reason. An unsupported architecture
+is refused by setup itself.
+
+`aira update off` pauses, and recovery keeps running. `aira update remove` deletes the units, the verifier tag and
+`updater/`. It refuses while an update is open. It removes a unit only by the ownership rule of
+[notice units](#update-notices).
+
+#### Manual Updates and Messages
+
+`aira update` stays as before: it takes `stable` with no release check and no order, so it also passes a hold. In an
+enrolled install it holds `updater/auto.lock` and refuses with `update_running` while a run holds it. A successful one
+ends unfinished host work. `apply` refuses `--accept-photo-loss`.
+
+**Messages that arrive while AIRA switches are not counted, repeated or reported, and may stay unanswered.** Setup and
+`docs/INSTALL.md` say so. The switch starts only with zero active turns. Nothing is sent about an update. Its state is
+in `aira update status` and `aira status`.
+
+#### What the Updater Deletes
+
+Beside its own trees, the updater deletes only what it made itself: the local pins that its installer created, its
+`deploy-recovery` backups, and the `ghcr.io/tolonglabs/aira@sha256:...` references of its own pulls. The state records
+each by exact name. A reference is recorded only when it was absent before the updater pulled it.
+
+After a run that ends `deployed`, it keeps those of the last two committed updates and deletes the rest, those of failed
+attempts included. It deletes nothing while an attempt, a journal or unfinished host work is open. It never deletes:
+
+- a pin that `.env` or `update.json` names, or a backup that `update.json` names;
+- a reference whose image runs, is the verifier, is selected by `.env`, has a container, or is named by an open attempt,
+  adoption, finish entry, journal, hold or one of the two kept updates.
+
+A pin alone does not free a pulled image, because its registry reference still holds it; the removal of that reference
+does. Removal is plain `docker image rm`, never forced. What a manual update made stays, and nothing is pruned by
+pattern. A deletion that fails stays recorded for a later run and never fails the update.
+
+#### An Older Launcher
+
+An update does not replace the installed launcher. When `updater/auto.json` has a newer `schemaVersion` than a launcher
+knows, every `aira update` subcommand of the updater refuses with `updater_newer` and names
+`<install>/updater/current/aira`, which is current.
 
 ### Update Notices
 
@@ -1375,6 +1479,9 @@ record that disagrees with `stable`, withdraws the offer. An offer that no succe
 expires. A tampered, linked or foreign `notices.json` is refused with `config_invalid`; `off` removes it.
 
 **Where It Shows.** Only in `aira status` warnings and `aira update notices`. No dashboard part and no WhatsApp message.
+
+**With Automatic Updates.** Notices do not change. An opted-in owner can still be told about a release that the updater
+has not installed yet, or holds. `aira update status` says which, and names the command for a hold.
 
 **Launcher Identity.** `aira --version` and `notices status` report the release of the checkout that built the launcher
 and the launcher bundle digest, or `checkout`.
