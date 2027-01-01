@@ -455,8 +455,9 @@ aira doctor
 aira update --json
 ```
 
-Standalone stable installations update explicitly; there is no automatic portable update timer. Update pins the
-previous and candidate images, waits for idle, verifies a private backup and changes only the image selection. It
+A standalone stable installation can update itself; see [Automatic Updates](#automatic-updates). `aira update` is the
+manual way. It takes `stable` without the release check of automatic updates. Update pins the previous and candidate
+images, waits for idle, verifies a private backup and changes only the image selection. It
 checks service/owner health, the actual ports and a deterministic isolated turn before accepting the new image.
 It does not send a real message or contact a real model. Legacy and CI-managed installations keep their existing
 deployment channel; `aira update` does not override it.
@@ -482,9 +483,35 @@ settings, credentials and revision state with their permissions. It does not rep
 See [standalone deploy backup](trd/storage.md#standalone-deploy-backup) and
 [standalone update](trd/deployment.md#standalone-stable-update) for the complete recovery contract.
 
+### Automatic Updates
+
+**Not in v1.11.0 or earlier:** `setup --no-auto-update`, `start --no-auto-update`, `update on`, `update off`,
+`update status`, `update apply` and `update remove`.
+
+`aira setup` turns automatic updates on for a new installation. `--no-auto-update` leaves them off. An existing
+installation stays as it is: upgrade the launcher, run `aira update` once, then `aira update on`. It needs a systemd
+user manager with lingering (`loginctl enable-linger`), and a published release.
+
+```sh
+aira update status          # what runs, the last run and why updates wait
+aira update off             # pause; on resumes
+aira update apply vX.Y.Z    # install this release now; this also approves what holds it
+aira update remove          # delete the updater; also run this before you remove the install folder
+```
+
+**Messages sent while AIRA updates may stay unanswered.** They are not counted, repeated or reported; people write again.
+Nothing is sent about an update: look at `aira update status` or `aira status`.
+
+AIRA installs each signed public release in order, after it waits for zero active turns, and backs up your data first.
+A release that fails is rolled back and not tried again, and the next one then waits for you. Updates also wait while
+web photos are attached, and for a release that asks for a step by hand. It keeps the images and backups of its last two
+updates and deletes those of older ones. What a manual `aira update` made stays.
+The installed `aira` is not updated. When it is older than the updater it says so, and names the one to run.
+The [contract](trd/deployment.md#standalone-automatic-updates) has the details.
+
 ### Update Notices
 
-Manual updates are the default and send no requests. To be told about a new release without applying it:
+Manual updates send no requests. To be told about a new release without applying it:
 
 ```sh
 aira update notices on          # one daily user timer; add --on-use to check during aira status instead

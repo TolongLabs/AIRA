@@ -9,7 +9,10 @@ export interface Snippet {
 
 export interface Document {
   snippets: Snippet[]
-  /** Commands that the text lists as `**Not in vX.Y.Z:**`, by release. */
+  /**
+   * Commands that the text lists as `**Not in vX.Y.Z:**`, by release. A marking of `vX.Y.Z or earlier` is listed as
+   * `<=vX.Y.Z`.
+   */
   unreleased: Record<string, string[]>
   /** Raw HTML that holds code. The parser gives no code node for it. */
   htmlCode: string[]
@@ -49,8 +52,8 @@ export function readDocument(markdown: string): Document {
         document.unreleased[marking]!.push(text.replace(/^(\S*\/)?aira /, ''))
       }
     } else if (node.type === 'text') {
-      const release = /^Not in (v\d+\.\d+\.\d+):$/.exec(text)?.[1]
-      if (release && node.parent?.type === 'strong') marking = release
+      const [, release, earlier] = /^Not in (v\d+\.\d+\.\d+)( or earlier)?:$/.exec(text) ?? []
+      if (release && node.parent?.type === 'strong') marking = earlier ? `<=${release}` : release
       else if (text.includes('.')) marking = undefined
     }
   }

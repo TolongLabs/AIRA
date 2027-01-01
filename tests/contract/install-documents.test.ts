@@ -43,7 +43,12 @@ function problems(readme: string, guide: string, judge: (tag: string, commands: 
     const commands = document.snippets.flatMap((snippet) => airaCommands(snippet.code))
     const verdicts = judge(tag, commands)
     // Only the guide may name a command that the release lacks, and only with the marking of that release.
-    const marked = name === 'README.md' ? [] : (document.unreleased[tag] ?? [])
+    const applies = (key: string) =>
+      key === tag || (key.startsWith('<=') && tag.localeCompare(key.slice(2), 'en', { numeric: true }) <= 0)
+    const marked =
+      name === 'README.md'
+        ? []
+        : Object.entries(document.unreleased).flatMap(([key, commands]) => (applies(key) ? commands : []))
     commands.forEach((command, index) => {
       const words = command.join(' ')
       const exempt = marked.some((entry) => words === entry || words.startsWith(`${entry} `))
@@ -122,6 +127,13 @@ describe('document reader', () => {
     expect(guide('**Not in v1.7.0:** `nope`.\n\n`aira nope`')).toEqual(['docs/INSTALL.md: aira nope'])
     expect(guide('**Not in v1.8.0:** `other`. Run `aira nope`.')).toEqual(['docs/INSTALL.md: aira nope'])
     expect(guide('<!-- **Not in v1.8.0:** `nope`. -->\n\n`aira nope`')).toEqual(['docs/INSTALL.md: aira nope'])
+  })
+
+  it('exempts an older release through a marking that names it or a later one', () => {
+    const guide = (text: string) => check({ guide: `${good}\n${text}\n` })
+    expect(guide('**Not in v1.8.0 or earlier:** `nope`.\n\n`aira nope`')).toEqual([])
+    expect(guide('**Not in v1.11.0 or earlier:** `nope`.\n\n`aira nope`')).toEqual([])
+    expect(guide('**Not in v1.7.9 or earlier:** `nope`.\n\n`aira nope`')).toEqual(['docs/INSTALL.md: aira nope'])
   })
 
   it.each([

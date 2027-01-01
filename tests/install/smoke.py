@@ -515,7 +515,7 @@ def main() -> int:
         note("step 2/12 collision discovery setup")
         held = [hold_port(SITE_WANT), hold_port(CORE_WANT)]
         code, setup = run_json(str(checkout_launcher),
-                               ["setup", "--home", str(home), "--no-open", "--image", image],
+                               ["setup", "--home", str(home), "--no-open", "--no-auto-update", "--image", image],
                                SETUP_TIMEOUT_S)
         check(code == 0 and setup.get("outcome") == "ok", "setup_failed",
               f"Setup failed: {setup.get('error', {}).get('code', code)} "

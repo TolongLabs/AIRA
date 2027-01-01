@@ -398,6 +398,11 @@ jobs:
             fi
           done
 
+      - name: Exercise standalone automatic updates with kills during the switch
+        run: |
+          python3 tests/install/standalone-update.py --image "aira-onboarding-candidate:${SHORT_SHA}" \
+            --work "$RUNNER_TEMP/aira-standalone-update"
+
       - name: Verify the installed separate photo attachment and paired rollback
         run: |
           python3 tests/install/run_standalone_photo_attachment.py \

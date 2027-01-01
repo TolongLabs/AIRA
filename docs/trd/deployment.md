@@ -1353,6 +1353,9 @@ installer starts, the updater records the outcome `failed`, reason `interrupted`
 core, it records `interrupted`. So a kill before the stop gets the usual 3 tries. A kill from the stop on leaves the old
 version and rejects the release, as on a host. The host's rule does not change.
 
+`tests/install/standalone-update.py` runs the updater and installer against real containers, with kills during the
+switch. The releases, their signature, `systemctl` and lingering are fakes.
+
 #### Enrolment and Removal
 
 `aira setup` turns automatic updates on for a new installation. `--no-auto-update`, on `setup` and `start`, leaves them
