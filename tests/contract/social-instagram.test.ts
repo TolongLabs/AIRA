@@ -748,6 +748,31 @@ describe("Instagram's error route", () => {
     expect(parseInstagramPageResult(fixture(name), other, 1500)).toEqual({ status: 'none' })
   })
 
+  describe('on a /p/ link', () => {
+    const post = parseSocialPostUrl('https://www.instagram.com/p/AbCdEfGhIjK/')!
+    const asPost = (name: string) => fixture(name).replaceAll('/reel/', '/p/')
+
+    it('reads the same error route as unavailable', () => {
+      expect(parseInstagramPageResult(asPost('unavailable'), post, 1500)).toEqual({ status: 'unavailable' })
+    })
+
+    it('still ignores a route that names another post, and leaves an age limit to Reels', () => {
+      const another = parseSocialPostUrl('https://www.instagram.com/p/Other000000/')!
+      expect(parseInstagramPageResult(asPost('unavailable'), another, 1500)).toEqual({ status: 'none' })
+      expect(parseInstagramPageResult(asPost('restricted'), post, 1500)).toEqual({ status: 'none' })
+    })
+  })
+
+  it('keeps missing_post when yt-dlp then times out', async () => {
+    const viewer = buildViewer(settings, {
+      fetcher: vi.fn(async () => new Response(fixture('unavailable'))),
+      runExtractor: vi.fn(async () => ({ reason: 'timeout' })),
+      lookup: async () => ['8.8.8.8'],
+      warn: vi.fn()
+    })
+    expect(await viewer.lookup(target)).toMatchObject({ status: 'failed', reason: 'missing_post' })
+  })
+
   it('counts restricted_age only inside the error route', () => {
     const elsewhere = `<script>{"restricted_age":13}</script><script type="application/json" data-sjs>${JSON.stringify({
       url: '/reel/AbCdEfGhIjK/',
