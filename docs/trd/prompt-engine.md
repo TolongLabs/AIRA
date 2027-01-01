@@ -190,7 +190,7 @@ to either question returns no coverage and no reasoning; mood keeps its own fall
 questions from 80% of the monthly budget; the mood question continues. Without the hosted judge, coverage and reasoning
 are always absent.
 
-**Gap:** the spend guard should stop the mood question from 80% of the monthly budget too, as
+**Gap ([#765][gap-765]):** the spend guard should stop the mood question from 80% of the monthly budget too, as
 [Models](models.md) says. It does not.
 
 ## Reply Depth
@@ -577,3 +577,5 @@ The core decides the bubbles. The gateway only delivers them.
 | `format.timeZone`              | `Asia/Kuala_Lumpur` | The time zone code uses when it writes a time in a reply, such as a due time in `/reminders`, and the local time with its offset that block 4 gives the model |
 
 Per-chat switches for expressions and length are settings, not configuration. See [Data](data.md).
+
+[gap-765]: https://github.com/TolongLabs/AIRA/issues/765
