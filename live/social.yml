@@ -1,8 +1,12 @@
 # Real public posts for `bun run live:social` (docs/trd/harness.md#social-link-check).
 # Only posts of official or institutional accounts. Never a private person's post, never a link from a chat.
 # A case that reports "needs a new link" was deleted or moved: replace the link, keep the type.
-# Not proven, so not listed: Reddit, Rednote and Douyin; TikTok photo and short links; fb.watch, Facebook share and
-# group links; Instagram /tv/ and share links; Threads carousel and share links; Bilibili parts; Lemon8 share links.
+# Not proven, so not listed:
+# - Reddit: no post of an institution was found logged out.
+# - Rednote, Douyin and LinkedIn posts other than the one below: only a paid reader reads them.
+# - TikTok photo and short links: a photo needs the TikTok mirror, which is off by default.
+# - Facebook permalink.php: the page read ran out of time. fb.watch, share and group links: none found.
+# - Instagram /tv/ and share links, Threads carousel and share links, Bilibili parts, Lemon8 share links: none found.
 cases:
   # NASA and NASA Webb
   - platform: x
@@ -58,6 +62,10 @@ cases:
   - platform: youtube
     type: embed
     url: 'https://www.youtube.com/embed/rM0njdphTL8'
+    expect: [text, author, duration, video]
+  - platform: youtube
+    type: share
+    url: 'https://youtu.be/aZEWgsQIHMI'
     expect: [text, author, duration, video]
   - platform: youtube
     type: short
