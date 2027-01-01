@@ -122,7 +122,7 @@ refusal, the code carries the HTTP status. The URL, headers and response body st
 One list, used by records, alerts and tests: the model kinds in [Models](models.md#failure-kinds), plus
 `tool_timeout`, `tool_error`, `tool_refused`, `judge_unavailable`, `media_unreadable`, `memory_rejected`,
 `persona_leak`, `memory_job_failed`, `config_invalid`, `binding_invalid`, `gateway_malformed`, `gateway_unmarked`, `turn_interrupted`, `storage_error`,
-`storage_low_space`, `backup_failed`, `feedback_rejected`, `feedback_sync_failed`, `internal`.
+`storage_low_space`, `backup_failed`, `backup_stale`, `feedback_rejected`, `feedback_sync_failed`, `internal`.
 
 The list lives in `src/records/kinds.ts`. Alert delivery follows the Deployment decisions.
 
@@ -155,17 +155,29 @@ No external telemetry or automatic diagnostic upload.
 - WhatsApp ids and phone-like strings are replaced with stable hashes. Configured secrets are masked. Anything
   else, including message text and names, passes through unchanged.
 - Tool arguments are logged by shape (keys and types), not by value.
-- The default logger redacts every value found in `process.env`, not only `.env` entries. A value shorter than 6
-  characters is not masked, so a short secret is not safe to rely on. Redaction lives in `src/records/redact.ts`.
+- The app's logger and records mask the values of the credentials that `SECRET_NAMES` in `src/app.ts` lists. A logger
+  built without a redactor masks the variables whose name ends in `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASS`,
+  `CREDENTIAL` or `CREDENTIALS`.
+- A value shorter than 4 characters is not masked, so a short secret is not safe to rely on. Redaction lives in
+  `src/records/redact.ts`.
 
-Verbatim text is kept in four places only:
+Verbatim text is kept in these places:
 
-| Store                 | Holds                                                      | Retention                               |
-| --------------------- | ---------------------------------------------------------- | --------------------------------------- |
-| `session_message`     | The conversation window the bot needs to work              | `records.windowDays`                    |
-| `group_context`       | Group messages not sent to AIRA, kept for context chaining | `records.windowDays`, at most 50 a chat |
-| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem  | `records.diagnosticsHours`              |
-| `feedback_report`     | Zod-checked answers submitted through the feedback form    | `records.feedbackDays`                  |
+| Store                 | Holds                                                          | Retention                                |
+| --------------------- | -------------------------------------------------------------- | ---------------------------------------- |
+| `session_message`     | The conversation window the bot needs to work                  | `records.windowDays`                     |
+| `group_context`       | Group messages not sent to AIRA, kept for context chaining     | `records.windowDays`, at most 50 a chat  |
+| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem      | `records.diagnosticsHours`               |
+| `feedback_report`     | Zod-checked answers submitted through the feedback form        | `records.feedbackDays`                   |
+| `web_photo_*`         | Subjects, plans and drafted replies of photo requests          | Scrubbed after `records.windowDays`      |
+| `memory_item`         | Facts and summaries                                            | Until forgotten ([Memory](memory.md))    |
+| `reminder`            | The text to remind about                                       | Never pruned                             |
+| `research_job`        | The topic and the findings                                     | Never pruned                             |
+| `tool_result`         | What a tool returned, such as the facts a forget search listed | Never pruned                             |
+| `agent_*`             | Agent session content                                          | Owned by [Agents MCP](agents.md#privacy) |
+
+**Gap:** nothing deletes `reminder`, `research_job` or `tool_result` rows, so their text stays for good. The reminder
+schema says its text is pruned with the reminder.
 
 ## Retention
 
@@ -174,6 +186,9 @@ none exists or it is at least 24 hours old. An hourly check repeats this decisio
 Each attempt opens a `job_run` row before work and closes it with its outcome, including failures. Defaults: turn and child records 90 days, diagnostics 72 hours, window messages 7
 days, setting changes kept. Pruning writes its own `job_run` row with counts. Rows are exported to the archive before
 they are deleted. See [Persistence](storage.md#analytics-and-the-archive).
+
+**Gap:** with `archive.enabled` on, its default, nothing is pruned while the [disk guard](storage.md#disk-guard) pauses
+the archive. That includes window messages and diagnostics. Only feedback answers still expire and clear.
 
 Two rows never fall to the cutoff. A turn whose state is `running` is kept, and the newest `session_message` row
 always stays: it is the high-water mark the memory cursors count from, and an empty window table would hand out the
