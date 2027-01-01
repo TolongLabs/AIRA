@@ -121,7 +121,7 @@ tool-call limit stay. The handler also refuses:
 
 - a subject that, case-folded, equals the display name of an identity that has sent in this chat, or
   contains a phone-like string or `@` (whole-subject match, no token match);
-- a call over `photos.maxPerSenderPer10Min` (default 6) or `photos.maxPerChatPerHour` (default 30).
+- a call over `photos.maxPerSenderPer10Min` (default 20) or `photos.maxPerChatPerHour` (default 60).
 
 A newer same-member negation retires an unclaimed request. Cancellation patterns cancel; they never
 grant. Window scoping, the forget epoch and history checks bound what the forced step reads.
@@ -306,8 +306,8 @@ use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and na
 
 | Tool              | Does                                                                       | Mode     | Command            | Kind        | Feature Switch       |
 | ----------------- | -------------------------------------------------------------------------- | -------- | ------------------ | ----------- | -------------------- |
-| `recall`          | Searches what AIRA remembers in this chat                                  | both     | `/recall`          | Skill-style | none                 |
-| `note`            | Writes one fact into this chat's memory                                    | both     | `/remember`        | Skill-style | none                 |
+| `recall`          | Searches what AIRA remembers in this chat                                  | both     | `/recall`          | Skill-style | `features.memory`    |
+| `note`            | Writes one fact into this chat's memory                                    | both     | `/remember`        | Skill-style | `features.memory`    |
 | `forget`          | Forgets one named fact                                                     | both     | `/forget`          | Skill-style | none                 |
 | `history_search`  | Searches what was said in this chat before                                 | both     | `/history`         | Skill-style | none                 |
 | `web_search`      | Searches the web                                                           | both     | `/search`          | Skill-style | `features.search`    |
@@ -327,6 +327,8 @@ use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and na
 | `lingo_note`      | Files what one of this chat's words means                                  | implicit | none               |             | none                 |
 | `help`            | Lists the commands this chat may use                                       | explicit | `/help`            | Direct      | none                 |
 | `list`            | Says what AIRA can do in this chat, in plain words                         | explicit | `/list`            | Direct      | none                 |
+
+`agents_lookup` and `agents_prepare` (`features.agents`, implicit) are specified in [Agents MCP](agents.md).
 
 - `make_report` caps the title at 120 characters and each section body at 4,000, across 1 to 8 sections.
 - `read_page` reads through Exa's contents endpoint, with a live crawl when Exa has no copy, so a page that refuses
@@ -355,10 +357,6 @@ use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and na
 - A failed schedule-file rewrite warns `reminder_schedule_sync_failed` and leaves the committed row. The next change
   or start-up reconciliation rewrites the file.
 - `send_photo` downloads at most 5 MB. It accepts only jpeg, png, webp and gif, and refuses a non-image as invalid.
-- `send_photo` finds candidates through the search provider's image search. With Exa it is one fallback search call that
-  asks for each result's main image and up to 3 image links per result; candidates keep result order, the main image first,
-  and only `https` URLs with an image extension or an image content type are tried, at most 3, until one downloads
-  within the limits. With no image search, `send_photo` answers `unavailable`.
 - `research_start` refuses a second concurrent job per chat. A topic that names a pdf or a report presets the PDF want.
 - `report_pdf` carries its own 25-second timeout, above the 15-second default.
 - Media watching is not a tool. It runs at intake. See [Models](models.md#media-watching).
@@ -677,8 +675,10 @@ Connected sessions use [Agents MCP](agents.md) with separate, per-person access.
   keys it does not own, so the host service that reads it never sees half a file.
 - A tool that changes a file commits its receipt only after the write succeeds. Receipts name the chat by its internal id.
 - `market_quote` takes up to 20 symbols. `market_news` defaults to 8 headlines, at most 15. `market_analyse` defaults
-  to a 1-year span with news. Provider calls carry `owner.timeoutMs`, 10 seconds by default, inside the tool's own
-  time limit, and news stays within 7 days. Short names resolve through ticker, index and coin alias tables before lookup.
+  to a 1-year span with news. Provider calls carry `owner.timeoutMs`, 15 seconds by default, and news stays within 7
+  days. Short names resolve through ticker, index and coin alias tables before lookup.
+- **Gap:** a provider call should time out inside the tool's own time limit. `owner.timeoutMs` equals the 15-second
+  tool default, so the tool limit ends first and a hung provider fails the whole call.
 - Watchlists, alerts and positions are keyed by WhatsApp chat id in the host file, while receipts name the chat by its
   internal id.
 - An empty `owner.marketsConfig` leaves the watch tools off.
@@ -745,7 +745,7 @@ registry over that protocol so both runners use identical tools. See [Models](mo
 | `tools.maxCallsPerTurn`     | 8       | Ceiling on tool calls in one turn; each chat sets `tools.maxPerMessage` below it    |
 | `tools.timeBudgetMs`        | 15000   | Limit on total tool time in one turn                                                |
 | `tools.defaultTimeoutMs`    | 15000   | Timeout when a tool sets none                                                       |
-| `search.provider`           | `off`   | Web search backend, or `off`                                                        |
+| `search.provider`           | `exa`   | Web search backend, or `off`                                                        |
 | `mcp.servers`               | `[]`    | External tool servers                                                               |
 | `lessons.lyricsProvider`    | `off`   | The lyrics provider, or `off`                                                       |
 | `feedback.formUrl`          | `''`    | Google Form responder URL; empty leaves `feedback_link` unavailable                 |
