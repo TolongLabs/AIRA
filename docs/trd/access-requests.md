@@ -434,8 +434,11 @@ identity write and any other work, the core requires all of the following in one
 - a message id with no mark in `access_seen`. The same transaction writes the mark.
 - an intact scope, as [Request Record](#request-record) defines it.
 
-A repeat of an accepted id returns the stored result of the first turn under the replay rules of
-[Standalone Typed Delivery](system.md#standalone-typed-delivery). It never starts a second turn. An id first seen
+A repeat of an accepted id starts no second turn and issues nothing once its message is settled, waiting or running.
+One case runs: the same sender repeats a message that a crash or a rejected request left unsettled, as
+[Repeat Requests](reliability.md#repeat-requests) defines it. The repeat passes every check above, the cutoff and the
+age by the time of its mark. It writes no mark, counts against no limit of marks, and runs one turn. A message that a
+cancellation removed from the queue is dropped. An id first seen
 before activation is refused for the life of its mark, also after a restart. Marks live for fourteen days, at most
 2 000 per scope. The mark of a join, and that of a message or a group notice whose report ended an approval or an
 activation, are apart. When a scope is full, new traffic is refused until marks expire; an old mark is never dropped
@@ -451,7 +454,7 @@ scheduled reminder is offered or promised in a managed chat, and the reply says 
 
 A group turn has kind `group`, the group as its chat and the real sender, by phone when WhatsApp supplied it, also
 when an `allowedSenders` restriction knows the sender by the other form. The sender's name is not sent. A group turn
-never joins another message in one turn: it claims its own message alone, also after an interrupted turn. Its window
+never joins another message in one turn: it claims its own message alone, also when an interrupted turn holds it. Its window
 ends at that message before any size limit applies, and holds another member's message only when that message was
 answered. A group turn runs with media, autofetch, reminders and group context collection off.
 

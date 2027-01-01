@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 191 records, in ID order.
+social readers. 192 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -271,6 +271,7 @@ social readers. 191 records, in ID order.
 | ADR-0272 | 2027-01-01 | [Tell an Unreadable Post Page From a Missing Post][ADR-0272]                            | Accepted, partly superseded by [ADR-0297]                     |
 | ADR-0273 | 2027-01-01 | [Read X Posts Through vxTwitter Second][ADR-0273]                                       | Accepted                                                      |
 | ADR-0274 | 2027-01-01 | [Read the Reddit Archive After a Rate Limit][ADR-0274]                                  | Accepted                                                      |
+| ADR-0294 | 2027-01-01 | [Run a Lost Message Once on Its Repeat][ADR-0294]                                       | Accepted                                                      |
 | ADR-0295 | 2027-01-01 | [Read Named-Page Pfbid Links and Record a Bot Check][ADR-0295]                          | Accepted                                                      |
 | ADR-0296 | 2027-01-01 | [Give the Plain Reason a Post Sends Nothing][ADR-0296]                                  | Accepted                                                      |
 | ADR-0297 | 2027-01-01 | [Alert Only When an Unreadable Page Costs the Member][ADR-0297]                         | Accepted                                                      |
@@ -463,6 +464,7 @@ social readers. 191 records, in ID order.
 [ADR-0272]: 0272-tell-an-unreadable-post-page-from-a-missing-post.md
 [ADR-0273]: 0273-read-x-posts-through-vxtwitter-second.md
 [ADR-0274]: 0274-read-the-reddit-archive-after-a-rate-limit.md
+[ADR-0294]: 0294-run-a-lost-message-once-on-its-repeat.md
 [ADR-0295]: 0295-read-named-page-pfbid-links-and-record-a-bot-check.md
 [ADR-0296]: 0296-give-the-plain-reason-a-post-sends-nothing.md
 [ADR-0297]: 0297-alert-only-when-an-unreadable-page-costs-the-member.md
