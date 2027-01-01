@@ -726,6 +726,9 @@ async function deploy(run: Run): Promise<DeployHostResult> {
   // A core that cannot be read is in no state a deploy may act on.
   if (!cores) return end(run, 'deferred', config.recover ? 'service_not_stopped' : 'service_not_running')
   const [core] = cores
+  // The updater saw a running core: without exactly that one there is nothing to replace, and nothing to provision.
+  if (config.from && !config.recover && (cores.length !== 1 || core!.status !== 'running'))
+    return end(run, 'deferred', 'service_not_running')
   // The data folder is the running container's own mount source. Only without a container is it read from .env.
   const dataRoot = core ? core.dataRoot : await installDataRoot(config.installDir)
   try {

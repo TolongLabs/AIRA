@@ -251,26 +251,41 @@ export function provenRelease(
 }
 
 const CI = '.github/workflows/ci.yml'
-const INDEX_OUTPUT = '${{needs.image-index.outputs.digest}}'
+const ON_MAIN = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 
-/** A line that runs `host-upgrade.ts`, not one that names it, and the digest in its `--candidate`. */
-const CANDIDATE_FLAG =
-  /^[ \t]*bun[ \t]+tests\/install\/host-upgrade\.ts\b[^\n]*\s--candidate[ =]"?ghcr\.io\/tolonglabs\/aira@(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
+/** A GitHub expression, as the workflow writes it. */
+const expression = (value: string) => `\${{ ${value} }}`
 
-/** Whether the `qa-deploy` job rehearses the digest that the run's own index job published. */
+/**
+ * The whole rehearsal step of `qa-deploy`. What it runs, how it checks the report and the name that carries the baseline
+ * are accepted only together, so the step that passed is known to have used both digests.
+ */
+const REHEARSAL_STEP = {
+  name: `Rehearse from ${expression('steps.baseline.outputs.version')} ${expression('steps.baseline.outputs.digest')}`,
+  env: {
+    INDEX_DIGEST: expression('needs.image-index.outputs.digest'),
+    BASELINE_VERSION: expression('steps.baseline.outputs.version'),
+    BASELINE_DIGEST: expression('steps.baseline.outputs.digest'),
+    CASES:
+      'upgrade,bad-candidate,fails-after-switch,killed-switch,killed-paused,open-work,failed-unit,site-down,epoch,dies-after-migration,updater-tick'
+  },
+  run: String.raw`report="$RUNNER_TEMP/qa-deploy.json"
+bun tests/install/host-upgrade.ts --candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST" \
+  --baseline "ghcr.io/tolonglabs/aira@$BASELINE_DIGEST" --baseline-version "$BASELINE_VERSION" \
+  --require "$CASES" --report "$report"
+jq -e --arg candidate "$INDEX_DIGEST" --arg baseline "$BASELINE_DIGEST" --arg cases "$CASES" '
+  .schemaVersion == 2 and .candidate == $candidate and .baseline == $baseline
+  and all(.rows[]; .result == "pass")
+  and (($cases | split(",")) - [.rows[].case] == [])' "$report" > /dev/null
+`
+}
+
+/** Whether `qa-deploy` rehearses the digest that the run's own index job published, and nothing can hide a failure. */
 function rehearsesByDigest(ci: string): boolean {
   const job = parse(ci)?.jobs?.['qa-deploy']
-  if (![job?.needs].flat().includes('image-index')) return false
-  const disabled = (entry: { if?: unknown }) => /^(\$\{\{\s*)?false(\s*\}\})?$/.test(String(entry?.if).trim())
-  if (disabled(job)) return false
-  return [job.steps ?? []].flat().some((step) => {
-    if (disabled(step)) return false
-    const command = String(step?.run ?? '').replace(/\\\n/g, ' ')
-    const passed = CANDIDATE_FLAG.exec(command)?.[1]
-    if (!passed) return false
-    const value = passed.startsWith('${{') ? passed : { ...job.env, ...step.env }[passed.replace(/[${}]/g, '')]
-    return String(value).replace(/\s/g, '') === INDEX_OUTPUT
-  })
+  if (![job?.needs].flat().includes('image-index') || job.if !== ON_MAIN) return false
+  if (['continue-on-error', 'env', 'defaults'].some((key) => key in job)) return false
+  return [job.steps ?? []].flat().filter((step) => isDeepStrictEqual(step, REHEARSAL_STEP)).length === 1
 }
 
 export function createPromotion(ops: Ops, inputs: Inputs, deadline: number, legacy = LEGACY) {
@@ -355,18 +370,16 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number, lega
     const { run, jobs } = owners[0]!
     const built = Math.min(...newest.map((entry) => entry.attempt))
     const rehearsals = jobs.filter(
-      (job) =>
-        job.name === 'qa-deploy' &&
-        job.conclusion === 'success' &&
-        job.attempt >= built &&
-        job.startedAt !== null &&
-        job.startedAt >= done
+      (job) => job.name === 'qa-deploy' && job.attempt >= built && job.startedAt !== null && job.startedAt >= done
     )
-    if (owners.length !== 1 || run.status !== 'completed' || run.conclusion !== 'success' || !rehearsals.length)
-      fail(none)
+    // Only the latest execution counts. A copy that a re-run kept has the times of the execution it copies.
+    const latest = Math.max(...rehearsals.map((job) => job.startedAt!))
+    const last = rehearsals.filter((job) => job.startedAt === latest)
+    const passed = last.length > 0 && last.every((job) => job.conclusion === 'success')
+    if (owners.length !== 1 || run.status !== 'completed' || run.conclusion !== 'success' || !passed) fail(none)
     // The job names its rehearsal step after the baseline it used.
     const name = `Rehearse from ${from.version} ${from.digest}`
-    if (!rehearsals.some((job) => job.steps.some((step) => step.name === name && step.conclusion === 'success')))
+    if (!last.every((job) => job.steps.some((step) => step.name === name && step.conclusion === 'success')))
       fail(`qa-deploy of CI run ${run.id} did not rehearse from ${from.version} ${from.digest}, the predecessor`)
     return { run: run.id, attempt: built }
   }

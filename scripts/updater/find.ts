@@ -18,6 +18,8 @@ const ISSUER = 'https://token.actions.githubusercontent.com'
 const IDENTITY = `https://github.com/${REPOSITORY}/.github/workflows/promote.yml@refs/heads/main`
 export const READY_TYPE = `https://github.com/${REPOSITORY}/attestations/release-ready/v1`
 const PAGES = 3
+/** Far above any real record. */
+const RECORD_BYTES = 64 * 1024
 const TIMEOUT_MS = 20_000
 
 export interface Installed {
@@ -188,7 +190,8 @@ class Stop extends Error {
     super(answer.reason)
   }
 }
-const hold = (reason: string) => new Stop({ result: 'hold', reason })
+/** `version` is the release an owner could apply, where there is one. */
+const hold = (reason: string, version?: string) => new Stop({ result: 'hold', reason, ...(version ? { version } : {}) })
 
 const releases = z.array(
   z.looseObject({
@@ -248,6 +251,7 @@ async function asset(deps: Deps, release: Release) {
   const response = await get(deps, release.url)
   if (!response.ok) return undefined
   const text = await response.text()
+  if (Buffer.byteLength(text) > RECORD_BYTES) throw hold('invalid_record')
   let record: ReleaseRecord
   try {
     record = shape.parse(strictJson(text))
@@ -293,7 +297,9 @@ export async function find(request: Request, deps: Deps = realDeps): Promise<Ans
   const records = { ...request.records }
   const held: Record<string, string[]> = {}
   const note = (release: Release, record: ReleaseRecord) => {
-    records[record.digest] = record
+    // Only what the walk and the holds read, so that the cache stays small.
+    const { version, tag, commit, digest, predecessor, operator } = record
+    records[digest] = { version, tag, commit, digest, predecessor, operator }
     const lines = [...new Set([...(record.operator?.manual ?? []), ...manualLines(release.body)])]
     if (lines.length) held[record.digest] = lines
     return lines
@@ -301,16 +307,15 @@ export async function find(request: Request, deps: Deps = realDeps): Promise<Ans
   try {
     const list = await published(deps)
     const byVersion = (wanted: string) => list.find((item) => item.version === wanted)
-    /** From the cache by digest, else from the release of that version. */
+    /** The first release is always read as published now; a predecessor from the cache, by digest. */
     const read = async (release: Release, wanted?: string) =>
-      (wanted ? records[wanted] : Object.values(records).find((item) => item.version === release.version)) ??
-      (await asset(deps, release))?.record
+      (wanted ? records[wanted] : undefined) ?? (await asset(deps, release))?.record
 
     const start = target ? byVersion(target.replace(/^v/, '')) : list[0]
     if (!start) throw hold(target ? 'unknown_release' : 'no_release')
     let release = start
     let record = await read(release)
-    if (!record) return { result: 'pending', version: release.version }
+    if (!record) return { result: 'pending', version: release.version, records, held }
     note(release, record)
     if (!target) {
       if (!installed.version) throw hold('unknown_installed')
@@ -318,11 +323,11 @@ export async function find(request: Request, deps: Deps = realDeps): Promise<Ans
       if (installed.version === record.version) throw hold('conflict')
       while (true) {
         const before: ReleaseRecord['predecessor'] = record.predecessor
-        if (!before) throw hold('gap')
+        if (!before) throw hold('gap', release.version)
         if (runs(installed, before)) break
         if (installed.version === before.version || installed.digests.includes(before.digest)) throw hold('conflict')
         if (compare(before.version, record.version) >= 0) throw hold('conflict')
-        if (compare(before.version, installed.version) < 0) throw hold('gap')
+        if (compare(before.version, installed.version) < 0) throw hold('gap', release.version)
         const older: Release | undefined = byVersion(before.version)
         const next: ReleaseRecord | undefined = older && (await read(older, before.digest))
         if (!older || !next) throw hold('missing_link')
@@ -333,7 +338,13 @@ export async function find(request: Request, deps: Deps = realDeps): Promise<Ans
     }
     // The candidate's own bytes, never the cached ones: they are what the installer compares with.
     const fresh = await asset(deps, release)
-    if (!fresh || !(await signed(deps, fresh.record))) return { result: 'pending', version: release.version }
+    // The record that is signed must itself follow what runs: the walk may have read a cached or an earlier one.
+    if (fresh && !target) {
+      const before = fresh.record.predecessor
+      if (fresh.record.digest !== record.digest || !before || !runs(installed, before)) throw hold('conflict')
+    }
+    if (!fresh || !(await signed(deps, fresh.record)))
+      return { result: 'pending', version: release.version, records, held }
     const manual = note(release, fresh.record)
     const { digest: image, commit, tag, predecessor, operator } = fresh.record
     return {

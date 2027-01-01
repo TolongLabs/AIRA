@@ -632,6 +632,16 @@ describe('a release on the host', () => {
   })
 
   it.each([
+    ['service_not_running', 'absent', 0],
+    ['service_not_running', 'exited', 10]
+  ] as const)('provisions nothing when the core the updater saw is gone: %s, %s', async (reason, state, dbBytes) => {
+    const fake = createFake({ state, dbBytes })
+    const result = await fake.run({ from: PREVIOUS_IMAGE })
+    expect(result).toMatchObject({ action: 'deferred', reason })
+    expect(fake.calls.filter((call) => /^(stage|create|start)/.test(call))).toEqual([])
+  })
+
+  it.each([
     ['deployed', {}],
     ['rolled_back', { newReadyMs: Number.POSITIVE_INFINITY }],
     ['deferred', { turns: [1] }]
