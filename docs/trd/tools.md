@@ -247,6 +247,9 @@ tool and says the rest in their own words.
 | Direct      | Code runs the handler and answers in plain words from the tool's result                                                                                                                           | None       |
 | Skill-style | The model receives the free text and only the named tool, and must fill its arguments. Code validates them, runs the handler and issues the receipt. The model then writes the reply in character | One        |
 
+A direct command is keyed by its chat and message id. When a turn is lost after the command committed a change, the
+repeat of the message replays the stored result and runs the handler no more.
+
 ### Rules For Skill-Style Commands
 
 - **The command decides the tool.** The first call of the turn is the named tool. The model cannot pick another

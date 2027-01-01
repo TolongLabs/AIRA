@@ -68,7 +68,8 @@ inserted once. A repeat resolves like this:
 | Running      | Waits for that turn, then reads what it stored. Retried up to 3 times. |
 | Otherwise    | Runs again as a retry.                                                 |
 
-A turn can also claim an earlier stored message that no turn answered, for example one left by a crash. A member's
+A turn can also claim an earlier stored message that no turn answered, for example one left by a crash. It never
+claims a member's command-shaped message: that message runs only as its own turn, when it is repeated. A member's
 message claimed this way follows the claiming turn. A row that code stored (a reminder, research findings, a job or a
 notice) does not: its own request runs or replays by the table, whatever the claiming turn did.
 
@@ -76,10 +77,17 @@ notice) does not: its own request runs or replays by the table, whatever the cla
 - A member's turn that delivers a reply after a successful last model call answers the message. The turn's close
   marks it dropped in the same transaction, so a repeat gets the empty reply.
 - A turn that ends any other way releases the claim, so a repeat runs: a failed, declined, cancelled or interrupted
-  turn, a scheduled turn, or a reply written by code alone or after a failed model call. A turn that handed a
-  confirmation to [Agents](agents.md#delivery) has answered it.
+  turn, a scheduled turn, or a reply written by code alone or after a failed model call. The identity line that code
+  writes after two flagged replies is such a reply.
+- A turn that handed a confirmation to [Agents](agents.md#delivery) has answered it and its own messages, however it
+  closes.
 - A turn that fails with no reply and rejects its request releases its own messages too.
 - A repeat that joins a newer waiting message in one batch claims up to the latest of them.
+- A [managed chat](access-requests.md#turns-and-delivery) also marks each message id at admission. A repeat passes
+  that mark only while the message is unsettled: it has no inbound row yet, or its row is open with no turn running
+  or waiting for it. Every other repeat stays refused.
+- A direct command that committed a change and then lost its turn does not run again. Its repeat answers from the
+  stored result ([Tools](tools.md#explicit-calls-text-commands)).
 
 ### Owned photo turns
 

@@ -371,7 +371,8 @@ Each request is one of four kinds, decided in this order (measured on the stagin
   the transaction that records its arrival. A turn claims the messages it answers when it opens, and its reply is
   ordered after them. So a message that arrives while a turn runs is answered by the next turn, and a turn that was
   interrupted leaves its messages for the turn that runs again. A turn claims only unanswered rows up to its newest
-  message id. Rows of an interrupted turn can be claimed again. Later rows stay for a later turn. A repeat of a
+  message id. Rows of an interrupted turn can be claimed again, but a member's command-shaped message only by its
+  own repeat. Later rows stay for a later turn. A repeat of a
   message that another turn claimed follows [Repeat Requests](reliability.md#repeat-requests).
 - **A marker in message text changes nothing.** Message text is the user's, so it can hold a forged marker. When
   the newest user content holds more than one marker, all of them must name the same platform, kind, chat and
