@@ -879,7 +879,7 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `AIRA_IMAGE`                                                                         | env          | `ghcr.io/tolonglabs/aira`                 | [Deployment](trd/deployment.md)         |
 | `AIRA_VERSION`                                                                       | env          | stable                                    | [Deployment](trd/deployment.md)         |
 | `AIRA_CORE_URL`                                                                      | env          | `http://127.0.0.1:9881`                   | [Deployment](trd/deployment.md)         |
-| `AIRA_DEPLOY_LOG`                                                                    | env          | install or `/var/lib/aira` path           | undocumented                            |
+| `AIRA_DEPLOY_LOG`                                                                    | env          | `deploys.jsonl` in the install folder     | undocumented                            |
 | `RUNNER_PORT`                                                                        | env          | 9882                                      | undocumented                            |
 | `RUNNER_PROGRAM`                                                                     | env          | `claude`                                  | undocumented                            |
 

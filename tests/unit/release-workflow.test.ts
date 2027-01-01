@@ -63,14 +63,7 @@ function prepare(tagCommit: string) {
     '.release-please-manifest.json': '{".":"1.6.1"}',
     'CHANGELOG.md': `${entry}\n`,
     'docs/releases/1.6.1.md': file,
-    '.github/workflows/ci.yml': [
-      'jobs:',
-      '  qa-deploy:',
-      '    needs: [image-index]',
-      '    steps:',
-      '      - run: bun tests/install/host-upgrade.ts --candidate "ghcr.io/tolonglabs/aira@${{ needs.image-index.outputs.digest }}"',
-      ''
-    ].join('\n')
+    '.github/workflows/ci.yml': readFileSync('.github/workflows/ci.yml', 'utf8')
   }
   const path = '.github/workflows/ci.yml'
   const run = {

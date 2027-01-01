@@ -51,12 +51,17 @@ const REPO = resolve(import.meta.dirname, '../..')
 /** Every docker command of the harness gets this and no more: an exported AIRA_DATA_DIR, AIRA_VERSION or AIRA_PORT
  * would win over the fixture's .env and start a test core on the host's own data. */
 const { AIRA_PORT: _port, ...DOCKER_ENV } = commandEnv(process.env)
+/** The fixture folders stay private to their owner, and a hosted runner's user is not the image's. */
+const OWNER = `${process.getuid!()}:${process.getgid!()}`
+/** Cases that start from the published release when one is given: they prove its data migrates. */
+const FROM_BASELINE = ['upgrade', 'dies-after-migration']
 /** Cases of one group run one after another on one install. */
 const GROUPS = [
   ['busy', 'stale', 'stopped', 'install-drift', 'low-disk', 'bad-candidate', 'slow-start'],
   ['open-work', 'autofetch', 'late-commit', 'failed-unit', 'site-down'],
   ['killed-rehearsal', 'killed-paused', 'killed-pause-in-flight'],
-  ['killed-switch', 'fails-after-switch', 'dies-after-migration'],
+  ['killed-switch', 'fails-after-switch'],
+  ['dies-after-migration'],
   ['upgrade'],
   ['inspect-fails', 'late-kill'],
   ['killed-hung'],
@@ -154,7 +159,6 @@ async function orchestrate(): Promise<void> {
 }
 
 async function group(names: string[]): Promise<void> {
-  const upgrading = names.includes('upgrade')
   const updating = names.some((name) => name.startsWith('updater-'))
   const built = JSON.parse(
     execFileSync('docker', ['image', 'inspect', '--format', '{{json .Config.Env}}', options.candidate!], {
@@ -165,7 +169,8 @@ async function group(names: string[]): Promise<void> {
   /** The commit the candidate was built from. */
   const HEAD = built.find((entry) => /^AIRA_BUILD_SHA=[a-f0-9]{40}$/.test(entry))?.slice(15) ?? 'a'.repeat(40)
   /** What the install runs at the start. */
-  const running0 = upgrading ? (options.baseline ?? options.candidate!) : options.candidate!
+  const published = names.some((name) => FROM_BASELINE.includes(name))
+  const running0 = published ? (options.baseline ?? options.candidate!) : options.candidate!
   const root = mkdtempSync(join(tmpdir(), 'aira-rh-'))
   const install = join(root, 'aira')
   const home = join(root, 'home')
@@ -208,6 +213,14 @@ async function group(names: string[]): Promise<void> {
       database,
       sql
     )
+
+  /** The newest migration an image ships. */
+  const newestMigration = (image: string) => {
+    const args = ['run', '--rm', '--network', 'none', '--label', `rehearsal=${project}`, '--entrypoint', 'ls']
+    const shipped = docker(...args, image, '/app/dist/src/storage/migrations')
+    return Math.max(...shipped.split('\n').flatMap((name) => (name.endsWith('.sql') ? [Number(name.slice(0, 4))] : [])))
+  }
+  const applied = () => Number(query('SELECT max(version) FROM schema_migration')[0]![0])
 
   function script(name: string, text: string) {
     writeFileSync(join(bin, name), `#!/bin/bash\n${text}`)
@@ -316,7 +329,10 @@ if (process.env.AIRA_STANDBY !== '1' && process.argv[1]?.endsWith('index.js') &&
     swap(/hostDataDir: ''/, `hostDataDir: '${install}/data'`)
     swap(/batchMs: 1500/, 'batchMs: 50')
     writeFileSync(join(install, 'config.yml'), config)
-    writeFileSync(join(install, 'compose.yml'), install_.compose)
+    // The installer keeps a key that the installed file adds, and the rehearsal copies it.
+    const service = /^ {2}aira:\n/m
+    if (!service.test(install_.compose)) throw new Error('compose.yml changed: services.aira')
+    writeFileSync(join(install, 'compose.yml'), install_.compose.replace(service, `$&    user: '${OWNER}'\n`))
     docker('image', 'tag', running0, `${IMAGE}:${OLD}`)
     const env = {
       COMPOSE_PROJECT_NAME: project,
@@ -654,15 +670,21 @@ await app.close()
     writeFileSync(join(root, 'seed.mjs'), SEED)
     writeFileSync(join(root, 'model.mjs'), MODEL)
     const mounts = ['-v', `${install}/data:/data`, '-v', `${install}/config.yml:/app/config.yml:ro`]
-    const seed = ['-v', `${root}/seed.mjs:/app/seed.mjs:ro`, '--entrypoint', 'node', options.candidate!, 'seed.mjs']
-    docker('run', '--rm', '--network', 'none', '--label', `rehearsal=${project}`, ...mounts, ...seed)
+    // By the core that runs first: a seed by the candidate would leave its migrations nothing to do.
+    const seed = ['-v', `${root}/seed.mjs:/app/seed.mjs:ro`, '--entrypoint', 'node', running0, 'seed.mjs']
+    const as = ['--user', OWNER, '--label', `rehearsal=${project}`]
+    docker('run', '--rm', '--network', 'none', ...as, ...mounts, ...seed)
+    if (running0 !== options.candidate) {
+      const next = newestMigration(options.candidate!)
+      if (next > newestMigration(running0)) expect(applied() < next, 'the seeded database is already migrated')
+    }
     compose('create', '--no-recreate', 'aira')
     // What Docker resolved, before anything starts: every host folder is one of this run's.
     for (const mount of JSON.parse(inspect('{{json .Mounts}}')) as { Type: string; Source: string }[])
       expect(mount.Type !== 'bind' || mount.Source.startsWith(`${root}/`), `a mount outside the run: ${mount.Source}`)
     compose('start', 'aira')
     docker(
-      ...['run', '-d', '--name', `${project}-model`, '--network', `${project}_default`],
+      ...['run', '-d', '--name', `${project}-model`, '--network', `${project}_default`, '--user', OWNER],
       ...['--network-alias', 'fixture-model', '-p', `127.0.0.1:${model}:18555`, '-v', `${root}/model.mjs:/m.mjs:ro`],
       ...['-v', `${install}/dir:/owner`, '--no-healthcheck', '--entrypoint', 'node', options.candidate!, '/m.mjs']
     )
@@ -1954,6 +1976,7 @@ await app.close()
       expect(readFileSync(join(install, '.env'), 'utf8').includes(`AIRA_VERSION=${current}`), '.env not updated')
       expect(existsSync(join(home, '.local', 'bin', 'aira')), 'the host CLI is missing')
       expect(!journal() && leftovers() === '', 'a journal or a rehearsal container is left')
+      expect(applied() === newestMigration(options.candidate!), `migrated only to ${applied()}`)
       expect(sent.silent <= 12_000, `the port was unanswered for ${sent.silent} ms`)
       const before = [life(), installState()].join()
       outcome(await deploy(version, image), 'deployed')
@@ -1961,27 +1984,7 @@ await app.close()
       return `${options.baseline ? 'from the baseline' : 'from itself'} in ${result.seconds} s; ${sent.summary}`
     },
     async 'dies-after-migration'() {
-      const shipped = docker(
-        'run',
-        '--rm',
-        '--network',
-        'none',
-        '--label',
-        `rehearsal=${project}`,
-        '--entrypoint',
-        'ls',
-        options.candidate!,
-        '/app/dist/src/storage/migrations'
-      )
-      const next = String(
-        Number(
-          shipped
-            .split('\n')
-            .filter((name) => name.endsWith('.sql'))
-            .at(-1)!
-            .slice(0, 4)
-        ) + 1
-      )
+      const next = String(newestMigration(options.candidate!) + 1)
       const made = candidate('migrating', undefined, DIES_ON_LISTEN, {
         [`/app/dist/src/storage/migrations/${next.padStart(4, '0')}_rehearsal.sql`]:
           'CREATE TABLE rehearsal_marker (id INTEGER);\n'

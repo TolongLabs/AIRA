@@ -60,19 +60,8 @@ const changelog = `# Changelog
 `
 const NOTES = 'docs/releases/1.8.1.md'
 const child = (architecture: string, digest: string) => ({ digest, platform: { os: 'linux', architecture } })
-const OUTPUT = '${{ needs.image-index.outputs.digest }}'
 const CI = '.github/workflows/ci.yml'
-/** A job that rehearses the digest the same run's index job published. */
-const byDigest = (value = OUTPUT, needs = '[image-index]') => `jobs:
-  qa-deploy:
-    needs: ${needs}
-    steps:
-      - env:
-          INDEX_DIGEST: ${value}
-        run: |
-          bun tests/install/host-upgrade.ts \\
-            --candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST" --report report.json
-`
+const WORKFLOW = readFileSync(CI, 'utf8')
 const index = {
   mediaType: 'application/vnd.oci.image.index.v1+json',
   manifests: [child('amd64', AMD), child('arm64', ARM)]
@@ -125,7 +114,7 @@ function world() {
       'package.json': JSON.stringify({ version: '1.8.1' }),
       '.release-please-manifest.json': JSON.stringify({ '.': '1.8.1' }),
       'CHANGELOG.md': changelog,
-      [CI]: byDigest(),
+      [CI]: WORKFLOW,
       [NOTES]: releaseNotesFile('1.8.1')
     } as Record<string, string>,
     tags: new Map([['v1.8.0', PRIOR]]),
@@ -991,6 +980,13 @@ describe('a restart after an unresolved channel write', () => {
 })
 
 describe('the qa-deploy job at the release commit', () => {
+  /** The workflow of this repository with one change to its rehearsal. */
+  const changed = (from: string | RegExp, to: string) => {
+    const start = WORKFLOW.indexOf('\n  qa-deploy:')
+    const job = WORKFLOW.slice(start).replace(from, to)
+    expect(job, String(from)).not.toBe(WORKFLOW.slice(start))
+    return WORKFLOW.slice(0, start) + job
+  }
   const stops = (ci: string) => {
     const w = world()
     w.state.files[CI] = ci
@@ -1000,31 +996,37 @@ describe('the qa-deploy job at the release commit', () => {
 
   it('accepts the qa-deploy job of this repository', () => {
     const w = world()
-    w.state.files[CI] = readFileSync(CI, 'utf8')
     w.run()
     expect(w.state.writes).toEqual(ALL)
   })
 
-  it.each([
-    ['another value', byDigest('${{ needs.image-build.outputs.digest }}')],
-    ['no dependency on the index job', byDigest(OUTPUT, '[check]')],
-    ['a tag only', byDigest().replace('--candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST"', '')],
-    ['another repository', byDigest().replace('tolonglabs/aira@', 'other/aira@')],
-    ['the baseline digest only', byDigest().replace('--candidate', '--baseline')],
-    ['a commented command', byDigest().replace('bun tests', '# bun tests')],
-    ['an echoed command', byDigest().replace('bun tests', 'echo bun tests')],
-    ['a disabled step', byDigest().replace('      - env:', '      - if: false\n        env:')],
-    ['a disabled step as an expression', byDigest().replace('      - env:', '      - if: ${{ false }}\n        env:')],
-    ['a disabled job', byDigest().replace('    needs:', '    if: false\n    needs:')],
-    ['no qa-deploy job', 'jobs: {}']
-  ])('refuses %s', (_, ci) => stops(ci))
-
-  it('accepts the digest written inline', () => {
-    const w = world()
-    w.state.files[CI] = byDigest().replace('$INDEX_DIGEST', OUTPUT)
-    w.run()
-    expect(w.state.writes).toEqual(ALL)
-  })
+  const candidate = '--candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST"'
+  const named = 'name: Rehearse from'
+  it.each<[string, string | RegExp, string]>([
+    ['another candidate', /(Rehearse from[\s\S]*?needs\.)image-index/, '$1image-build'],
+    ['no dependency on the index job', 'image, image-index]', 'image]'],
+    ['a tag only', candidate, ''],
+    ['another repository', /(Rehearse from[\s\S]*?)tolonglabs\/aira@\$INDEX/, '$1other/aira@$$INDEX'],
+    [
+      'the candidate as its own baseline',
+      'aira@$BASELINE_DIGEST" --baseline-version',
+      'aira@$INDEX_DIGEST" --baseline-version'
+    ],
+    [
+      'another baseline in the environment',
+      /BASELINE_DIGEST: \$\{\{ steps\.baseline\.outputs\.digest \}\}\n {10}CASES/,
+      'BASELINE_DIGEST: ${{ needs.image-index.outputs.digest }}\n          CASES'
+    ],
+    ['fewer required cases', 'upgrade,bad-candidate', 'bad-candidate'],
+    ['no report check', /jq -e --arg candidate[\s\S]*$/, 'true\n'],
+    ['a report check that cannot fail', '> /dev/null\n', '> /dev/null || true\n'],
+    ['a commented command', 'bun tests', '# bun tests'],
+    ['a step that may fail', named, `continue-on-error: true\n        ${named}`],
+    ['a disabled step', named, `if: false\n        ${named}`],
+    ['a job that may fail', '    needs:', '    continue-on-error: true\n    needs:'],
+    ['a disabled job', /\n {4}if: .*\n/, '\n    if: false\n'],
+    ['no qa-deploy job', '  qa-deploy:', '  other:']
+  ])('stops for %s', (_, from, to) => stops(changed(from, to)))
 })
 
 describe('everything already written is checked before the next write', () => {
@@ -1586,5 +1588,39 @@ describe('the predecessor and operator lines of a record', () => {
     ['a skipped step', [{ name: REHEARSED, conclusion: 'skipped' }]]
   ])('refuses a rehearsal with %s', (_, steps) => {
     refuses((w) => (w.state.jobs.get(7)![1]!.steps = steps), /did not rehearse from 1\.8\.0/)
+  })
+})
+
+describe('the rehearsal that counts', () => {
+  const OTHER_BASE = `Rehearse from 1.8.0 ${OTHER}`
+  const index = job('image-index', 1, 10, 20)
+  const rehearsed = (attempt: number, at: number, name = REHEARSED, conclusion = 'success') => ({
+    ...job('qa-deploy', attempt, at, at + 10, conclusion),
+    steps: [{ name, conclusion }]
+  })
+  const attempt = (...jobs: ReturnType<typeof rehearsed>[]) => {
+    const w = world()
+    w.state.jobs.set(7, [index, ...jobs])
+    return w
+  }
+
+  it.each<[string, ReturnType<typeof rehearsed>]>([
+    ['another baseline', rehearsed(2, 50, OTHER_BASE)],
+    ['a failure', rehearsed(2, 50, REHEARSED, 'failure')]
+  ])('is the latest one run, so an older pass does not cover %s', (_, later) => {
+    for (const jobs of [
+      [rehearsed(1, 30), later],
+      [later, rehearsed(1, 30)]
+    ]) {
+      const w = attempt(...jobs)
+      expect(() => w.run()).toThrow(/qa-deploy/)
+      expect(w.state.writes).toEqual([])
+    }
+  })
+
+  it('reads a copied job by the time it really ran', () => {
+    const w = attempt(rehearsed(1, 30, OTHER_BASE), rehearsed(2, 50), rehearsed(3, 30, OTHER_BASE))
+    w.run()
+    expect(w.state.writes).toEqual(ALL)
   })
 })

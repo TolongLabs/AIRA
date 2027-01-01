@@ -68,8 +68,7 @@ The [deploy contract](trd/deployment.md#deploy) has the full sequence. An outcom
 `deployed_host_files_failed` and `deployed_site_failed` leave the new core live. Check the running image.
 
 Each run adds one line to `deploys.jsonl` in the install folder. The one exception is a run that the first check refuses
-as `unsafe_install`, for the install folder or for a host file and the folders above it: it writes nothing there. The
-timer path writes `/var/lib/aira/deploys.jsonl`.
+as `unsafe_install`, for the install folder or for a host file and the folders above it: it writes nothing there.
 
 | Outcome                                              | What It Means                                         | What to Do                                                               |
 | ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------ |
@@ -83,11 +82,12 @@ timer path writes `/var/lib/aira/deploys.jsonl`.
 - **`photo_route_active`:** the legacy photo route is on and no
   [corrected gateway helper](trd/deployment.md#corrected-gateway-helper-evidence) is live. An older helper loses every
   message of an authorized sender that arrives during the switch, not only a photo request.
-  [Install the corrected helper](#install-the-corrected-photo-helper). To accept the loss instead, set
-  `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
+  [Install the corrected helper](#install-the-corrected-photo-helper). To accept the loss instead,
+  [deploy by hand](#deploy-by-hand) with `--accept-photo-loss`. It applies to that run only.
 - **`install_drift`:** the running container does not match the installed Compose files. Bring them in line by hand.
 - **`restore_incomplete`:** a host file or user unit still differs from before the failed install. Check them by hand.
-- **A stopped core:** [deploy by hand](#deploy-by-hand) with `--recover`. It refuses a core that is not stopped.
+- **A stopped core** with no `deploy-journal.json`: start the installed version with
+  `docker compose -f ~/aira/compose.yml up -d aira`. The updater replaces only a running core.
 - **Never rerun an old deploy job.** A run from before this deploy contract executes its own old script.
 
 ### Install the Corrected Photo Helper
@@ -119,10 +119,8 @@ journal stay as they are. Set the paths of the gateway host first. `SOURCE` is t
 1. Run `sha256sum` on the installed helper and on `$CHECKOUT/deploy/gateway/legacy_photo.py`. They must be equal.
 1. Start the gateway. Within 10 seconds, `<data>/legacy-photo/gateway-helper.json` must exist, and
    `stat -c %y` on it must advance every 5 seconds.
-1. Remove `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS` from the install's `.env`, if set.
-
-To roll back, stop the gateway, restore the helper and its patch together with `tar -C "$SOURCE" -xpf "$BACKUP"`, and
-start it. The deploy defers again within 20 seconds. Keep the journal and the route marker.
+   To roll back, stop the gateway, restore the helper and its patch together with `tar -C "$SOURCE" -xpf "$BACKUP"`, and
+   start it. The deploy defers again within 20 seconds. Keep the journal and the route marker.
 
 ### Deploy By Hand
 
@@ -137,9 +135,18 @@ aira update apply vX.Y.Z
 - `--accept-gap` goes over a missing release, or backwards. A migration only promises that the previous release still
   runs, so a failed update may then need a backup.
 - `--accept-photo-loss` deploys while the photo route has no holding helper. Messages in that time are lost.
-- For `rollback_failed`, stop the core with `docker compose -f ~/aira/compose.yml stop aira`, then run
-  `aira update run`.
 - `aira update off` pauses the timer's updates; recovery keeps running.
+
+### Repair a Failed Rollback
+
+A `rollback_failed` result can be old: a later run may have restored the service. Look before you stop anything.
+
+1. Run `aira update run`. It recovers first.
+1. Look for `~/aira/deploy-journal.json` and check the core with `docker compose -f ~/aira/compose.yml ps aira`.
+1. Without the journal, the deploy is settled. Stop nothing. Start a stopped core with
+   `docker compose -f ~/aira/compose.yml up -d aira`.
+1. With the journal still there and no core that answers, run `docker compose -f ~/aira/compose.yml stop aira`, then
+   `aira update run`.
 
 ## Health Check
 

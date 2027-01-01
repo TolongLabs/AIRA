@@ -183,6 +183,10 @@ describe('workflow privilege policy', () => {
     expect(readFileSync('scripts/release/ops.ts', 'utf8')).toContain("verified(digest, 'promote.yml'")
   })
 
+  it('gives the jobs that only read job results no permission at all', () => {
+    for (const name of ['image', 'images-ok']) expect(ci.jobs[name]!.permissions, name).toEqual({})
+  })
+
   it('names every job that may write packages, and no default beyond reading contents', () => {
     const writers = Object.entries(workflows).flatMap(([file, workflow]) => {
       expect([{}, { contents: 'read' }], file).toContainEqual(workflow.permissions)

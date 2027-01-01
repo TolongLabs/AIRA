@@ -83,8 +83,8 @@ describe('finding the next release', () => {
     const first = await find({ installed: at(9) }, world({ records: chain() }).deps)
     const { deps, asked } = world({ records: chain() })
     await find({ installed: at(9), records: first.records }, deps)
-    // The list, the candidate's own bytes and its signature.
-    expect(asked).toHaveLength(3)
+    // The list, the newest record again, the candidate's own bytes and its signature.
+    expect(asked).toHaveLength(4)
   })
 
   it.each([
@@ -157,6 +157,51 @@ describe('finding the next release', () => {
       result: 'hold',
       reason: 'invalid_record'
     })
+  })
+
+  it('reads the newest record again, whatever the cache holds for its version', async () => {
+    const stale = record(12, { digest: digest(7) })
+    const { deps } = world({ records: chain() })
+    const found = await find(
+      { installed: { version: '1.12.0', digests: [digest(7)] }, records: { [digest(7)]: stale } },
+      deps
+    )
+    expect(found).toMatchObject({ result: 'hold', reason: 'conflict' })
+  })
+
+  it('holds a candidate whose own record does not follow what runs', async () => {
+    // The cached record says the candidate follows what runs; the record it is published with does not.
+    const stale = { [digest(2)]: record(10) }
+    const moved = world({ records: [record(11), record(10, { predecessor: { version: '1.9.5', digest: digest(5) } })] })
+    expect(await find({ installed: at(9), records: stale }, moved.deps)).toMatchObject({
+      result: 'hold',
+      reason: 'conflict'
+    })
+  })
+
+  it('keeps what it saw when it ends pending', async () => {
+    const { deps } = world({
+      records: chain(),
+      bodies: { '1.12.0': 'Manual: withdrawn' },
+      signed: { '1.10.0': [] }
+    })
+    const found = await find({ installed: at(9) }, deps)
+    expect(found).toMatchObject({ result: 'pending', held: { [digest(4)]: ['withdrawn'] } })
+    expect(Object.keys(found.records ?? {})).toHaveLength(3)
+  })
+
+  it('refuses an oversized record and caches only the fields it reads', async () => {
+    const big = world({ records: [record(10, { padding: 'x'.repeat(70_000) })] })
+    expect(await find({ installed: at(9) }, big.deps)).toMatchObject({ result: 'hold', reason: 'invalid_record' })
+    const extra = world({ records: [record(10, { padding: 'x' })] })
+    const found = await find({ installed: at(9) }, extra.deps)
+    expect(found.records![digest(2)]).not.toHaveProperty('padding')
+  })
+
+  it('names the release to apply over a gap', async () => {
+    const { deps } = world({ records: chain() })
+    const found = await find({ installed: { version: '1.9.5', digests: [digest(7)] } }, deps)
+    expect(found).toMatchObject({ result: 'hold', reason: 'gap', version: '1.10.0' })
   })
 
   it('knows a Manual line by the rule the release notes use', () => {

@@ -790,8 +790,7 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: {}
     steps:
       - name: Require every native image job
         env:
@@ -845,8 +844,7 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
-    permissions:
-      contents: read
+    permissions: {}
     steps:
       - name: Image build passed
         env:

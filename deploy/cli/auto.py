@@ -7,6 +7,7 @@ to anyone.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -27,6 +28,11 @@ HOST_LABEL = "io.tolonglabs.aira.host"
 FIND = "dist/scripts/updater/find.js"
 UNIT_PREFIX = "aira-update-"
 VERIFIER_TAG = "aira-updater:verifier-"
+# Written first into every tree: only a folder that names itself here is ever removed.
+MARK = ".aira-tree"
+# The record cache and the held lines stay far below what the state file may hold.
+CACHE_BYTES = 1024 * 1024
+HELD_LINES, HELD_CHARS = 5, 500
 CONTAINER = ("run", "--rm", "--pull", "never", "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL")
 INSTALLER_S = 45 * 60
 DOCKER_WAIT_S = 120
@@ -106,11 +112,13 @@ def load(home):
     state = _private(folder(home) / "auto.json")
     return {"schemaVersion": 1, "installId": uuid.uuid4().hex, "verifier": None, "attempt": None, "finish": None,
             "tries": {}, "rejected": {}, "held": {}, "records": {}, "hold": None, "notBefore": None, "last": None,
-            "lastCheck": None, "afterwards": None, **(state or {})}
+            "lastCheck": None, "afterwards": None, "adopting": None, **(state or {})}
 
 
 def save(home, state):
     install.ensure_private_dir(folder(home))
+    if len(json.dumps(state["records"])) > CACHE_BYTES:
+        state["records"] = {}
     _write(folder(home) / "auto.json", state)
 
 
@@ -125,8 +133,12 @@ def _outcome(home):
         return None
 
 
-def _consume(home):
-    (folder(home) / "request.json").unlink(missing_ok=True)
+def _consume(home, request_id):
+    """Remove this request, and no other, so that a crash cannot bring it back."""
+    if not request_id or (_private(folder(home) / "request.json") or {}).get("id") != request_id:
+        return
+    (folder(home) / "request.json").unlink()
+    install.fsync_dir(folder(home))
 
 
 class _Lock(install.DeployLock):
@@ -163,7 +175,9 @@ def _running(home):
     image, ref, status = (json.loads(line) for line in _out(
         ["inspect", "--format", "{{json .Image}}\n{{json .Config.Image}}\n{{json .State.Status}}", ids[0]]
     ).split("\n"))
-    return {"imageId": image, "ref": ref, "running": status == "running"}
+    mounts = json.loads(_out(["inspect", "--format", "{{json .Mounts}}", ids[0]])) or []
+    return {"imageId": image, "ref": ref, "running": status == "running",
+            "mounts": [item["Source"] for item in mounts if item.get("Type") == "bind"]}
 
 
 def _installed(core):
@@ -173,9 +187,14 @@ def _installed(core):
             "digests": [d.partition("@")[2] for d in digests if d.startswith(IMAGE + "@")]}
 
 
+def _container(home):
+    """The one name of this install's verifier containers, so that an abandoned one can be found."""
+    return "aira-verifier-" + hashlib.sha256(str(home).encode()).hexdigest()[:12]
+
+
 def find(image_id, request):
     """Ask the release check inside the verified image. It gets no mount and no variable of the install."""
-    name = f"aira-find-{os.getpid()}"
+    name = request.get("container") or f"aira-verifier-{os.getpid()}"
     argv = ["docker", *CONTAINER, "-i", "--name", name, image_id, "node", FIND, "find"]
     try:
         done = subprocess.run(argv, input=json.dumps(request), capture_output=True, text=True, timeout=FIND_S,
@@ -234,56 +253,81 @@ def _sync(tree):
 
 
 def _tree(home, tag, image_id):
-    """`/app/host/` and the image's own node, in `updater/trees/<tag>/`, written through to disk."""
+    """`/app/host/` and the image's own node, copied from the verified local image into a new folder, written through
+    to disk. A folder is never used again, so that what runs is always what the image holds."""
     trees = folder(home) / "trees"
     install.ensure_private_dir(trees)
-    tree = trees / tag
-    mark = tree / ".image"
-    if mark.is_file() and mark.read_text(encoding="utf-8") == image_id:
-        return tree
-    if tree == _current(home):
-        raise _refuse("tree_in_use", "The updater's own tree holds another image of this version.")
-    shutil.rmtree(tree, ignore_errors=True)
-    staging = Path(tempfile.mkdtemp(prefix=".tree-", dir=trees))
-    container = _out(["create", image_id])
+    tree = Path(tempfile.mkdtemp(prefix=f"{tag}-", dir=trees))
     try:
-        _out(["cp", f"{container}:/app/host/.", str(staging)], 300)
-        _out(["cp", f"{container}:/usr/local/bin/node", str(staging / "node")], 300)
-    finally:
-        _docker(["rm", "-f", container])
-    (staging / ".image").write_text(image_id, encoding="utf-8")
-    _sync(staging)
-    staging.rename(tree)
-    install.fsync_dir(trees)
-    install.fsync_dir(folder(home))
+        (tree / MARK).write_text(str(tree), encoding="utf-8")
+        container = _out(["create", image_id])
+        try:
+            _out(["cp", f"{container}:/app/host/.", str(tree)], 300)
+            _out(["cp", f"{container}:/usr/local/bin/node", str(tree / "node")], 300)
+        finally:
+            _docker(["rm", "-f", container])
+        (tree / ".image").write_text(image_id, encoding="utf-8")
+        _sync(tree)
+        install.fsync_dir(trees)
+        install.fsync_dir(folder(home))
+    except BaseException:
+        shutil.rmtree(tree, ignore_errors=True)
+        raise
     return tree
 
 
-def _prune(home, state, newest):
-    """The updater's tree and the newest one, and what an open attempt names."""
-    keep = {_current(home), newest, *(Path(entry["tree"]) for entry in (state["attempt"], state["finish"]) if entry)}
-    for tree in (folder(home) / "trees").iterdir():
-        if tree not in keep:
+def _overlaps(home, core):
+    """Whether the install's data or a mount of its core lies inside the updater's folder."""
+    own = os.path.realpath(folder(home))
+    data = compose.parse_env_file(home / ".env").get("AIRA_DATA_DIR") or "data"
+    paths = [os.path.join(home, data), *((core or {}).get("mounts") or [])]
+    return any(os.path.commonpath([own, os.path.realpath(path)]) == own for path in paths)
+
+
+def _made_here(tree):
+    try:
+        return not tree.is_symlink() and (tree / MARK).read_text(encoding="utf-8") == str(tree)
+    except (OSError, ValueError):
+        return False
+
+
+def _prune(home, state):
+    """Every tree but the updater's own and those an open entry names. A folder this updater did not make stays."""
+    trees = folder(home) / "trees"
+    try:
+        if not trees.is_dir() or _overlaps(home, _running(home)):
+            return
+    except CommandError:
+        return  # Docker went away after the work: the next run cleans up.
+    entries = (state["attempt"], state["finish"], state["adopting"])
+    keep = {_current(home), *(Path(entry["tree"]) for entry in entries if entry)}
+    for tree in trees.iterdir():
+        if tree not in keep and _made_here(tree):
             shutil.rmtree(tree, ignore_errors=True)
 
 
-def _adopt(home, state, attempt):
-    """After a complete install: the updater and the verifier move only when the new ones pass their self-test."""
-    tree, image_id = Path(attempt["tree"]), attempt["imageId"]
-    passed = _docker([*CONTAINER, "--network", "none", image_id, "node", FIND, "self-test"], FIND_S)[0] == 0
-    if passed:
+def _adopt(home, state):
+    """After a complete install: the updater and the verifier move only when the new ones pass their self-test. The
+    entry stays until both have moved, so that a run cut short in between is completed by the next one."""
+    entry = state["adopting"]
+    tree, image_id, name = Path(entry["tree"]), entry["imageId"], _container(home)
+    passed = _docker([*CONTAINER, "--network", "none", "--name", name, image_id, "node", FIND, "self-test"],
+                     FIND_S)[0] == 0
+    if not passed:
+        _docker(["rm", "-f", name])
+    else:
         argv = [sys.executable, "-I", "-B", str(tree / "aira"), "--home", str(home), "update", "status", "--json"]
         try:
             passed = compose.run(argv, timeout_s=60, env=_env())[0] == 0
         except compose.RunError:
             passed = False
-    state["selfTest"] = None if passed else attempt["version"]
+    state["selfTest"] = None if passed else entry["version"]
     if passed:
-        state["verifier"] = {"imageId": image_id, "digest": attempt["digest"], "version": attempt["version"]}
-        save(home, state)
         _point(home, tree)
+        state["verifier"] = {"imageId": image_id, "digest": entry["digest"], "version": entry["version"]}
         _docker(["image", "tag", image_id, VERIFIER_TAG + state["installId"]])
-    _prune(home, state, tree)
+    state["adopting"] = None
+    save(home, state)
 
 
 # --- The installer ---------------------------------------------------------------------------------------------------
@@ -295,10 +339,12 @@ def installer_command(tree):
 def _install(home, tree, args, lock_fd):
     """Run the tree's installer under a limit that outlives this process. Its result line, or None."""
     log = folder(home) / "installer.log"
+    # A new private file takes the old one's place: nothing is opened through whatever stands there.
+    handle, fresh = tempfile.mkstemp(prefix=".installer-", dir=folder(home))
+    os.replace(fresh, log)
     command = ["python3", "-I", "-S", str(tree / "scripts" / "updater" / "limit.py"), str(INSTALLER_S),
                *installer_command(tree), *args, "--install", str(home)]
-    with open(log, "wb") as output:
-        os.fchmod(output.fileno(), 0o600)
+    with os.fdopen(handle, "wb") as output:
         try:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=_env(),
                              pass_fds=(lock_fd,), start_new_session=True).wait()
@@ -328,15 +374,13 @@ def _last(state, result, reason=None, version=None, request=None):
 
 def _success(home, state, attempt):
     version = attempt["version"]
-    state.update(attempt=None, finish=None, hold=None, notBefore=None,
+    state.update(attempt=None, finish=None, hold=None, notBefore=None, adopting=attempt,
                  afterwards={"version": version, "lines": attempt["afterwards"]})
     state["tries"].pop(version, None)
     state["rejected"].pop(version, None)
     state["held"].pop(attempt["digest"], None)
-    if attempt.get("leaving"):
-        state["rejected"][attempt["leaving"]] = "left_by_owner"
     save(home, state)
-    _adopt(home, state, attempt)
+    _adopt(home, state)
 
 
 def _settle(home, state, result):
@@ -349,14 +393,23 @@ def _settle(home, state, result):
     def note(label, why=reason):
         return _last(state, label, why, version, request)
 
-    if _journal(home) or (result or {}).get("reason") == "locked" or reason == "locked":
-        return note("open", "locked" if reason == "locked" else "journal_open")
+    if (result or {}).get("reason") == "locked":
+        return note("open", "locked")
+    if _journal(home):
+        return note("open", "journal_open")
+    # A saved `locked` that this run did not just get is old: its installer held the run's lock, so it has ended,
+    # and it changed nothing.
+    if reason == "locked":
+        action = "deferred"
     core = _running(home)
     if action == "deferred":
         state["tries"][version] = max(0, state["tries"].get(version, 1) - 1)
         state.update(attempt=None, notBefore=int(time.time()) + DELAY_S)
         return note("deferred")
     if core and core["running"] and core["imageId"] == attempt["imageId"]:
+        # From the commit on the owner's way back stands, whatever the host files do.
+        if attempt.get("leaving"):
+            state["rejected"][attempt["leaving"]] = "left_by_owner"
         if action == "deployed":
             note("deployed", None)
             return _success(home, state, attempt)
@@ -373,15 +426,24 @@ def _settle(home, state, result):
     return note(state["rejected"][version])
 
 
+def _have(image_id):
+    return bool(image_id) and _docker(["image", "inspect", "--format", "{{.Id}}", image_id])[0] == 0
+
+
+def _verified_tree(home, state, entry):
+    """A fresh tree to settle a journal, from the entry's image, else the verifier's. No network."""
+    for image_id in ((entry or {}).get("imageId"), (state["verifier"] or {}).get("imageId")):
+        if _have(image_id):
+            return _tree(home, "recovery", image_id)
+    raise _refuse("repair_required", "A deploy journal exists and no verified image does.",
+                  "Run aira update bootstrap.")
+
+
 def _recover(home, state, lock_fd, request):
     attempt = state["attempt"]
     result = None
     if _journal(home):
-        tree = Path(attempt["tree"]) if attempt else _current(home)
-        if not tree:
-            raise _refuse("repair_required", "A deploy journal exists and no updater tree does.",
-                          "Run aira update bootstrap.")
-        result = _install(home, tree, ["--finish"], lock_fd)
+        result = _install(home, _verified_tree(home, state, attempt), ["--finish"], lock_fd)
     if attempt:
         _settle(home, state, result)
     else:
@@ -390,29 +452,43 @@ def _recover(home, state, lock_fd, request):
         state["last"]["reason"] = (result or {}).get("reason") or state["last"]["reason"]
         if request:
             state["last"].update(result="repair_required", requestId=request["id"])
-            _consume(home)
+            _consume(home, request["id"])
     save(home, state)
 
 
 def _complete(home, state, lock_fd):
-    """The rest of a committed release, on up to three runs."""
+    """The rest of a committed release, on up to three runs. It ends early only when another image runs."""
     entry = state["finish"]
-    result = _install(home, Path(entry["tree"]), ["--finish"], lock_fd) or {}
-    action = result.get("action")
-    if result.get("reason") == "locked":
-        _last(state, "open", "locked", entry["version"])
-    elif action == "deployed":
-        _last(state, "deployed", None, entry["version"])
-        _success(home, state, entry)
-    elif action == "recovered":
+    core = _running(home)
+    if not core or not core["running"]:
+        _last(state, "open", "service_not_running", entry["version"])
+    elif core["imageId"] != entry["imageId"]:
         state["finish"] = None
         _last(state, "superseded", None, entry["version"])
     else:
-        entry["tries"] += 1
-        if entry["tries"] >= TRIES:
-            state["hold"] = {"reason": "host_work_incomplete", "version": entry["version"]}
-        _last(state, "committed", "host_work_incomplete", entry["version"])
+        # A later attempt may have written its own outcome: put back what `--finish` is to complete.
+        _write(home / "deploy-outcome.json",
+               {"schemaVersion": 1, "to": entry["version"], "imageId": entry["imageId"], "action": "committed"})
+        # Only its own image holds this release's host files.
+        result = (_install(home, _tree(home, "finish", entry["imageId"]), ["--finish"], lock_fd) or {}
+                  if _have(entry["imageId"]) else {})
+        if result.get("reason") == "locked":
+            _last(state, "open", "locked", entry["version"])
+        elif result.get("action") == "deployed":
+            _last(state, "deployed", None, entry["version"])
+            _success(home, state, entry)
+        else:
+            entry["tries"] += 1
+            _last(state, "committed", "host_work_incomplete", entry["version"])
     save(home, state)
+
+
+def _host_hold(state):
+    """The held state to show. Unfinished host work is read from its entry, so that no other answer clears it."""
+    entry = state["finish"]
+    if state["hold"] or not entry or entry["tries"] < TRIES:
+        return state["hold"]
+    return {"reason": "host_work_incomplete", "version": entry["version"]}
 
 
 def _hold(state, reason, version, lines=None):
@@ -425,7 +501,7 @@ def _discover(home, state, lock_fd, request):
     def end(result, reason=None, version=None):
         _last(state, result, reason, version, asked)
         if request:
-            _consume(home)
+            _consume(home, asked)
         save(home, state)
 
     def held(reason, version, lines=None):
@@ -435,16 +511,21 @@ def _discover(home, state, lock_fd, request):
     core = _running(home)
     if not core or not core["running"]:
         return end("hold", "service_not_running")
+    if _overlaps(home, core):
+        return end("hold", "unsafe_storage")
     verifier = state["verifier"]
     if not verifier or _docker(["image", "inspect", "--format", "{{.Id}}", verifier["imageId"]])[0] != 0:
         return held("verifier_missing", None)
-    question = {"installed": _installed(core), "records": state["records"],
+    question = {"installed": _installed(core), "records": state["records"], "container": _container(home),
                 **({"target": request["version"]} if request else {})}
 
     def ask():
         answer = find(verifier["imageId"], question)
         state["records"].update(answer.pop("records", None) or {})
-        state["held"].update(answer.get("held") or {})
+        for digest, lines in (answer.get("held") or {}).items():
+            state["held"][digest] = [line[:HELD_CHARS] for line in lines[:HELD_LINES]]
+        # A seen withdrawal is on disk before anything else can fail.
+        save(home, state)
         return answer
 
     answer = ask()
@@ -457,6 +538,8 @@ def _discover(home, state, lock_fd, request):
     if answer["result"] in ("pending", "unavailable"):
         return end(answer["result"], answer.get("reason"), version)
     if answer["result"] == "hold":
+        # Read every record again next time: a hold must not rest on a copy.
+        state["records"] = {}
         return held(answer.get("reason"), version)
     digest = answer["digest"]
     if request:
@@ -464,6 +547,8 @@ def _discover(home, state, lock_fd, request):
             return end("refused", "digest_mismatch", version)
         if not answer["follows"] and not request["acceptGap"]:
             return end("refused", "gap", version)
+    elif not answer["follows"]:
+        return held("gap", version)
     elif version in state["rejected"]:
         return held("rejected", version)
     elif state["held"].get(digest) or answer.get("manual"):
@@ -488,7 +573,7 @@ def _discover(home, state, lock_fd, request):
     if request:
         state["rejected"].pop(version, None)
     save(home, state)
-    _consume(home)
+    _consume(home, asked)
     result = _install(home, tree, [
         "--release", str(record), "--image-id", image_id, "--from", core["imageId"],
         "--record-url", answer["recordUrl"],
@@ -512,8 +597,21 @@ def run_once(home):
                 raise operational_error("docker_unreachable", "Docker did not answer.", "update", "Run aira doctor.",
                                         True)
             time.sleep(5)
+        _docker(["rm", "-f", _container(home)])
         state = load(home)
         request = _private(folder(home) / "request.json")
+        # A request that an entry or the last result already names was taken up: a crash must not repeat it.
+        used = {(state[key] or {}).get("requestId") for key in ("attempt", "finish", "last")}
+        if request and request["id"] in used:
+            _consume(home, request["id"])
+            request = None
+        adopting = state["adopting"]
+        if adopting and _have(adopting["imageId"]):
+            adopting["tree"] = str(_tree(home, "adopt", adopting["imageId"]))
+            _adopt(home, state)
+        elif adopting:
+            state["adopting"] = None
+            save(home, state)
         # Recovery comes first, needs no network and happens also while paused.
         if _journal(home) or state["attempt"]:
             _recover(home, state, lock.fd, request)
@@ -530,10 +628,13 @@ def run_once(home):
                 # The reason stays visible, and an attended run ends instead of being started again.
                 state = load(home)
                 _last(state, "failed", err.code, None, request and request["id"])
-                _consume(home)
+                if request:
+                    _consume(home, request["id"])
                 save(home, state)
                 raise
-        return load(home)["last"]
+        state = load(home)
+        _prune(home, state)
+        return state["last"]
     finally:
         lock.release()
 
@@ -618,16 +719,28 @@ GAP_WARNING = ("A migration only promises that the previous release still runs. 
                "migration, AIRA may be down until you restore a backup.")
 
 
+def _no_pending_request(home):
+    if os.path.lexists(folder(home) / "request.json"):
+        raise _refuse("request_pending", "An earlier request still waits for the updater.",
+                      "Run aira update status, then retry.")
+
+
 def apply(home, version, accept_gap, accept_photo_loss):
-    state = load(home)
-    _require_updater(home, state)
-    save(home, state)
-    request = _request(home, "apply", _version(version), acceptGap=accept_gap, acceptPhotoLoss=accept_photo_loss)
+    _version(version)
+    lock = _Lock(home)
+    lock.acquire()
+    try:
+        state = load(home)
+        _require_updater(home, state)
+        _no_pending_request(home)
+        request = _request(home, "apply", version, acceptGap=accept_gap, acceptPhotoLoss=accept_photo_loss)
+    finally:
+        lock.release()
     return _follow(home, state, request)
 
 
 def bootstrap(home, version, digest):
-    """Enrol an install that has no updater: verify by the typed digest, unpack, write the units paused, then install."""
+    """Enrol an install without an updater: verify the typed digest, unpack, write the units paused, then install."""
     _version(version)
     if not DIGEST_RE.fullmatch(digest or ""):
         raise _refuse("invalid_args", "Give the verified digest as sha256:<64 hex>.")
@@ -638,13 +751,19 @@ def bootstrap(home, version, digest):
         state = load(home)
         if state["attempt"]:
             raise _refuse("repair_required", "An update is open.", "Run aira update run.")
+        _no_pending_request(home)
         core = _running(home)
         if not core or not core["running"]:
             raise _refuse("service_stopped", "The service is not running.", "Start it, then retry.")
+        if _overlaps(home, core):
+            raise _refuse("unsafe_storage", "Data of this install lies inside its updater folder.",
+                          "Move it out of the updater folder.")
         image_id, refusal = _checked_image(digest)
         if refusal:
             raise _refuse(refusal, "This image cannot be installed by this updater.")
-        answer = find(image_id, {"installed": _installed(core), "target": version, "records": {}})
+        _docker(["rm", "-f", _container(home)])
+        answer = find(image_id, {"installed": _installed(core), "target": version, "records": {},
+                                 "container": _container(home)})
         if answer["result"] != "candidate" or answer["digest"] != digest:
             reason = answer.get("reason") or "digest_mismatch"
             raise _refuse("release_unverified", f"The release record did not verify ({reason}).")
@@ -688,7 +807,7 @@ def off(home):
 # --- Report ----------------------------------------------------------------------------------------------------------
 
 def _next_command(state):
-    hold = state["hold"]
+    hold = _host_hold(state)
     if not hold:
         return None
     if hold["reason"] == "gap" and hold["version"]:
@@ -719,7 +838,7 @@ def status(home):
         "attempt": attempt and {"version": attempt["version"],
                                 "ageSeconds": max(0, int(time.time()) - attempt["startedAt"])},
         "unfinished": state["finish"] and state["finish"]["version"],
-        "hold": state["hold"],
+        "hold": _host_hold(state),
         "next": _next_command(state),
         "rejected": state["rejected"],
         "afterwards": state["afterwards"],
@@ -738,8 +857,8 @@ def on_status(home, warnings):
         return
     if _journal(home):
         warnings.append("An update is not settled; see aira update status.")
-    elif state["hold"]:
-        warnings.append(f"Updates wait ({state['hold']['reason']}); see aira update status.")
+    elif _host_hold(state):
+        warnings.append(f"Updates wait ({_host_hold(state)['reason']}); see aira update status.")
 
 
 # --- Command ---------------------------------------------------------------------------------------------------------
