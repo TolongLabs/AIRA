@@ -2761,16 +2761,21 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       queue.timer = undefined
       const waiting = queue.pending.splice(0)
       // A managed chat's admission would let a repeat run a row that stays open: what is cancelled is dropped.
-      storage.tx((db) => {
-        const drop = db.prepare(
-          "UPDATE inbound_message SET state = 'dropped', closed_at = ? WHERE chat_id = ? AND mid = ? AND state = 'received'"
-        )
-        for (const waiter of waiting) if (waiter.grantEpoch !== undefined) drop.run(isoNow(now), chatId, waiter.mid)
-      })
-      for (const waiter of waiting)
-        for (const settler of waiter.settlers) settler.resolve({ content: '', replayed: true })
-      if (queue.current) queue.abort?.abort()
-      else queues.delete(chatId)
+      try {
+        storage.tx((db) => {
+          const drop = db.prepare(
+            "UPDATE inbound_message SET state = 'dropped', closed_at = ? WHERE chat_id = ? AND mid = ? AND state = 'received'"
+          )
+          for (const waiter of waiting) if (waiter.grantEpoch !== undefined) drop.run(isoNow(now), chatId, waiter.mid)
+        })
+      } catch (error) {
+        logger.error('turn.cancel_write_failed', { error })
+      } finally {
+        for (const waiter of waiting)
+          for (const settler of waiter.settlers) settler.resolve({ content: '', replayed: true })
+        if (queue.current) queue.abort?.abort()
+        else queues.delete(chatId)
+      }
     },
     drain: async (graceMs) => {
       draining = true
