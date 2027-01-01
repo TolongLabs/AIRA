@@ -227,3 +227,49 @@ describe('a message another turn claimed', () => {
     expect(answeredBy).toContain('Model reply')
   })
 })
+
+const row = (core: Pick<TestCore, 'storage'>, mid: string) =>
+  core.storage.read((db) => db.prepare('SELECT state FROM inbound_message WHERE mid=?').pluck().get(mid))
+
+describe('a confirmation handed to Agents', () => {
+  /** A turn that claimed `mid-1` and its own `mid-2`, and handed a confirmation to Agents. */
+  async function handedOver() {
+    const core = await startTestCore()
+    const chatId = core.activate(CHAT)
+    crashed(core, chatId, 'mid-1')
+    store(core, chatId, 'mid-2', 'turn-mid-2')
+    core.storage.tx((db) => db.prepare("UPDATE turn SET source='agents' WHERE turn_id='turn-mid-2'").run())
+    return { core, chatId }
+  }
+
+  it.each([true, false])('has answered both when the turn closes as failed (closeInbound: %s)', async (close) => {
+    const { core } = await handedOver()
+    closeTurnAsFailed(core.storage, { turnId: 'turn-mid-2', closeInbound: close })
+    expect([row(core, 'mid-1'), row(core, 'mid-2')]).toEqual(['dropped', 'dropped'])
+  })
+
+  it('has answered both after a restart, and settles no code row and no other chat', async () => {
+    const { core, chatId } = await handedOver()
+    const other = core.activate('test-chat-g2')
+    store(core, other, 'mid-other', 'turn-other')
+    const senderId = ensureSubject(core.storage, 'test-member-alice')
+    for (const [mid, chat, sender, content] of [
+      ['job-1', chatId, 'routine', 'invented job'],
+      ['sched-1', chatId, senderId, '[AIRA-SCHEDULED v1 kind=reminder id=rem_1]\ninvented reminder']
+    ] as const) {
+      receiveInbound(core.storage, { chatId: chat, mid, senderId: sender })
+      core.storage.tx((db) => {
+        storeUserMessage(db, { chatId: chat, senderId: sender, content, mid })
+        db.prepare("UPDATE session_message SET turn_id='turn-mid-2' WHERE mid=?").run(mid)
+      })
+    }
+    interruptRunningTurns(core.storage)
+    expect(['mid-1', 'mid-2', 'job-1', 'sched-1', 'mid-other'].map((mid) => row(core, mid))).toEqual([
+      'dropped',
+      'dropped',
+      'received',
+      'received',
+      'received'
+    ])
+  })
+})

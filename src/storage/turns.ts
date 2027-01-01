@@ -221,13 +221,16 @@ export function closeTurn(storage: Storage, input: CloseTurnInput, now: Clock = 
       .prepare("UPDATE turn SET state = ?, ended_at = ? WHERE turn_id = ? AND state = 'running'")
       .run(input.state, at, input.turnId)
     if (closed.changes !== 1) return false
-    // A confirmation handed to Agents has answered, though the turn closes with no reply.
-    const agents = db.prepare("SELECT 1 FROM turn WHERE turn_id = ? AND source = 'agents'").get(input.turnId)
-    const answers = agents !== undefined || (input.state === 'delivered' && input.answersEarlier !== false)
+    const answers = handedToAgents(db, input.turnId) || (input.state === 'delivered' && input.answersEarlier !== false)
     settleTurnMessages(storage, db, input, at, answers)
     input.also?.(db)
     return true
   })
+}
+
+/** A confirmation handed to Agents has answered, however its turn closes. */
+function handedToAgents(db: Db, turnId: string): boolean {
+  return db.prepare("SELECT 1 FROM turn WHERE turn_id = ? AND source = 'agents'").get(turnId) !== undefined
 }
 
 export interface FailTurnInput {
@@ -253,8 +256,9 @@ export function closeTurnAsFailed(storage: Storage, input: FailTurnInput, now: C
       at,
       input.turnId
     )
-    if (input.closeInbound ?? true) {
-      settleTurnMessages(storage, db, input, at)
+    const answers = handedToAgents(db, input.turnId)
+    if (answers || (input.closeInbound ?? true)) {
+      settleTurnMessages(storage, db, input, at, answers)
     } else {
       // The request is rejected: its messages are released for the repeats.
       settleEarlierMessages(db, input.turnId, false, at)
