@@ -188,7 +188,10 @@ the workstation or its Docker is off.
     docker rm -f aira-restore-check
     ```
 
-    After a few seconds it answers `200` with `ready`. The container's user must be able to write to the folder.
+    After a few seconds it answers `200` with `ready` and `"standby":true`. The container's user must be able to write
+    to the folder. **Without `"standby":true`, stop here:** the image is older than v1.9.0 and ignores `AIRA_STANDBY`,
+    so step 6 would start AIRA normally on the old data. Deploy v1.9.0 or later first, then repeat from step 2 in a new
+    folder.
 
 4.  To replace live data, let no deploy run. Stop the gateway first, then the core: a restored reminder that was
     cancelled since then would otherwise fire. The data folder is the one that `compose.yml` mounts at `/data`, by
@@ -197,9 +200,11 @@ the workstation or its Docker is off.
     its database does not name, so an older database removes newer files for good.
 5.  Move `aira.db`, `aira.db-wal`, `aira.db-shm`, `files/` and `archive/` out of the data folder. Copy in the restored
     database as `aira.db`, and the restored `files/` and `archive/`, all with the owner and modes of the old ones.
-6.  Add `AIRA_STANDBY=1` to `.env` and start the core, with the gateway still stopped. In standby it serves the dashboard
-    but starts no memory work, fires no reminders and writes no file for the gateway. Check that `/health` says `standby`,
-    and that the `storage.recovered` line of its log says `"filesMissing":0`: `/health` does not notice a missing file.
+6.  Add `AIRA_STANDBY=1` to `.env` and start the core with `docker compose up -d`, with the gateway still stopped. Do
+    not use `docker compose start`: it keeps the old environment, so the core would start normally. In standby it serves
+    the dashboard but starts no memory work, fires no reminders and writes no file for the gateway. Check at once that
+    `/health` says `"standby":true`; if it does not, stop the core. Check also that the `storage.recovered` line of its
+    log says `"filesMissing":0`: `/health` does not notice a missing file.
 7.  Everything written after that snapshot is only in the copy from step 4. What people asked AIRA to forget since then
     is back, and so are cancelled reminders and the older settings of chats and of single senders. Correct all of them
     while the core is in standby.
