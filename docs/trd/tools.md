@@ -247,8 +247,8 @@ tool and says the rest in their own words.
 | Direct      | Code runs the handler and answers in plain words from the tool's result                                                                                                                           | None       |
 | Skill-style | The model receives the free text and only the named tool, and must fill its arguments. Code validates them, runs the handler and issues the receipt. The model then writes the reply in character | One        |
 
-When a turn is lost after a tool committed a change, the repeat of its message runs no tool again. Code answers from
-the receipts: [Work a Lost Turn Committed](reliability.md#work-a-lost-turn-committed).
+When a turn is lost after a tool committed a change, the repeat of its message does not make that change again. A
+command whose own tool committed is answered from its receipts: [Work a Lost Turn Committed](reliability.md#work-a-lost-turn-committed).
 
 ### Rules For Skill-Style Commands
 

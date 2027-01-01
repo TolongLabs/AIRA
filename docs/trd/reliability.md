@@ -71,10 +71,12 @@ inserted once. A repeat resolves like this:
 A turn can also claim an earlier stored message that no turn answered, for example one left by a crash. It never
 claims or reads a member's command-shaped message for ten minutes from its arrival: until then that message runs only
 as its own turn, when it is repeated. After that it is an ordinary stored message, claimed and seen like any other. The
-rule reads any `/name` token, also inside plain text. A turn's window always holds its own messages, whatever
-`context.maxMessages` says. A member's
-message claimed this way follows the claiming turn. A row that code stored (a reminder, research findings, a job or a
-notice) does not: its own request runs or replays by the table, whatever the claiming turn did.
+rule reads any `/name` token, also inside plain text. A turn's window holds its own messages, newest first, up to the
+larger of `context.maxMessages` and the number of messages it answers. With context off or `context.maxMessages` 0, it
+holds up to 100, or every message it answers, so that the unanswered ones it claims and the earlier text from the
+gateway are read. A member's message claimed this way follows the claiming turn. A row that code stored (a reminder,
+research findings, a job or a notice) does not: its own request runs or replays by the table, whatever the claiming
+turn did.
 
 - While that turn runs, a repeat of the message waits for it.
 - A member's turn that delivers a reply after a successful last model call answers the message. The turn's close
@@ -93,18 +95,22 @@ notice) does not: its own request runs or replays by the table, whatever the cla
 #### Work a Lost Turn Committed
 
 A repeat can reopen a message whose turn was interrupted, or failed with no reply, after a tool had committed a change.
-Code then answers, and asks no model and runs no tool.
+A committed command is not run again. For plain text, the model is told what was done. Everything else runs.
 
-- The lost turns are the message's own turn and a later turn of the same sender that claimed it. Scheduled turns and
-  owned photo turns are not counted.
-- Any receipt of such a turn counts: direct commands, skill-style commands and implicit calls alike. Read-only tools
-  write none. A receipt for a call that changed nothing, such as a busy research request or a forget search, does not
-  count.
-- The reply names each committed change, one line each, from its receipt. Work the message asked for that had not
-  committed is not run. The member asks again for it.
-- A file that the receipt names and storage still holds is attached. One that is gone is said to be gone.
-- The repeat's turn takes over the receipts and the open messages of the lost turns, and its reply answers them all.
-  If it is lost too, the next repeat finds the same receipts. It runs alone, never merged with a newer message.
+- The lost turn is the message's own turn, and only when it acted as the repeated message's sender. Another member's
+  repeat is told nothing of it. In a merged batch the turn acted as its newest sender, so the change it names can be
+  one that another member of the chat asked for. Scheduled turns and owned photo turns are not counted.
+- A receipt for a call that changed nothing, such as a busy research request or a forget search, does not count.
+- A command of the repeated message, direct or skill-style, whose own tool committed is answered by code from its
+  receipts, with no model call for it. Each change is one line. The message's other commands run.
+- A model that runs after a lost turn, for plain text or another command, gets the committed changes in an
+  `already_done` block. Its tools are offered as usual: only the block says what not to do again.
+- A file that a receipt names and storage still holds is attached. One that is gone is said to be gone.
+- The repeat's turn takes over the receipts, so a second loss finds them. They stay while a newer message of the same
+  sender from that turn still waits for its repeat. The repeat runs alone, never merged with a newer message.
+- A repeat settles its own message, and what its reply answers under the rules above. A reply that holds code's words
+  about a lost turn answers no other stored message.
+- A message that a newer turn answered while its repeat waited gets the empty reply.
 
 ### Owned photo turns
 
