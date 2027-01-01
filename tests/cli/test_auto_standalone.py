@@ -472,5 +472,177 @@ class PulledReferenceTests(unittest.TestCase):
         self.assertIn(old, self.host.state()["pulled"])
 
 
+class OpenWorkTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+
+    def open_attempt(self, **made):
+        state = self.host.state()
+        state["attempt"] = {"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE, "from": OLD_IMAGE,
+                            "tree": "", "startedAt": 0, "afterwards": [], "requestId": None, "leaving": None}
+        state.update(made)
+        auto.save(self.host.home, state)
+
+    def outcome(self, action, pins=()):
+        auto._write(self.host.home / "deploy-outcome.json",
+                    {"action": action, "reason": None, "made": {"backupId": "9" * 32, "pins": list(pins)}})
+
+    def test_i2_a_manual_update_starts_only_after_the_open_attempt_is_settled(self):
+        self.open_attempt()
+        self.outcome("deployed")
+        self.host.core["imageId"] = NEW_IMAGE
+        seen = []
+
+        def manual():
+            seen.append((self.host.state()["attempt"], self.host.state()["rejected"]))
+            return {"outcome": "ok", "warnings": []}
+
+        auto.manual(self.host.home, manual)
+        self.assertEqual(seen, [(None, {})])
+        self.assertTrue(self.host.state()["made"][0]["committed"])
+
+    def test_i2_an_attempt_that_cannot_be_settled_refuses_the_manual_update(self):
+        self.open_attempt()
+        self.host.core["running"] = False
+        with self.assertRaises(CommandError) as raised:
+            auto.manual(self.host.home, lambda: self.fail("ran"))
+        self.assertEqual(raised.exception.code, "update_open")
+
+    def test_i3_a_recovered_manual_commit_keeps_the_runtime_move_open(self):
+        (self.host.home / "update.json").write_text("{}")
+        self.host.core["imageId"] = NEW_IMAGE
+        self.host.plan = [("committed", None, None, False), ("deployed", None, None, False)]
+        self.host.run()
+        entry = self.host.state()["finish"]
+        self.assertEqual((entry["imageId"], entry["tries"]), (NEW_IMAGE, 0))
+        self.host.run()
+        state = self.host.state()
+        self.assertEqual((state["finish"], state["adopting"], state["verifier"]["imageId"]), (None, None, OLD_IMAGE))
+        self.assertEqual([args for _, args in self.host.installs], [["--finish"], ["--finish"]])
+
+    def test_i8_settling_again_keeps_the_pins_and_counts_a_commit_only_when_it_runs(self):
+        used = auto.update._pin_ref("5" * 32, OLD_IMAGE, "prev")
+        self.open_attempt(made=[{"backupId": "2" * 32, "pins": [used], "committed": False, "digest": NEW_DIGEST}])
+        self.outcome("deployed")
+        self.host.core.update(imageId=NEW_IMAGE, running=False)
+        for _ in range(2):
+            self.host.run()
+        self.assertNotIn(True, [entry["committed"] for entry in self.host.state()["made"]])
+        self.host.core["running"] = True
+        self.host.run()
+        kept = [entry for entry in self.host.state()["made"] if entry["committed"]]
+        self.assertEqual([entry["pins"] for entry in kept], [[used]])
+
+
+class ManualOnlyTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self)
+        auto.folder(self.host.home).joinpath("current").unlink()
+        auto.folder(self.host.home).joinpath("auto.json").unlink()
+
+    def test_i13_a_folder_without_an_enrolment_does_not_get_in_the_way(self):
+        auto.folder(self.host.home).chmod(0o755)
+        self.assertEqual(auto.manual(self.host.home, lambda: "ran"), "ran")
+        self.assertEqual(auto.folder(self.host.home).stat().st_mode & 0o777, 0o755)
+
+    def test_i13_a_ci_managed_installation_gets_no_lock(self):
+        self.host = Standalone(self).enrolled()
+        manifest = install.read_manifest(self.host.home)
+        manifest.management = "ci"
+        install.write_manifest(self.host.home, manifest)
+        self.assertEqual(auto.manual(self.host.home, lambda: "ran"), "ran")
+        self.assertFalse((auto.folder(self.host.home) / "auto.lock").exists())
+
+
+class VisibleReasonTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+
+    def shown(self):
+        warnings = []
+        auto.on_status(self.host.home, warnings)
+        return (self.host.state()["hold"] or {}).get("reason"), warnings
+
+    def test_i14_a_stopped_core_is_shown_until_a_run_passes_it(self):
+        self.host.core["running"] = False
+        self.host.run()
+        reason, warnings = self.shown()
+        self.assertEqual(reason, "service_not_running")
+        self.assertIn("service_not_running", warnings[0])
+        self.host.core["running"] = True
+        self.host.answers = [{"result": "unavailable", "reason": "offline"}]
+        self.host.run()
+        self.assertEqual(self.shown(), (None, []))
+
+    def test_i14_a_docker_that_does_not_answer_is_shown(self):
+        with mock.patch.object(auto, "_docker", lambda *a, **k: (-1, "")), \
+                mock.patch.object(auto, "DOCKER_WAIT_S", 0), self.assertRaises(CommandError):
+            self.host.run()
+        state = self.host.state()
+        self.assertEqual((state["hold"]["reason"], state["last"]["reason"]), ("docker_unreachable",) * 2)
+
+
+class StateFirstTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+
+    def newer(self):
+        state = self.host.state()
+        state["schemaVersion"] = auto.SCHEMA + 1
+        auto._write(auto.folder(self.host.home) / "auto.json", state)
+
+    def test_i15_a_newer_state_is_refused_before_anything_is_asked(self):
+        self.newer()
+        self.host.lingering = False
+        self.host.docker.clear()
+        for call in (self.host.run, lambda: auto.on(self.host.home), lambda: auto.enrol(self.host.home),
+                     lambda: auto.apply(self.host.home, "v1.10.0", False, False),
+                     lambda: auto.remove(self.host.home)):
+            with self.assertRaises(CommandError) as raised:
+                call()
+            self.assertEqual(raised.exception.code, "updater_newer")
+        self.assertEqual(self.host.docker, [])
+
+    def test_i15_off_pauses_when_the_state_is_damaged(self):
+        install.atomic_write_text(auto.folder(self.host.home) / "auto.json", "{")
+        auto.off(self.host.home)
+        self.assertTrue((auto.folder(self.host.home) / "auto.off").exists())
+
+
+class InstallerArgumentTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        state = self.host.state()
+        state["attempt"] = {"version": "v1.10.0", "imageId": NEW_IMAGE}
+        auto.save(self.host.home, state)
+        self.record = self.host.home / "release.json"
+        install.atomic_write_text(self.record, '{"tag": "v1.10.0"}')
+
+    def install_line(self, drop=(), **more):
+        from cli import main, update
+        options = {"--release": str(self.record), "--image-id": NEW_IMAGE, "--from": OLD_IMAGE,
+                   "--record-url": "http://releases.invalid/r", "--install": str(self.host.home), **more}
+        words = [word for name, value in options.items() if name not in drop for word in (name, value)]
+        ran = []
+        with mock.patch.object(update, "run_installer", lambda *a: ran.append(a) or {"action": "deployed"}), \
+                mock.patch.object(sys, "stdout") as out:
+            main.main(["update", "install", *words])
+        return len(ran), "".join(call.args[0] for call in out.write.call_args_list)
+
+    def test_i17_installs_only_with_every_option_and_for_the_open_attempt(self):
+        self.assertEqual(self.install_line()[0], 1)
+        for drop in ("--release", "--image-id", "--from", "--record-url", "--install"):
+            with self.subTest(drop=drop):
+                ran, said = self.install_line(drop=(drop,))
+                self.assertEqual((ran, "invalid_release" in said), (0, True))
+        for name, more in (("another image", {"--image-id": OLD_IMAGE}), ("no attempt", {})):
+            with self.subTest(name=name):
+                if name == "no attempt":
+                    state = self.host.state()
+                    state["attempt"] = None
+                    auto.save(self.host.home, state)
+                self.assertEqual(self.install_line(**more)[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

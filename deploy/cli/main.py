@@ -341,8 +341,9 @@ def main(argv=None, repo_root=None):
         prompt.force_plain(use_json or args.non_interactive)
         args.repo_root = repo_root or launcher.repo_root_for(Path(__file__).resolve())
         if command == "update" and args.update_command == "install":
-            home, _ = install.resolve_home(args.install)
-            line = update.run_installer(args, home, op)
+            home = auto.installer_home(args)
+            line = (update.run_installer(args, home, op) if home
+                    else {"action": "failed", "reason": "invalid_release"})
             sys.stdout.write(json.dumps(line) + "\n")  # The updater reads the line that starts with `{"action"`.
             return 0
         if command == "setup":

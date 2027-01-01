@@ -912,6 +912,25 @@ class LockHandOverTests(unittest.TestCase):
         self.assertFalse(held())
 
 
+class LostResultTests(unittest.TestCase):
+    def test_i4_a_finish_whose_result_line_is_lost_is_read_from_the_outcome(self):
+        host = Host(self).enrolled()
+        state = host.state()
+        state["finish"] = {"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE, "tries": 2,
+                           "requestId": None, "afterwards": [], "leaving": None}
+        auto.save(host.home, state)
+        host.core["imageId"] = NEW_IMAGE
+
+        def killed_after_its_outcome(home, tree, args, lock_fd):
+            auto._write(home / "deploy-outcome.json",
+                        {"schemaVersion": 1, "to": "v1.10.0", "imageId": NEW_IMAGE, "action": "deployed"})
+            return None
+
+        with mock.patch.object(auto, "_install", killed_after_its_outcome):
+            self.assertEqual(host.run()["result"], "deployed")
+        self.assertIsNone(host.state()["finish"])
+
+
 class LockedFinishTests(unittest.TestCase):
     def test_a_locked_finish_costs_no_try(self):
         """With the installer of a standalone installation, whose own report the run reads."""
