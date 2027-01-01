@@ -195,8 +195,9 @@ platform outage would block every merge. Platforms treat addresses differently, 
   missing extractor fails it. A refusal, a bot check, a redirect or a broken extractor is `inconclusive`: it proves
   nothing and is not a pass
   ([ADR-0298](../decisions/0298-count-only-a-real-not-there-answer-for-a-made-up-post.md)).
-- A `not-found` case passes only when a reader answered that the post is not there. Use it where a platform may answer a
-  challenge page: `unavailable` would pass on that page for a real post too.
+- A `not-found` case passes only when a reader answered that the post is not there, and every other answer fails it. Use
+  it where a platform may answer a challenge page and that must show as a fault: an `unavailable` case is only
+  `inconclusive` there.
 - The script prints one row for each case: platform, type, reader, result, reason and time. It exits 1 on a `fail`
   or a `gone`, not on an `inconclusive`. It reads `social` from `config.yml` and needs no key.
 - The code lives in `src/live/social.ts` and `scripts/live-social.ts`.

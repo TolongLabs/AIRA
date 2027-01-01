@@ -1,7 +1,7 @@
 # ADR-0272: Tell an Unreadable Post Page From a Missing Post
 
 - **Date:** 2027-01-01
-- **Status:** Accepted
+- **Status:** Accepted, partly superseded by [ADR-0297](0297-alert-only-when-an-unreadable-page-costs-the-member.md)
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision
