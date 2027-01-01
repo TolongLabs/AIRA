@@ -176,7 +176,7 @@ Verbatim text is kept in these places:
 | `tool_result`         | What a tool returned, such as the facts a forget search listed | Never pruned                             |
 | `agent_*`             | Agent session content                                          | Owned by [Agents MCP](agents.md#privacy) |
 
-**Gap:** nothing deletes `reminder`, `research_job` or `tool_result` rows, so their text stays for good. The reminder
+**Gap ([#762][gap-762]):** nothing deletes `reminder`, `research_job` or `tool_result` rows, so their text stays for good. The reminder
 schema says its text is pruned with the reminder.
 
 ## Retention
@@ -187,7 +187,7 @@ Each attempt opens a `job_run` row before work and closes it with its outcome, i
 days, setting changes kept. Pruning writes its own `job_run` row with counts. Rows are exported to the archive before
 they are deleted. See [Persistence](storage.md#analytics-and-the-archive).
 
-**Gap:** with `archive.enabled` on, its default, nothing is pruned while the [disk guard](storage.md#disk-guard) pauses
+**Gap ([#762][gap-762]):** with `archive.enabled` on, its default, nothing is pruned while the [disk guard](storage.md#disk-guard) pauses
 the archive. That includes window messages and diagnostics. Only feedback answers still expire and clear.
 
 Two rows never fall to the cutoff. A turn whose state is `running` is kept, and the newest `session_message` row
@@ -235,3 +235,5 @@ not become pending again.
 | Redaction                      | `src/records/redact.ts`                             |
 | Retention pruning              | `src/records/retention.ts`                          |
 | Turn view and aggregate report | `src/records/turn-view.ts`, `src/records/report.ts` |
+
+[gap-762]: https://github.com/TolongLabs/AIRA/issues/762
