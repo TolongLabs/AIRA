@@ -152,8 +152,9 @@ format requires an explicit migration and a new compatibility label before deplo
 So the core writes SQLite, and DuckDB is the analysis engine for reports, benchmarks and the archive. DuckDB is a
 tool for scripts and operators. The reply path does not load it, and the core runs without it.
 
-PostgreSQL is the step up if AIRA ever needs a second writing process or a second host. Nothing in this module
-blocks that move: all access goes through one storage module, and no other module writes SQL against a connection.
+PostgreSQL is the step up if AIRA ever needs a second writing process or a second host. All access goes through the
+storage module's connections. Modules own their SQL and run it inside `storage.tx` or `storage.read`, so a move means
+rewriting that SQL too.
 
 ## Connection Rules
 
@@ -197,7 +198,7 @@ assumes all three.
 | Unit            | Table             | States                                                      | On Start-Up                                                             |
 | --------------- | ----------------- | ----------------------------------------------------------- | ----------------------------------------------------------------------- |
 | Inbound message | `inbound_message` | `received`, `answered`, `dropped`                           | Unanswered rows are handled as [Interrupted Turns](#interrupted-turns)  |
-| Turn            | `turn`            | `running`, `delivered`, `declined`, `failed`, `interrupted` | Every `running` row becomes `interrupted`, with a failure record        |
+| Turn            | `turn`            | `running`, `delivered`, `declined`, `failed`, `interrupted` | Each `running` row becomes `interrupted`, except agent turns (below)    |
 | Background job  | `memory_job`      | `queued`, `leased`, `done`, `failed`                        | Every lease returns to `queued`: its owner died with the old process    |
 | Research job    | `research_job`    | `queued`, `running`, `done`, `failed`                       | A first interruption returns to `queued`; a second becomes `failed`     |
 | Reminder        | `reminder`        | `active`, `fired`, `cancelled`                              | The wanted-jobs file is rewritten; the host reconciler recreates jobs   |
@@ -207,14 +208,19 @@ assumes all three.
 - An inbound request is written to `inbound_message`, keyed by the chat and the gateway's message id, before any
   other work. The chat is part of the key because a message id is unique only inside its chat, and a stored reply
   must never be returned to another chat.
+- An interrupted turn gets a failure record. A running agent turn becomes `declined` instead, with no failure record,
+  and its message is `dropped`.
 - The reply of a turn is stored once, as that turn's assistant row in `session_message`, exactly as it was returned
   to the gateway. It is not copied into a record table.
 - **A repeated id never runs a second turn.** If the first turn is delivered, the stored reply is returned. If it
   is still running, the request waits for it.
 - A job handler is idempotent: running it twice for one job id leaves the same rows as running it once.
-- A lease has an owner and an expiry. A worker extends it while it works. Nothing is "in progress" without a lease.
-- While the core runs, a lease past its time returns to `queued`. A lease given back at shutdown does not count as
-  an attempt. One cut short by a crash does, so a job that kills the process cannot retry for ever.
+- A lease has an owner and a fixed expiry: 300 s for a memory job, and `research.deadlineMs` plus 1 s for research.
+  No worker extends it. Nothing is "in progress" without a lease.
+- While the core runs, a lease past its time returns to `queued`. An attempt cut short by a crash or a restart counts,
+  so a job that kills the process cannot retry for ever.
+- **Gap:** a lease given back at shutdown should not count as an attempt. Shutdown gives none back, so the interrupted
+  attempt counts.
 - A research job survives one interrupted attempt, never a third start. When start-up finds a `running` research job
   at its second attempt, the job becomes `failed` with an internal failure record instead of returning to `queued`.
 - Feedback sync fetches and validates outside a transaction. Each returned row updates the report or writes
@@ -257,9 +263,13 @@ activation. The dashboard can read the bundled example pack and private data wit
 
 ### Shutdown
 
-On SIGTERM the core stops admitting turns, lets running turns finish up to `shutdown.graceMs`, releases its
-leases, and closes the database. The container's stop grace period is longer than `shutdown.graceMs`, so the
-runtime does not kill the process first.
+On SIGTERM the core stops admitting turns, lets running turns finish up to `shutdown.graceMs`, stops its jobs and
+closes the database. The next start returns leased jobs to the queue.
+
+- **Gap:** shutdown does not release leases. It also closes the database without waiting for a running memory job.
+- **Gap:** the container's stop grace period (30 s) is longer than `shutdown.graceMs`, but not than the whole shutdown.
+  Shutdown waits for a running research job, up to `research.deadlineMs`, so the runtime can kill the process before
+  the database closes.
 
 ### Group Context Rows
 
@@ -275,17 +285,21 @@ The host's storage pool has filled before, and the old system then failed to ope
 
 | Level    | Condition                                 | The Core Does                                                                   |
 | -------- | ----------------------------------------- | ------------------------------------------------------------------------------- |
-| Warn     | Free space under `storage.minFreeMb`      | Alerts. Empties `cache/`. Pauses the archive job and media caching              |
+| Warn     | Free space under `storage.minFreeMb`      | Alerts. Empties `cache/`. Pauses the archive job, and with it pruning           |
 | Critical | Free space under `storage.criticalFreeMb` | Alerts. Pauses memory extraction. Keeps replying and keeps writing turn records |
 | Error    | A write fails with an I/O error           | Fails that transaction, writes nothing partial, records `storage_error`, alerts |
 
 Free space is checked at start-up and every `storage.checkEveryMin` minutes.
 
+**Gap:** Warn should also pause media caching. The guard sets that flag, but nothing reads it: `cache/` is only emptied
+at each check. [Records](records.md#retention) says what the pruning pause keeps.
+
 ## Snapshots And The Off-Host Copy
 
 - **Snapshot.** The backup job copies the live database with SQLite's online backup call, every
   `backup.everyMin` minutes, and start-up takes one more before pending migrations on a database that already holds
-  data. Each run records a reason of `timer`, `migration`, `deploy` or `manual` in `backup_run`.
+  data. Each run records a reason of `timer`, `migration`, `deploy` or `manual` in `backup_run`. Off-host rows use
+  reason `offsite` or `check`, and state `ok` or `failed`.
   The timer and the migration gate live in `src/storage/snapshot.ts` and `src/storage/startup.ts`.
 - **Verify.** A snapshot counts only after it opens, passes `integrity_check`, and its row counts are within
   reason of the live file. An unverified snapshot is deleted and recorded as `backup_failed`.
@@ -296,13 +310,14 @@ Free space is checked at start-up and every `storage.checkEveryMin` minutes.
 - **Character packs.** The routine off-host backup excludes `characters/`. The dashboard entry switch
   archives the pack directory and deployment configuration locally; preserve a separate copy for host loss.
   See [dashboard entry recovery](deployment.md#dashboard-entry-recovery).
-- **Ship.** After each verified snapshot, the backup job runs `restic backup` of that snapshot, `files/` and
-  `archive/` into the repository named by `backup.offsite.repository`. restic encrypts and deduplicates on the host,
-  so the destination never sees plain data. The repository password is `AIRA_BACKUP_PASSWORD` in `.env`; the
-  destination's own credentials are restic's standard variables in `.env` (`RESTIC_REST_USERNAME` and
-  `RESTIC_REST_PASSWORD` for a REST server, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for S3 or R2). Each run
-  writes a `backup_run` row with reason `offsite` and its outcome; a failed run is a `backup_failed` failure and
-  retries at the next snapshot. The restic binary is pinned and hash-checked in the image, like Typst.
+- **Ship.** After each verified timer snapshot, the backup job runs `restic backup` of that snapshot, `files/` and
+  `archive/` into the repository named by `backup.offsite.repository`. restic encrypts and deduplicates on the host, so
+  the destination never sees plain data. The repository password is `AIRA_BACKUP_PASSWORD` in `.env`; the destination's
+  own credentials are restic's standard variables in `.env` (`RESTIC_REST_USERNAME` and `RESTIC_REST_PASSWORD` for a
+  REST server, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for S3 or R2). Each run writes a `backup_run` row with
+  reason `offsite` and its outcome; a failed run is a `backup_failed` failure and retries at the next snapshot.
+  Migration and deploy snapshots are not shipped. The restic binary is pinned and hash-checked in the image, like
+  Typst.
 - **Destination.** `backup.offsite.kind` is `rest` or `s3`. Today it is `rest`: the owner's workstation runs restic's
   `rest-server` in append-only mode, in Docker, listening only on its private-network address, and dev2 pushes to
   it. Append-only means a stolen host credential can add snapshots but cannot delete or rewrite them, and no outside
@@ -323,7 +338,9 @@ Free space is checked at start-up and every `storage.checkEveryMin` minutes.
   folder, runs `integrity_check`, and prints the snapshot time and row counts. The runbook holds the procedure.
 
 ![Local snapshots flow from the live database through verification and pruning, while the archive exports
-Parquet and the off-host copy stays unbuilt](../diagrams/backups.svg)
+Parquet and restic ships each timer snapshot off-host](../diagrams/backups.svg)
+
+The diagram still marks the off-host copy as planned. The list above is current.
 
 The off-host destination is a pending input in the [Product Requirements](../PRD.md#pending-inputs). Continuous
 replication of the write-ahead log is the upgrade if 15 minutes is ever too much.
@@ -369,8 +386,8 @@ and temporary repeat claims out of analytics exports.
 ## Embeddings And Search
 
 - Keyword recall uses SQLite's full-text index.
-- Embeddings are stored as blobs in a side table and compared in process. At a few thousand rows that is fast
-  enough. A vector index extension is the upgrade when it is not.
+- **Gap:** embeddings were to be stored as blobs in a side table and compared in process. The table exists, but
+  nothing fills or reads it. [Memory](memory.md#item-model) has the detail.
 
 ## Tests
 
