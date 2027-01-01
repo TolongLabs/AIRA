@@ -80,9 +80,11 @@ def _env():
 
 def _docker(args, timeout_s=30):
     try:
-        code, out, _ = compose.run(["docker", *args], timeout_s=timeout_s, env=_env())
+        code, out, err = compose.run(["docker", *args], timeout_s=timeout_s, env=_env())
     except compose.RunError:
         return -1, ""
+    if code == 1 and args[:2] == ["image", "inspect"] and "no such" not in err.lower():
+        code = -1  # 1 also means that the daemon did not answer: only a stated absence is one.
     return code, out.strip()
 
 
@@ -141,7 +143,8 @@ def load(home):
                       f"{shlex.quote(str(current))} update status --home {shlex.quote(str(home))}")
     return {"schemaVersion": SCHEMA, "installId": uuid.uuid4().hex, "verifier": None, "attempt": None, "finish": None,
             "tries": {}, "rejected": {}, "held": {}, "records": {}, "hold": None, "notBefore": None, "last": None,
-            "lastCheck": None, "afterwards": None, "adopting": None, "made": [], "pulled": [], **(state or {})}
+            "lastCheck": None, "afterwards": None, "adopting": None, "made": [], "pulled": [], "cleanup": False,
+            **(state or {})}
 
 
 def save(home, state):
@@ -464,7 +467,7 @@ def _success(home, state, attempt):
     adopting = {key: attempt[key] for key in ("version", "digest", "imageId")}
     if "previous" in (state["adopting"] or {}):
         adopting["previous"] = state["adopting"]["previous"]
-    state.update(attempt=None, finish=None, hold=None, notBefore=None, adopting=adopting,
+    state.update(attempt=None, finish=None, hold=None, notBefore=None, adopting=adopting, cleanup=_standalone(home),
                  afterwards={"version": version, "lines": attempt["afterwards"]})
     state["tries"].pop(version, None)
     state["rejected"].pop(version, None)
@@ -493,9 +496,9 @@ def _record(state, made, committed, digest, uses):
 
 
 def _image_of(ref):
-    """The image id behind a name, or None."""
+    """The image id behind a name, "" when Docker says that there is none, None when it says nothing certain."""
     code, out = _docker(["image", "inspect", "--format", "{{.Id}}", ref])
-    return out if code == 0 else None
+    return out if code == 0 else "" if code == 1 else None
 
 
 def _pull_recorded(home, state, digest, commit):
@@ -516,60 +519,77 @@ def _pull_recorded(home, state, digest, commit):
         raise
 
 
-def _delete_references(home, state, keep, selected):
+def _delete_references(home, state, keep, images, used):
     """Remove the reference of each earlier own pull whose image nothing uses. A pin keeps the image on disk, and so
-    does this reference when the pin is gone."""
+    does this reference when the pin is gone. Returns whether a removal did not happen."""
     kept = {f"{IMAGE}@{entry.get('digest')}" for entry in keep}
-    names = [selected, *(pin for entry in keep for pin in entry["pins"])]
-    used = {_image_of(name) for name in names} | {(state["verifier"] or {}).get("imageId"),
-                                                  (state["adopting"] or {}).get("imageId")}
-    core = _running(home)
-    if not core:
-        return
-    used.add(core["imageId"])
-    left = []
+    left, failed = [], False
     for ref in state["pulled"]:
-        image = _image_of(ref)
+        image = images[ref]
+        if image == "":
+            continue  # Confirmed gone.
         if (ref in kept or ref.partition("@")[2] in state["held"] or image in used
-                or (image and _docker(["ps", "-a", "-q", "--filter", f"ancestor={image}"]) != (0, ""))):
+                or _docker(["ps", "-a", "-q", "--filter", f"ancestor={image}"]) != (0, "")):
             left.append(ref)
-        # Never forced. One that is gone already fails too, and only one that may still be there stays.
-        elif (_docker(["image", "rm", ref])[0] != 0
-              and _docker(["image", "inspect", "--format", "{{.Id}}", ref])[0] != 1):
+        elif _docker(["image", "rm", ref])[0] != 0 and _image_of(ref) != "":  # Never forced.
             left.append(ref)
+            failed = True
     state["pulled"] = left
+    return failed
 
 
 def _delete_made(home, state):
-    """Keep the last two committed updates; delete the rest of what the installer made. A pin that `.env` names and
-    anything of an open entry stays. What cannot be deleted stays recorded for a later run."""
+    """Keep the last two committed updates; delete the rest of what the installer made. Nothing goes while work is
+    open or while a name or the selection in `.env` is uncertain. What could not be deleted is tried again later."""
     if _journal(home) or state["attempt"] or state["finish"]:
         return
-    keep = [entry for entry in state["made"] if entry["committed"]][-2:]
+    try:
+        install.read_owned_text(home / ".env", 1024 * 1024)
+        core = _running(home)
+    except (CommandError, OSError, ValueError):
+        return
     env = compose.parse_env_file(home / ".env")
+    if not core or not env.get("AIRA_IMAGE") or not env.get("AIRA_VERSION"):
+        return
+    selected = f"{env['AIRA_IMAGE']}:{env['AIRA_VERSION']}"
+    keep = [entry for entry in state["made"] if entry["committed"]][-2:]
     kept = {pin for entry in keep for pin in entry["pins"]}
-    selected = f"{env.get('AIRA_IMAGE')}:{env.get('AIRA_VERSION')}"
-    left, pulled = [], state["pulled"]
+    # Every name is read before anything goes.
+    images = {name: _image_of(name) for name in
+              {selected, *state["pulled"], *(pin for entry in state["made"] for pin in entry["pins"])}}
+    if None in images.values():
+        return
+    used = {images[name] for name in (selected, *kept)} | {core["imageId"],
+                                                           (state["verifier"] or {}).get("imageId"),
+                                                           (state["adopting"] or {}).get("imageId")}
+    left, failed = [], False
     for entry in state["made"]:
+        pins = [pin for pin in entry["pins"] if images[pin]]
         if entry in keep:
-            left.append(entry)
+            left.append({**entry, "pins": pins})
             continue
-        # Removing a tag that is already gone fails too: only an image that may still be there keeps its record.
-        pins = [pin for pin in entry["pins"] if pin not in kept
-                and (pin == selected or (_docker(["image", "rm", pin])[0] != 0
-                                         and _docker(["image", "inspect", "--format", "{{.Id}}", pin])[0] != 1))]
-        backup = home / "data" / "deploy-recovery" / entry["backupId"]
-        if not backup.is_symlink():
-            shutil.rmtree(backup, ignore_errors=True)
-        if pins or os.path.lexists(backup):
-            left.append({**entry, "pins": pins, "committed": False})
-    changed = left != state["made"]
+        stay = []
+        for pin in pins:
+            if pin in kept or pin == selected:
+                stay.append(pin)
+            elif _docker(["image", "rm", pin])[0] != 0 and _image_of(pin) != "":
+                stay.append(pin)
+                failed = True
+        root = home / "data" / "deploy-recovery"
+        backup = root / entry["backupId"]
+        # The second is the staging folder of a backup that was cut short: its name begins with the same id.
+        copies = [backup, *root.glob(f".{entry['backupId']}.*.staging")]
+        for copy in copies:
+            if not copy.is_symlink():
+                shutil.rmtree(copy, ignore_errors=True)
+        remain = any(os.path.lexists(copy) for copy in copies)
+        failed = failed or remain
+        if stay or remain:
+            left.append({**entry, "pins": stay, "committed": False})
     state["made"] = left
     # After the pins: an image is freed only when its last name goes.
-    with contextlib.suppress(CommandError):
-        _delete_references(home, state, keep, selected)
-    if changed or state["pulled"] != pulled:
-        save(home, state)
+    state["cleanup"] = _delete_references(home, state, keep, images, used) or failed
+    save(home, state)
 
 
 def _settle(home, state, result):
@@ -861,6 +881,8 @@ def run_once(home):
             request = None
         if state["adopting"] and state["adopting"].get("tries", 0) < TRIES:
             _adopt(home, state)
+        if state["cleanup"]:  # Before anything else: a full disk could otherwise stop the next update.
+            _delete_made(home, state)
         # Recovery comes first, needs no network and happens also while paused.
         if _journal(home) or state["attempt"]:
             _recover(home, state, lock.fd, request)
@@ -885,7 +907,7 @@ def run_once(home):
                 raise
         state = load(home)
         _prune(home, state)
-        if (state["last"] or {}).get("result") == "deployed" and _standalone(home):
+        if state["cleanup"]:
             _delete_made(home, state)
         return state["last"]
     finally:

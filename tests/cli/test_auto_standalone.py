@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import unittest
 from argparse import Namespace
@@ -19,6 +20,10 @@ from cli import auto, install  # noqa: E402
 from cli.result import CommandError  # noqa: E402
 
 
+ENV = "AIRA_IMAGE='ghcr.io/tolonglabs/aira'\nAIRA_VERSION='stable'\n"
+REAL_DOCKER = auto._docker  # Every fixture replaces it.
+
+
 class Standalone(Host):
     """A complete standalone installation whose `.env` names a channel, as setup leaves it."""
 
@@ -30,6 +35,7 @@ class Standalone(Host):
             installId="5" * 32, project="aira-fixture", imageId=OLD_IMAGE, sitePort=9890, corePort=9881,
             uid=os.geteuid(), gid=os.getegid(), stage="installed"))
         install.ensure_private_dir(self.home / "data")
+        install.atomic_write_text(self.home / ".env", ENV)
         self.core["ref"] = auto.IMAGE + ":stable"
         self.labels = {auto.HOST_LABEL, auto.STANDALONE_LABEL}
         self.digests = [f"{auto.IMAGE}@{OLD_DIGEST}"]
@@ -43,6 +49,9 @@ class Standalone(Host):
         if args[:2] == ["image", "inspect"] and "{{index .Config.Labels" in args[3]:
             self.docker.append(args)
             return 0, "1" if any(f'"{label}"' in args[3] for label in self.labels) else "<no value>"
+        if args[:2] == ["image", "inspect"] and args[-1].startswith("aira-standalone-"):
+            self.docker.append(args)
+            return 0, "sha256:" + "7" * 64
         if "{{json .RepoDigests}}" in args:
             return 0, json.dumps(self.digests)
         return super()._docker(args, timeout_s)
@@ -203,13 +212,17 @@ class OlderLauncherTests(unittest.TestCase):
 class PruneTests(unittest.TestCase):
     def setUp(self):
         self.host = Standalone(self).enrolled()
-        self.host.removed, self.host.refuse = [], set()
+        self.host.removed, self.host.refuse, self.host.unknown, self.host.gone = [], set(), set(), set()
         docker = self.host._docker
 
         def fake(command, timeout_s=30):
             if command[:2] == ["image", "rm"]:
                 self.host.removed.append(command[2])
                 return (1 if command[2] in self.host.refuse else 0), ""
+            if command[:2] == ["image", "inspect"] and command[-1].startswith("aira-standalone-"):
+                if command[-1] in self.host.unknown:
+                    return -1, ""
+                return (1, "") if command[-1] in self.host.gone else (0, "sha256:" + "7" * 64)
             return docker(command, timeout_s)
 
         patcher = mock.patch.object(auto, "_docker", fake)
@@ -281,6 +294,64 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(self.installs("rolled_back", None), "rolled_back")
         self.assertEqual((self.host.removed, self.kept()), ([], ["1", "3", "9"]))
         self.assertEqual(len(self.host.state()["made"]), 3)
+
+
+    def test_i7_an_uncertain_name_or_an_unreadable_env_deletes_nothing(self):
+        env = self.host.home / ".env"
+        for name in ("kept pin", "env"):
+            with self.subTest(name=name):
+                shutil.rmtree(self.backups, ignore_errors=True)
+                self.host.removed.clear()
+                self.host.unknown = {"aira-standalone-555:next-3"} if name == "kept pin" else set()
+                self.seed(self.made(1), self.made(3))
+                if name == "env":
+                    env.unlink()
+                    env.symlink_to(self.host.home / "nowhere")
+                self.assertEqual(self.installs(), "deployed")
+                self.assertEqual((self.host.removed, self.kept()), ([], ["1", "3", "9"]))
+                env.unlink()
+                install.atomic_write_text(env, ENV)
+
+    def test_i7_a_pin_that_is_confirmed_gone_leaves_the_record(self):
+        self.host.gone = {"aira-standalone-555:next-1"}
+        self.seed(self.made(1), self.made(3))
+        self.installs()
+        self.assertEqual(self.host.removed, [])
+        self.assertEqual([r["backupId"][0] for r in self.host.state()["made"]], ["3", "9"])
+
+    def test_i9_removes_the_staging_folder_of_a_backup_that_was_cut_short(self):
+        record = self.made(2, committed=False)
+        staging = self.backups / f".{record['backupId']}.abc.staging"
+        staging.mkdir()
+        self.seed(record, self.made(1), self.made(3))
+        self.installs()
+        self.assertFalse(staging.exists())
+
+    def test_i9_a_later_run_finishes_a_deletion_that_did_not_happen(self):
+        self.host.refuse = {"aira-standalone-555:next-1"}
+        self.seed(self.made(1), self.made(3))
+        self.installs()
+        self.host.refuse = set()
+        auto.off(self.host.home)  # It needs neither the network nor a new release.
+        self.assertEqual(self.host.run()["result"], "paused")
+        self.assertEqual([r["backupId"][0] for r in self.host.state()["made"]], ["3", "9"])
+
+
+class DockerAnswerTests(unittest.TestCase):
+    def test_i6_only_a_stated_absence_is_one(self):
+        for err, code in (("Error response from daemon: No such image: x", 1),
+                          ("Cannot connect to the Docker daemon at unix:///x.", -1)):
+            with self.subTest(code=code), mock.patch.object(auto.compose, "run", lambda *a, **k: (1, "", err)):
+                self.assertEqual(REAL_DOCKER(["image", "inspect", "x"])[0], code)
+
+    def test_i6_a_pin_is_recorded_as_made_only_when_it_is_confirmed_absent(self):
+        for err, made in (("No such image: x", ["p:t"]), ("Cannot connect to the Docker daemon.", [])):
+            run = {"made": {"pins": []}}
+            with self.subTest(err=err), mock.patch.object(auto.compose, "run", lambda *a, **k: (1, "", err)), \
+                    mock.patch.object(auto.update, "_ensure_pin", lambda *a: None), \
+                    mock.patch.object(auto.update, "_write_outcome", lambda *a: None):
+                auto.update._pin(Path("/nowhere"), OLD_IMAGE, "p:t", run)
+            self.assertEqual(run["made"]["pins"], made)
 
 
 class RemoveTests(unittest.TestCase):
@@ -458,7 +529,7 @@ class PulledReferenceTests(unittest.TestCase):
                 expected = ([[reference]], []) if name == "unused" else ([], [reference])
                 self.assertEqual((host.removals, host.state()["pulled"]), expected)
                 host.core["imageId"] = before
-                install.atomic_write_text(host.home / ".env", "x\n")
+                install.atomic_write_text(host.home / ".env", ENV)
 
     def test_nothing_goes_while_an_attempt_or_a_journal_is_open(self):
         self.seed(3)
