@@ -2,7 +2,8 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { FailureKind } from '../../src/records/kinds.js'
-import { recordModelCall, updateTurnRecord } from '../../src/records/turn-record.js'
+import { pruneRecords } from '../../src/records/retention.js'
+import { recordModelCall, startJobRun, updateTurnRecord } from '../../src/records/turn-record.js'
 import { archiveAndPrune, writeParquet } from '../../src/storage/archive.js'
 import type { Storage } from '../../src/storage/database.js'
 import { insertFailure } from '../../src/storage/failures.js'
@@ -175,4 +176,23 @@ describe('archiveAndPrune', () => {
     await expect(writeParquet(archiveDir, 'turn', '2026-1', [{ a: 1 }], '20260615T000000Z')).rejects.toThrow()
     await expect(writeParquet(archiveDir, 'turn', '../2026', [{ a: 1 }], '20260615T000000Z')).rejects.toThrow()
   })
+})
+
+it('archives an old job with the id of its notice turn', () => {
+  const storage = tmpStorage()
+  seedTurn(storage, { turnId: 'turn-old', mid: 'm-1', at: '2026-01-01T00:00:00.000Z' })
+  seedTurn(storage, { turnId: 'turn-new', mid: 'm-2', at: '2027-01-01T00:00:00.000Z' })
+  storage.tx((db) => {
+    // The job starts before the notice turn it leads to.
+    const id = startJobRun(db, { kind: 'autofetch', chatId: 'chat-1' }, () => new Date('2025-12-31T23:59:59.000Z'))
+    db.prepare("UPDATE job_run SET turn_id = 'turn-old' WHERE id = ?").run(id)
+  })
+  const jobs: Record<string, unknown>[] = []
+  pruneRecords(storage, CONFIG, {
+    now: () => new Date('2027-01-01T00:00:00.000Z'),
+    beforeDelete: (table, rows) => {
+      if (table === 'job_run') jobs.push(...rows)
+    }
+  })
+  expect(jobs).toEqual([expect.objectContaining({ kind: 'autofetch', turn_id: 'turn-old' })])
 })
