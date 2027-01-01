@@ -38,12 +38,18 @@ const { values: options } = parseArgs({
     require: { type: 'string' },
     only: { type: 'string' },
     report: { type: 'string' },
+    /** How many groups run at once. A small machine needs fewer: the deploy refuses a core that starts slowly. */
+    lanes: { type: 'string' },
     /** Which of the run's port blocks a group's own process uses. Set for a group's own process only. */
     slot: { type: 'string' }
   }
 })
 if (!options.candidate) {
   process.stderr.write('--candidate is required: the release image under test\n')
+  process.exit(2)
+}
+if (options.lanes !== undefined && !/^[1-9]$/.test(options.lanes)) {
+  process.stderr.write('--lanes takes a number from 1 to 9\n')
   process.exit(2)
 }
 
@@ -108,7 +114,7 @@ async function orchestrate(): Promise<void> {
     )
     // No more at once than the machine can start quickly: a slow start changes what a case sees.
     let next = 0
-    const lanes = Math.min(groups.length, Math.max(2, Math.floor(availableParallelism())))
+    const lanes = Math.min(groups.length, Number(options.lanes ?? Math.max(2, Math.floor(availableParallelism()))))
     const one = async (names: string[], index: number) => {
       const pass = ['--candidate', options.candidate!, '--only', names.join(), '--slot', String(index)]
       if (options.baseline) pass.push('--baseline', options.baseline)

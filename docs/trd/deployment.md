@@ -54,6 +54,8 @@ on a push to `main`, on a GitHub-hosted amd64 machine, with read permissions onl
   `killed-switch`, `killed-paused`, `open-work`, `failed-unit`, `site-down`, `epoch`, `dies-after-migration` and
   `updater-tick`. A required case that did not run or did not pass fails the job. The other cases run by hand before a
   cut.
+- The cases run one group at a time (`--lanes 1`). Together, they start the core too slowly on that machine, and the
+  deploy refuses it as `slow_start`.
 - The fixture containers run as the runner's user, so its private folders stay private. `upgrade` and
   `dies-after-migration` are seeded and started by the baseline, so the candidate's migrations run on its data.
 - The step that runs it is named `Rehearse from <version> <digest>` after the baseline.

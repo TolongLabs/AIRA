@@ -272,7 +272,7 @@ const REHEARSAL_STEP = {
   run: String.raw`report="$RUNNER_TEMP/qa-deploy.json"
 bun tests/install/host-upgrade.ts --candidate "ghcr.io/tolonglabs/aira@$INDEX_DIGEST" \
   --baseline "ghcr.io/tolonglabs/aira@$BASELINE_DIGEST" --baseline-version "$BASELINE_VERSION" \
-  --require "$CASES" --report "$report"
+  --require "$CASES" --lanes 1 --report "$report"
 jq -e --arg candidate "$INDEX_DIGEST" --arg baseline "$BASELINE_DIGEST" --arg cases "$CASES" '
   .schemaVersion == 2 and .candidate == $candidate and .baseline == $baseline
   and all(.rows[]; .result == "pass")
