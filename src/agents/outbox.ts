@@ -182,6 +182,16 @@ function sharedCardName(runtime: AgentRuntime, db: Db, row: Row, now: Date) {
   if (shared && allowedDm(runtime, db, shared.for_subject_id)) return shared.shown_name
 }
 
+function savedOrder(saved: string | null | undefined): { at: string; ids: string[] } | undefined {
+  if (!saved) return
+  try {
+    const order = JSON.parse(saved) as { at?: unknown; ids?: unknown } | null
+    if (typeof order?.at === 'string' && Array.isArray(order.ids)) return order as { at: string; ids: string[] }
+  } catch {
+    // Any other value counts as no saved order.
+  }
+}
+
 /**
  * The order of a group list, as page 1 took it. Each page's row keeps it in `reason`, so later pages use the same
  * numbers for 30 minutes. A session that is not shared there now holds its place as null.
@@ -198,7 +208,7 @@ function groupList(db: Db, row: Row, shared: SessionRow[], now: Date): (SessionR
           )
           .pluck()
           .get(row.chat_id, row.for_subject_id))
-  let list = saved ? (JSON.parse(saved) as { at: string; ids: string[] }) : undefined
+  let list = savedOrder(saved)
   if (!list || list.at <= new Date(+now - 30 * 60000).toISOString() || list.at > now.toISOString())
     list = { at: now.toISOString(), ids: shared.map((session) => session.id) }
   db.prepare('UPDATE agent_outbox SET reason=? WHERE delivery_id=?').run(JSON.stringify(list), row.delivery_id)

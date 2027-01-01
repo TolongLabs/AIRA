@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest'
 import { createAuthority } from '../../src/agents/authority.js'
+import { createLifecycle } from '../../src/agents/lifecycle.js'
 import { createMembership } from '../../src/agents/membership.js'
-import { createOutbox } from '../../src/agents/outbox.js'
+import { createOutbox, sweepDeliveries } from '../../src/agents/outbox.js'
 import { AGENT_MOMENTS, type AgentMoment } from '../../src/agents/types.js'
 import { ensureChat, setChatStatus } from '../../src/settings/chats.js'
 import { agentFixture } from '../support/agents.js'
@@ -44,20 +45,23 @@ function fixture() {
     storage.tx((db) => store.checkIn(db, 'machine', call(number)))
   }
   /** The numbers and session numbers of one delivered page. */
-  function page(number: number, chat = group) {
-    const members = [{ id: 'bot' }, { id: 'owner@lid' }]
+  const rooms = () => {
+    const members = [{ id: 'bot' }, { id: 'owner@lid' }, { id: 'guest@lid' }]
     membership.put('fixture@g.us', 'Fixture Room', members)
     membership.put('second@g.us', 'Second Room', members)
-    const id = storage.tx((db) =>
-      outbox.queue(db, { class: 'reply', moment: 'slash', page: number, chatId: chat, forSubject: 'owner' })
-    )
+  }
+  const queue = (number: number, chat = group, forSubject = 'owner') =>
+    storage.tx((db) => outbox.queue(db, { class: 'reply', moment: 'slash', page: number, chatId: chat, forSubject }))
+  function claim(id: string) {
+    rooms()
     const text = outbox.claim(id, runtime.now())!.text
     return [...text.matchAll(/(\d+)\. \*run (\d+)\./g)].map((m) => [Number(m[1]), Number(m[2])] as const)
   }
+  const page = (number: number, chat = group, subject = 'owner') => claim(queue(number, chat, subject))
   const leave = (number: number) => storage.tx(() => endAccess({ session: ids[number]! }, 'user'))
   const revoke = (number: number) =>
     storage.tx(() => endAccess({ share: { session: ids[number]!, chatId: group } }, 'user'))
-  return { ...f, other, join, touch, page, leave, revoke }
+  return { ...f, other, outbox, join, touch, queue, claim, page, leave, revoke }
 }
 
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
@@ -134,4 +138,76 @@ it('takes a new order after 30 minutes', () => {
   expect(f.page(2)).toEqual(rows(21, 25))
   f.advance(60000)
   expect(f.page(2).map(([, run]) => run)).toEqual([6, 5, 4, 3, 2])
+})
+
+it('sends a page again in the order of its first try', () => {
+  const f = full()
+  const id = f.queue(1)
+  expect(f.claim(id)).toEqual(rows(1, 20))
+  expect(f.outbox.ack(id, 'fixture@g.us', 'failed', [])).toBe(true)
+  f.touch(1)
+  f.advance(5000)
+  sweepDeliveries(f.runtime, f.runtime.now())
+  expect(f.claim(id)).toEqual(rows(1, 20))
+  expect(f.page(2)).toEqual(rows(21, 25))
+})
+
+it('keeps the lists of two people in one group apart', () => {
+  const f = full()
+  const guest = ensureChat(f.storage, { waId: 'guest@lid', type: 'dm' }).chatId
+  setChatStatus(f.storage, { chatId: guest, status: 'active', actor: 'fixture' })
+  const at = f.runtime.now().toISOString()
+  f.storage.tx((db) => {
+    db.prepare("INSERT INTO identity (wa_id,subject_id,created_at) VALUES ('guest@lid','guest',?)").run(at)
+    db.prepare("INSERT INTO agent_person VALUES ('guest','allowed',?,'fixture',?)").run(guest, at)
+    db.prepare(
+      "INSERT INTO agent_connection VALUES ('laptop','guest','app','guest-box','codex',?,'active',NULL,?,?,NULL)"
+    ).run(f.runtime.config.publicUrl + '/mcp', at, at)
+    for (let n = 101; n <= 122; n++) {
+      const call = { clientSessionId: 'guest-' + n, name: 'run ' + n, project: 'test' }
+      const { id } = f.store.checkIn(db, 'laptop', call)
+      db.prepare('INSERT INTO agent_share VALUES (?,?,?,?)').run(id, f.group, `run ${n}.`, at)
+    }
+  })
+  f.page(1)
+  const first = f.page(1, f.group, 'guest')
+  const second = f.page(2, f.group, 'guest')
+  expect([...first, ...second].map(([number]) => number)).toEqual(range(1, 22))
+  expect([...first, ...second].map(([, run]) => run).sort((a, b) => a - b)).toEqual(range(101, 122))
+  expect(f.page(2)).toEqual(rows(21, 25))
+})
+
+it.each(['junk', '[]', 'null', '{"at":1}'])('takes a new order when the saved one is %s', (saved) => {
+  const f = full()
+  f.page(1)
+  f.storage.tx((db) => db.prepare('UPDATE agent_outbox SET reason=?').run(saved))
+  f.touch(1)
+  expect(f.page(2).map(([, run]) => run)).toEqual([6, 5, 4, 3, 2])
+})
+
+it('keeps the order for 30 minutes from a first page that went out late', () => {
+  const f = full()
+  const lifecycle = createLifecycle(f.runtime, { ...f, handoff: { expire: () => 0 } })
+  const id = f.queue(1)
+  f.advance(28 * 60000)
+  expect(f.claim(id)).toEqual(rows(1, 20))
+  f.touch(1)
+  f.advance(3 * 60000)
+  lifecycle.sweep(f.runtime.now())
+  expect(f.page(2)).toEqual(rows(21, 25))
+})
+
+it('deletes a saved order soon after it expires, also when the delivery stays unknown', () => {
+  const f = full()
+  const lifecycle = createLifecycle(f.runtime, { ...f, handoff: { expire: () => 0 } })
+  f.page(1)
+  f.storage.tx((db) => db.prepare("UPDATE agent_outbox SET state='unknown',finished_at=created_at").run())
+  const saved = () => f.value('SELECT count(*) FROM agent_outbox WHERE reason IS NOT NULL')
+  f.advance(29 * 60000)
+  lifecycle.sweep(f.runtime.now())
+  expect(saved()).toBe(1)
+  f.advance(60000)
+  lifecycle.sweep(f.runtime.now())
+  expect(saved()).toBe(0)
+  expect(f.value('SELECT state FROM agent_outbox')).toBe('unknown')
 })
