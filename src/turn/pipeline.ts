@@ -1842,9 +1842,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
                 throw new Error('portable reminder occurrence is unavailable')
             } else if (newest.scheduled?.kind === 'media_notice') {
               // A notice answers its own stored row only, never a member's earlier or interrupted message.
-              db.prepare(
-                "UPDATE session_message SET turn_id = ? WHERE chat_id = ? AND role = 'user' AND mid = ? AND turn_id IS NULL"
-              ).run(turnId, chat.chatId, newest.mid)
+              claimOwn(db, chat.chatId, turnId, newest.mid)
             } else if (isManagedGroup(chat, newest.typedRouteId)) {
               // Never another member's message, also one that an interrupted turn left.
               claimOwn(db, chat.chatId, turnId, newest.mid)

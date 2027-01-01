@@ -481,6 +481,21 @@ describe('restart: a member turn after a crashed scheduled turn', () => {
   )
 })
 
+describe('restart: a kill during a turn that code started', () => {
+  it('a media notice is asked for again, and no member turn settles it', async () => {
+    const dataDir = tmpDir()
+    await stop(await startCore(dataDir))
+    const doomed = await startCore(dataDir, 'after-open:1')
+    expect(await control(doomed, '/notice')).toBeUndefined()
+    await doomed.exited
+    const core = await startCore(dataDir)
+    expect(await attempt(core, message(2))).toMatch(/^reply to invented message for mid-2 /)
+    const again = await control<{ text: string | null }>(core, '/notice')
+    expect(again?.text).toContain('invented link')
+    await stop(core)
+  }, 60_000)
+})
+
 const seeds = (process.env['RESTART_SEEDS'] ?? '11,23,47').split(',').map(Number)
 // One fewer than the gateway's attempts, so a message can always be answered before the gateway gives up.
 const MAX_KILLS = GATEWAY_ATTEMPTS - 1

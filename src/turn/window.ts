@@ -89,11 +89,17 @@ export function claimPending(
     ).changes
 }
 
-/** A portable reminder, and a turn of a managed group, claims only its own newly stored message. */
+/**
+ * A portable reminder, a media notice and a turn of a managed group claim only their own stored message: one that no
+ * turn holds, or an interrupted one.
+ */
 export function claimOwn(db: Db, chatId: string, turnId: string, mid: string): number {
   return db
-    .prepare("UPDATE session_message SET turn_id=? WHERE chat_id=? AND role='user' AND mid=? AND turn_id IS NULL")
-    .run(turnId, chatId, mid).changes
+    .prepare(
+      `UPDATE session_message SET turn_id = ? WHERE chat_id = ? AND role = 'user' AND mid = ?
+         AND (turn_id IS NULL OR turn_id IN (SELECT turn_id FROM turn WHERE chat_id = ? AND state = 'interrupted'))`
+    )
+    .run(turnId, chatId, mid, chatId).changes
 }
 
 interface Row {
