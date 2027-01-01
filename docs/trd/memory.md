@@ -28,7 +28,9 @@ All memory is rows in `memory_item`.
 - A key holds lower-case words joined by dots, such as `likes.food`. Code normalises a proposed key before it
   checks it. Comparison of values and quotes is NFKC, lower case, WhatsApp markup removed, blanks collapsed.
 - CHECK constraints reject an unknown `kind` or `status`, and an empty `value`.
-- `episode` and `media` rows carry an embedding in a side table. Facts are recalled by key and keyword.
+- Facts and summaries are found by full-text search. `media` is an allowed kind that nothing writes.
+- **Gap:** `episode` and `media` rows were to carry an embedding. The `memory_embedding` table exists, but nothing fills
+  or compares it.
 
 ## Scope
 
@@ -42,6 +44,9 @@ All memory is rows in `memory_item`.
 - A WhatsApp phone id and its linked id for one person map to one `subject_id` through the `identity` table.
 
 ## Write Path
+
+**Gap:** a standalone install has no passive memory and no judge. It builds no memory worker, so nothing is extracted,
+and `note` (`/remember`) is always refused. `recall`, `history_search`, `forget` and `lingo_note` are still there.
 
 ![Memory write path: an episode closes, is queued, admitted by the judge, extracted by the main model, checked, confirmed and applied in one transaction](../diagrams/memory-write-path.svg)
 
@@ -134,6 +139,7 @@ extracted either.
 | Where                                                                      | Until                                                                           |
 | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | AIRA's own replies                                                         | The window's retention, `records.windowDays`                                    |
+| The stored result of a `/forget` search, which lists matching facts        | No limit. See [Records](records.md#redaction)                                   |
 | Another message that said the same thing, and a summary of another episode | The window's retention; the summary stays until it is forgotten by its own fact |
 | Local snapshots                                                            | `backup.keepDays`                                                               |
 | The off-host copy                                                          | That repository's own prune horizon                                             |
@@ -143,10 +149,10 @@ extracted either.
 
 ![Recall for one turn: pinned facts, notes, ranked facts and episode summaries within the token budget, plus the recall and history tools](../diagrams/memory-recall.svg)
 
-1. Pinned facts of this chat, about the chat itself or about the people present.
-2. Facts a member stored by hand with `note`, then facts ranked by keyword match with the newest messages, recency
-   and subject presence.
-3. Episode and media summaries above the similarity floor.
+1. Pinned facts of this chat, about the chat itself or about the people present. **Gap:** no command or page pins a
+   fact yet, so this step is always empty.
+2. The newest 10 notes, then facts matched by full-text rank (bm25) against the pending messages.
+3. Summaries from the same search. Facts and summaries share its 20 hits, and there is no similarity floor.
 
 Recall fills the memory part of prompt block 4 within `memory.recallTokenBudget`. The `recall` tool lets the model
 search further within the same chat. The `recall` port names the asker as the person asking, and names everyone
@@ -159,9 +165,9 @@ Turn recall orders pinned facts, then the newest 10 notes, then ranked facts, th
 and it estimates one token per three characters of each line. It stops before the first line that would exceed
 the budget, so the returned lines always fit.
 
-The `history` tool searches the chat's own window and its episode summaries. Window search is an escaped substring
-match on message text, newest first. Episode matches come from the same chat-scoped search, filtered to episodes.
-The two lists merge by time, newest first, up to the asked limit.
+The `history_search` tool (`/history`) searches the chat's own window and its episode summaries. Window search is an
+escaped substring match on message text, newest first. Episode matches come from the same chat-scoped search, filtered
+to episodes. The two lists merge by time, newest first, up to the asked limit.
 
 Code lives in `src/memory/recall.ts` and `src/memory/port.ts`.
 
@@ -248,10 +254,11 @@ of the old binding file and state files, plans every change, and applies the pla
 prints the plan as counts and reasons, and writes nothing. Adding `--confirm` applies it in one transaction, with
 the core stopped. A second real run changes nothing.
 
-- **What it plans.** The chat rows with their WhatsApp ids and types from `bindings.yaml` and from state-file keys.
-  The character from `defaults.personality` and from a binding's `personality`, through the command-line map. The
-  `features.photos`, `language`, `features.lessons` and `muted` settings from the old bindings, `language.json`,
-  `lessons.json` and `quiet.json`. A mute that has already expired is skipped. A mute with no end still holds.
+- **What it plans.** The chat rows with their WhatsApp ids and types from `bindings.yaml` and from state-file keys. The
+  character from `defaults.personality` and from a binding's `personality`, through the command-line map. The
+  `features.photos`, `features.autofetch`, `language`, `features.lessons` and `muted` settings from the old bindings,
+  `language.json`, `lessons.json` and `quiet.json`. A mute that has already expired is skipped. A mute with no end
+  still holds.
 - **What it counts and skips.** Unmapped personality names, phone-number bindings, `mode`, `permissions.agent`,
   `models`, `faces.json` tones, the owner block, unreadable bindings or state keys, and
   every value the key's schema refuses. Each is a reason code in the report. Nothing is guessed.
@@ -272,10 +279,12 @@ chat. Live context has its own switch: see [Data](data.md#setting-keys) for `fea
   is queued for it. A settings change fences the old window: messages written while memory was off are excluded
   when the switch is turned back on. Messages still enter the window, because a reply needs them; they are never
   extracted.
-- **Queued work still runs.** The worker does not re-check the switch before it processes an already queued job.
-  It still checks the forget counter, the spend cap and the disk guard.
+- **Queued work is skipped.** The worker checks the switch before a job and again before it applies, and ends the job
+  as skipped (`memory_off`).
 - **Off means nothing is recalled.** Recall returns no facts for the chat, and the prompt has no memory block.
+  **Gap:** `history_search` (`/history`) ignores the switch and still returns episode summaries with window messages.
 - **`note` (`/remember`) is refused** with the pack's refusal line, and `/help` leaves out `/remember` and `/recall`.
+  **Gap:** `lingo_note` ignores the switch and still stores words.
 - **Stored facts are kept, not used.** Turning memory off does not delete anything. The facts stay out of every
   prompt while the switch is off, and come back when it is turned on. `/forget` still works while it is off, so a
   member can remove a named fact either way. Deleting by switch would make a mistaken click lose data for good.
@@ -283,18 +292,18 @@ chat. Live context has its own switch: see [Data](data.md#setting-keys) for `fea
 
 ## Configuration
 
-| Key                         | Default      | Effect                                   |
-| --------------------------- | ------------ | ---------------------------------------- |
-| `memory.enabled`            | `on`         | Master switch for passive memory         |
-| `memory.episodeIdleMs`      | 180000       | Idle time that closes an episode         |
-| `memory.episodeMaxMessages` | 25           | Deployment fallback for the page size    |
-| `memory.pageMessages`       | 25           | Per-chat messages that close an episode  |
-| `memory.recallTokenBudget`  | 1200         | Size of recalled memory in the prompt    |
-| `judge.model`               | `jev-latest` | The judge's model id. Empty: no judge    |
-| `judge.memoryAdmit`         | 0.5          | Admission threshold                      |
-| `judge.memoryVerify`        | 0.5          | Verification threshold                   |
-| `judge.timeoutMs`           | Set on host  | Longest wait for one judge answer        |
-| `embeddings.provider`       | `off`        | Embedding backend for episodes and media |
+| Key                         | Default      | Effect                                  |
+| --------------------------- | ------------ | --------------------------------------- |
+| `memory.enabled`            | `on`         | Master switch for passive memory        |
+| `memory.episodeIdleMs`      | 180000       | Idle time that closes an episode        |
+| `memory.episodeMaxMessages` | 25           | Deployment fallback for the page size   |
+| `memory.pageMessages`       | 25           | Per-chat messages that close an episode |
+| `memory.recallTokenBudget`  | 1200         | Size of recalled memory in the prompt   |
+| `judge.model`               | `jev-latest` | The judge's model id. Empty: no judge   |
+| `judge.memoryAdmit`         | 0.5          | Admission threshold                     |
+| `judge.memoryVerify`        | 0.5          | Verification threshold                  |
+| `judge.timeoutMs`           | 1500         | Longest wait for one judge answer       |
+| `embeddings.provider`       | `off`        | Reserved: no effect yet                 |
 
 `memory.pageMessages` is a chat setting from 5 to 50. `llm.main.model` is the model that extracts operations.
 `llm.monthlyBudgetUsd` pauses background work from 80 percent of the cap. Code paths are listed under [Write
