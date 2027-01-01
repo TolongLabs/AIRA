@@ -368,6 +368,38 @@ class RejectedSuccessorTests(unittest.TestCase):
         self.assertNotIn("rejected", host.asked[0][1])
 
 
+class StandaloneAdviceTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+
+    def open_attempt(self):
+        state = self.host.state()
+        state["attempt"] = {"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE, "from": OLD_IMAGE,
+                            "tree": "", "startedAt": 0, "afterwards": [], "requestId": None, "leaving": None}
+        auto.save(self.host.home, state)
+        (self.host.home / "update.json").write_text("{}")
+
+    def advice(self, call):
+        with self.assertRaises(CommandError) as raised:
+            call()
+        self.assertNotIn("bootstrap", raised.exception.recovery)
+        return raised.exception.recovery
+
+    def test_minor2_never_points_at_bootstrap(self):
+        self.open_attempt()
+        with mock.patch.object(auto, "_have", lambda image: False):
+            self.assertIn("aira update", self.advice(self.host.run))
+        (auto.folder(self.host.home) / "current").unlink()
+        apply = lambda: auto.apply(self.host.home, "v1.10.0", False, False)
+        self.assertIn("aira update on", self.advice(apply))
+
+    def test_minor2_a_manual_update_runs_when_no_image_is_left_to_settle_with(self):
+        self.open_attempt()
+        with mock.patch.object(auto, "_have", lambda image: False):
+            self.assertEqual(auto.manual(self.host.home, lambda: {"outcome": "ok", "warnings": []})["outcome"], "ok")
+        self.assertIsNone(self.host.state()["attempt"])
+
+
 class RemoveTests(unittest.TestCase):
     def setUp(self):
         self.host = Standalone(self).enrolled()

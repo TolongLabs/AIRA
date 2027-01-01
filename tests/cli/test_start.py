@@ -524,6 +524,10 @@ class HintTests(unittest.TestCase):
         for said in (command, command + " --home /srv/aira"):
             self.assertEqual(guide._hint(said), command + " --home /srv/aira")
 
+    def test_the_resume_command_keeps_the_opt_out(self):
+        guide = start.Guide(SimpleNamespace(home="/srv/aira", auto_update=False), "op", None, None, None)
+        self.assertEqual(guide.resume, "aira start --no-auto-update --home /srv/aira")
+
     def test_a_path_with_quotes_and_spaces_stays_on_one_line(self):
         home = "/srv/a long folder name/it's here/and some more words/aira"
         command = "aira doctor --home " + shlex.quote(home)

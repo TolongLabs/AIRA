@@ -178,7 +178,8 @@ class Guide:
         # The command that resumes must not select another installation than the one that was chosen.
         chosen = args.home or os.environ.get("AIRA_HOME")
         self.option = " --home " + shlex.quote(str(Path(chosen).expanduser().absolute())) if chosen else ""
-        self.resume = "aira start" + self.option
+        opted_out = "" if getattr(args, "auto_update", True) else " --no-auto-update"
+        self.resume = "aira start" + opted_out + self.option
         self.proposed = None
         self.generated_since = None
         self.warnings = []
