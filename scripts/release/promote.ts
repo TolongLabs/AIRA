@@ -282,7 +282,10 @@ jq -e --arg candidate "$INDEX_DIGEST" --arg baseline "$BASELINE_DIGEST" --arg ca
 
 /** Whether `qa-deploy` rehearses the digest that the run's own index job published, and nothing can hide a failure. */
 function rehearsesByDigest(ci: string): boolean {
-  const job = parse(ci)?.jobs?.['qa-deploy']
+  const all = parse(ci)?.jobs ?? {}
+  // The run reports a job by its display name. Without one that is its key, so no other job can pass for this one.
+  if (Object.values<object | null>(all).some((job) => job && 'name' in job)) return false
+  const job = all['qa-deploy']
   if (![job?.needs].flat().includes('image-index') || job.if !== ON_MAIN) return false
   if (['continue-on-error', 'env', 'defaults'].some((key) => key in job)) return false
   const steps = [job.steps ?? []].flat()

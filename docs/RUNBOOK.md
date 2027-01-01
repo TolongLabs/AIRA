@@ -165,9 +165,18 @@ would recreate the container from them. So start an existing container by its id
    is the version you expect, and `/data` comes from this install's data folder.
 1. Start it with `docker start <id>`.
 
-With no container at all, check `AIRA_VERSION` and `AIRA_DATA_DIR` in `~/aira/.env`, then create it without your
-shell's variables:
-`env -i HOME="$HOME" PATH="$PATH" docker compose -f ~/aira/compose.yml up -d aira`.
+With no container at all, create it from the image that the updater verified. Never let Compose pull: a tag can hold
+other contents by then.
+
+1. Run `aira update status` and `docker image ls --no-trunc aira-updater`. The image ID there is the verified image of
+   the version that `updater` names. That version must be `AIRA_VERSION` in `~/aira/.env`. With no such image, or another
+   version, stop here and get the image by the digest in the release's record first.
+1. Check `AIRA_DATA_DIR` in `~/aira/.env`, then create the container without starting it and without your shell's
+   variables:
+   `env -i HOME="$HOME" PATH="$PATH" docker compose -f ~/aira/compose.yml create --pull never aira`.
+   If the image is missing, run `docker tag <image id> ghcr.io/tolonglabs/aira:<AIRA_VERSION>` and repeat.
+1. Find the container as above. `docker inspect --format '{{.Image}}' <id>` must print the verified image ID. Check its
+   mounts too, then start it with `docker start <id>`.
 
 ## Health Check
 
