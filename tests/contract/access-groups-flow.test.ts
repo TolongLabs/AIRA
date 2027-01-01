@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import type { ModelRequest } from '../../src/models/types.js'
 import { setSetting } from '../../src/settings/settings.js'
 import { interruptRunningTurns } from '../../src/storage/recovery.js'
 import {
@@ -14,6 +15,7 @@ import {
   until
 } from '../fixtures/whatsapp-runtime/access.js'
 import { queueModel } from '../support/app.js'
+import { holdAfter } from '../support/hold.js'
 
 /** What link intake was allowed to do, turn by turn. */
 const linkReads = vi.hoisted((): { media: boolean }[] => [])
@@ -424,6 +426,34 @@ describe('a repeat of a group message that a crash left', () => {
     f.core().skipTo(Date.now() + 11 * 60_000)
     expect(await repeat(f)).toMatchObject(silent)
     expect(f.model.requests).toHaveLength(1)
+  }, 60_000)
+
+  it('does not do again what a lost turn committed', async () => {
+    const held = holdAfter(
+      queueModel([
+        { toolCalls: [{ id: 'word-call', name: 'lingo_note', args: { word: 'teh', meaning: 'tea' } }] },
+        { text: 'never sent' }
+      ]),
+      1
+    )
+    const f = await groupFlow(held.model)
+    await f.approved()
+    await f.emit([f.mention('teh means tea')])
+    await held.entered
+    interruptRunningTurns(f.core().app.storage)
+    held.release()
+    await sleep(300)
+    await f.restartCore()
+    const { sentAt } = f.asked.find((entry) => entry.path === 'turn')!.body as { sentAt: number }
+    f.core().skipTo(sentAt * 1000)
+    const calls = f.model.requests.length
+    expect((await repeat(f)).deliveries).toHaveLength(1)
+    // The message is plain text, so the model answers it, told what already ran.
+    expect(f.model.requests).toHaveLength(calls + 1)
+    const last = f.model.requests.at(-1) as ModelRequest
+    expect(JSON.stringify(last.messages)).toContain('already_done')
+    expect(f.rows('SELECT * FROM receipt')).toHaveLength(1)
+    expect(await repeat(f)).toMatchObject(silent)
   }, 60_000)
 
   it('stays refused while the message runs or waits', async () => {

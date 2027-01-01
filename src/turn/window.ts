@@ -38,6 +38,29 @@ export function storeUserMessage(
   return result.changes === 1
 }
 
+/** Which open member texts only their own turn takes, and since when they must have arrived to be left to it. */
+export interface Apart {
+  runsAlone: (content: string) => boolean
+  since: string
+}
+
+/**
+ * The rows of a chat's open messages that wait for their own repeat: other turns neither claim nor read them. An
+ * older one is an ordinary message again.
+ */
+function leftAlone(db: Db, chatId: string, apart: Apart, own: readonly string[] = []): number[] {
+  const rows = db
+    .prepare(
+      `SELECT id, mid, content FROM session_message
+       WHERE chat_id = ? AND role = 'user' AND created_at >= ? AND ${MEMBER_ROW}
+         AND (turn_id IS NULL OR turn_id IN (SELECT turn_id FROM turn WHERE chat_id = ? AND state = 'interrupted'))
+         AND EXISTS (SELECT 1 FROM inbound_message i
+           WHERE i.chat_id = session_message.chat_id AND i.mid = session_message.mid AND i.state = 'received')`
+    )
+    .all(chatId, apart.since, chatId) as { id: number; mid: string; content: string }[]
+  return rows.filter((row) => !own.includes(row.mid) && apart.runsAlone(row.content)).map((row) => row.id)
+}
+
 /**
  * Gives a turn the user messages it answers: every message of the chat that no turn has claimed, and those of a
  * turn that was interrupted. Call it in the transaction that opens the turn. A message that arrives later
@@ -46,7 +69,7 @@ export function storeUserMessage(
 /**
  * Claims the chat's unanswered user messages for a turn, up to and including the latest stored message of
  * `upToMid`, one id or the ids of a batch. A message after it waits for its own turn, so a command is never answered
- * inside another turn. For the same reason `runsAlone` names the member texts that only their own turn claims.
+ * inside another turn. For the same reason the texts `apart` names are left to their own turn.
  */
 export function claimPending(
   db: Db,
@@ -54,7 +77,7 @@ export function claimPending(
   turnId: string,
   upToMid?: string | readonly string[],
   excludePortable = false,
-  runsAlone?: (content: string) => boolean
+  apart?: Apart
 ): number {
   const last =
     upToMid === undefined
@@ -67,19 +90,8 @@ export function claimPending(
             )
             .get(chatId, JSON.stringify([upToMid].flat())) as { id: number | null }
         ).id
-  const own = new Set(upToMid === undefined ? [] : [upToMid].flat())
-  const apart = runsAlone
-    ? (
-        db
-          .prepare(
-            `SELECT id, mid, content FROM session_message
-             WHERE chat_id = ? AND role = 'user' AND mid IS NOT NULL AND ${MEMBER_ROW}`
-          )
-          .all(chatId) as { id: number; mid: string; content: string }[]
-      )
-        .filter((row) => !own.has(row.mid) && runsAlone(row.content))
-        .map((row) => row.id)
-    : []
+  const own = upToMid === undefined ? [] : [upToMid].flat()
+  const left = apart ? leftAlone(db, chatId, apart, own) : []
   return db
     .prepare(
       `UPDATE session_message SET turn_id = ?
@@ -98,7 +110,7 @@ export function claimPending(
       turnId,
       chatId,
       last ?? Number.MAX_SAFE_INTEGER,
-      JSON.stringify(apart),
+      JSON.stringify(left),
       Number(excludePortable),
       PORTABLE_REMINDER_PREFIX.length,
       PORTABLE_REMINDER_PREFIX,
@@ -146,8 +158,12 @@ export function readWindow(
     excludeAbandonedPortable?: boolean
     throughMid?: string
     since?: string
-    /** The turn being built: its own messages are never left out by `since`. */
+    /** The turn being built: its newest own messages come first, and `since` never leaves them out. */
     turnId?: string
+    /** How many messages the turn answers: they stay whatever `maxMessages` says. */
+    batch?: number
+    /** Open texts that wait for their own turn: never read into another's window. */
+    apart?: Apart
     /** Of the user messages, only those of this turn and those that were answered. */
     answeredOr?: string
   },
@@ -185,12 +201,14 @@ export function readWindow(
            WHERE chat_id = ? AND created_at >= ? AND (created_at >= ? OR message.turn_id = ?)
              AND ${PORTABLE_HISTORY_VISIBLE}
              AND ${aboveFloor('message')}
+             AND message.id NOT IN (SELECT value FROM json_each(?))
              AND NOT (message.role = 'user' AND message.mid LIKE 'notice-%' AND NOT EXISTS (
                SELECT 1 FROM turn t WHERE t.turn_id = message.turn_id AND t.state IN ('running', 'delivered')))
              AND (? IS NULL OR position <= (SELECT id FROM session_message WHERE chat_id=message.chat_id AND mid=? AND role='user'))
              AND (? IS NULL OR message.role <> 'user' OR message.turn_id = ? OR EXISTS (SELECT 1
                FROM session_message AS reply WHERE reply.turn_id = message.turn_id AND reply.role = 'assistant'))
-           ORDER BY position DESC LIMIT ?`
+           ORDER BY (message.turn_id IS ? AND message.role = 'user') DESC, position DESC
+           LIMIT ?`
         )
         .all(
           chatId,
@@ -198,24 +216,28 @@ export function readWindow(
           cutoff,
           limits.turnId ?? '',
           ...portableHistoryArgs(limits.excludeAbandonedPortable ?? false),
+          JSON.stringify(limits.apart ? leftAlone(db, chatId, limits.apart) : []),
           limits.throughMid ?? null,
           limits.throughMid ?? null,
           limits.answeredOr ?? null,
           limits.answeredOr ?? null,
-          limits.maxMessages
-        ) as Row[]
+          limits.turnId ?? '',
+          Math.max(limits.maxMessages, limits.batch ?? 0)
+        ) as (Row & { position: number })[]
   )
-  return rows.reverse().map((row) => ({
-    role: row.role,
-    ...(row.sender_id === null ? {} : { senderId: row.sender_id }),
-    ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
-    ...(row.by_code === 1 ? { byCode: true } : {}),
-    ...(row.photo_reply === 1 ? { photoReply: true } : {}),
-    ...(row.photo_subject ? { photoSubject: row.photo_subject } : {}),
-    content: row.content,
-    ...(row.quote === null ? {} : { quote: { text: row.quote, ofAira: row.quote_of_aira === 1 } }),
-    at: row.created_at
-  }))
+  return rows
+    .sort((a, b) => a.position - b.position)
+    .map((row) => ({
+      role: row.role,
+      ...(row.sender_id === null ? {} : { senderId: row.sender_id }),
+      ...(row.turn_id === null ? {} : { turnId: row.turn_id }),
+      ...(row.by_code === 1 ? { byCode: true } : {}),
+      ...(row.photo_reply === 1 ? { photoReply: true } : {}),
+      ...(row.photo_subject ? { photoSubject: row.photo_subject } : {}),
+      content: row.content,
+      ...(row.quote === null ? {} : { quote: { text: row.quote, ofAira: row.quote_of_aira === 1 } }),
+      at: row.created_at
+    }))
 }
 
 /** The isolated reminder's exact row, independent of later activity or the normal window limit. */
