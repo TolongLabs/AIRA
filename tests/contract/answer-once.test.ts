@@ -303,6 +303,18 @@ describe('a command that committed before its turn was lost', () => {
   })
 })
 
+describe('the identity line that code writes', () => {
+  it('does not answer an earlier message: its repeat runs', async () => {
+    const flagged = { text: 'I am an AI language model.' }
+    const { app, gateway } = await startApp(queueModel([flagged, flagged, { text: 'model reply' }]))
+    const chat = app.storage.read((db) => db.prepare('SELECT chat_id FROM chat WHERE wa_id=?').pluck().get(APP_CHAT))
+    crashed(app, chat as string, 'mid-1')
+    expect((await gateway.send(msg('mid-2', 'what are you?'))).content).toContain('fictional character')
+    expect(row(app, 'mid-1')).toBe('received')
+    expect((await gateway.send(msg('mid-1', 'invented text mid-1'))).content).toContain('Model reply')
+  })
+})
+
 describe('a confirmation handed to Agents', () => {
   /** A turn that claimed `mid-1` and its own `mid-2`, and handed a confirmation to Agents. */
   async function handedOver() {

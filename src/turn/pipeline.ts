@@ -336,6 +336,8 @@ interface ChatQueue {
 }
 
 interface Outcome {
+  /** Code wrote the reply in place of a flagged one, so it answers no earlier message. */
+  byCode?: boolean
   state: 'delivered' | 'declined' | 'failed'
   content?: string
   fields: TurnRecordFields
@@ -1652,6 +1654,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
         return outcome
       }
       fail('clean', 'persona_leak', why, handledBy)
+      if (handledBy === 'character_intro') outcome.byCode = true
       cleaned = { ...second, steps: [...firstSteps, ...second.steps] }
     }
     Object.assign(outcome.fields, {
@@ -2079,7 +2082,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
                     state: currentOutcome.state,
                     reply: content,
                     replyMid: newest.mid,
-                    answersEarlier: !newest.scheduled && lastCall !== undefined && !lastCall.failureKind,
+                    answersEarlier:
+                      !newest.scheduled && !currentOutcome.byCode && lastCall !== undefined && !lastCall.failureKind,
                     also: writeTurnClose
                   },
                   now
