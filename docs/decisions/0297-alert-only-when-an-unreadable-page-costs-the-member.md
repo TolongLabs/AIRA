@@ -18,6 +18,7 @@ AIRA could not read.
 ## Consequences
 
 A broken page reader that yt-dlp covers shows only in the lookup records, not in `alerts.jsonl`.
+yt-dlp cannot say that a mixed post also had photos, so a video that it reads from such a post hides the lost photos.
 
 ## Source
 
