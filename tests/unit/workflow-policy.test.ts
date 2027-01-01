@@ -176,10 +176,19 @@ describe('workflow privilege policy', () => {
     }
   })
 
-  it('deploys from a push to main alone, on the host runner', () => {
+  it('deploys from a push to main alone, on the host runner or through the deploy repository', () => {
     const deploy = workflows['ci.yml']!.jobs['deploy']!
     expect(deploy.if).toBe("github.event_name == 'push' && github.ref == 'refs/heads/main'")
-    expect(runners(deploy)).toEqual(['self-hosted', 'aira-dev2'])
+    expect(runners(deploy)).toEqual([
+      `\${{ fromJSON(vars.AIRA_DEPLOY_REMOTE == 'true' && '["ubuntu-24.04"]' || '["self-hosted","aira-dev2"]') }}`
+    ])
+    const [checkout, bun, ...steps] = deploy.steps!
+    expect([checkout!.if, bun!.if]).toEqual([undefined, undefined])
+    const [asks, ...hosts] = steps
+    expect(asks!.if).toBe("vars.AIRA_DEPLOY_REMOTE == 'true'")
+    expect(asks!.run).toContain('scripts/request-deploy.ts')
+    for (const step of hosts) expect(step.if, step.name).toBe("vars.AIRA_DEPLOY_REMOTE != 'true'")
+    expect(hosts.some((step) => step.run!.includes('scripts/deploy-host.ts'))).toBe(true)
     expect(deploy.environment).toEqual({ name: 'production' })
     expect(deploy.concurrency).toEqual({ group: 'aira-deploy', 'cancel-in-progress': false })
   })

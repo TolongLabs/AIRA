@@ -860,12 +860,15 @@ jobs:
   deploy:
     needs: [check, site, scan, image, image-index]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, aira-dev2]
+    # With AIRA_DEPLOY_REMOTE the private deploy repository owns the host's runner, and this job asks it and waits.
+    # See docs/trd/deployment.md#deploy-repository. Without it, this job deploys on that runner itself.
+    runs-on: ${{ fromJSON(vars.AIRA_DEPLOY_REMOTE == 'true' && '["ubuntu-24.04"]' || '["self-hosted","aira-dev2"]') }}
     # A named environment makes each run a GitHub deployment, listed on the repository page.
     environment:
       name: production
     # Worst case is lock wait, a full pull budget, the rehearsal, the idle wait, a recovery window and a rollback.
-    timeout-minutes: 60
+    # A request waits up to 85 minutes.
+    timeout-minutes: 90
     permissions:
       contents: read
     concurrency:
@@ -879,15 +882,27 @@ jobs:
       # Bun comes from the runner's tool cache; nothing is installed on the host itself.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - run: bun install --frozen-lockfile --production --ignore-scripts
+      - name: Request the deploy and wait for it
+        if: vars.AIRA_DEPLOY_REMOTE == 'true'
+        env:
+          AIRA_DEPLOY_REPOSITORY: ${{ secrets.AIRA_DEPLOY_REPOSITORY }}
+          AIRA_DEPLOY_TOKEN: ${{ secrets.AIRA_DEPLOY_TOKEN }}
+          INDEX_DIGEST: ${{ needs.image-index.outputs.digest }}
+        run: bun scripts/request-deploy.ts --commit "$GITHUB_SHA" --digest "$INDEX_DIGEST"
+
+      - name: Install the script's packages
+        if: vars.AIRA_DEPLOY_REMOTE != 'true'
+        run: bun install --frozen-lockfile --production --ignore-scripts
 
       # Only a build in the runner's temporary folder. deploy-host.ts makes every change to the host.
       - name: Build the host settings bundle
+        if: vars.AIRA_DEPLOY_REMOTE != 'true'
         run: |
           bun build scripts/dashboard-settings-host.ts --target=node --format=esm \
             --outfile="$RUNNER_TEMP/aira-dashboard-settings.mjs"
 
       - name: Deploy on host
+        if: vars.AIRA_DEPLOY_REMOTE != 'true'
         env:
           SECRET_NTFY_URL: ${{ secrets.AIRA_NTFY_URL }}
           INDEX_DIGEST: ${{ needs.image-index.outputs.digest }}

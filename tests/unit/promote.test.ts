@@ -977,6 +977,24 @@ describe('a restart after an unresolved channel write', () => {
 })
 
 describe('the deploy job at the release commit', () => {
+  it.each(['request-deploy', 'deploy-host'])(
+    'stops when the %s step beside a right one passes another digest',
+    (bad) => {
+      const good = bad === 'deploy-host' ? 'request-deploy' : 'deploy-host'
+      stops(
+        `${byDigest().replace('deploy-host', good)}      - run: bun scripts/${bad}.ts --digest "\${{ github.sha }}"\n`
+      )
+      stops(`${byDigest().replace('deploy-host', good)}      - run: bun scripts/${bad}.ts --version x\n`)
+    }
+  )
+
+  it('may pass the digest to the deploy repository', () => {
+    const w = world()
+    w.state.files[CI] = byDigest().replace('scripts/deploy-host.ts', 'scripts/request-deploy.ts')
+    w.run()
+    expect(w.state.writes).toEqual(ALL)
+  })
+
   const stops = (ci: string) => {
     const w = world()
     w.state.files[CI] = ci

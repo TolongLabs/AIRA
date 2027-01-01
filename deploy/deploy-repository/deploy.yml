@@ -1,0 +1,113 @@
+# The one workflow of the private deploy repository (docs/trd/deployment.md#deploy-repository). Copy it there as
+# .github/workflows/deploy.yml. It trusts no input: it proves each one against the public repository first.
+name: deploy
+# The requester accepts only a run with exactly this name, so a green run proves which commit and image it deployed.
+run-name: deploy ${{ inputs.commit }} ${{ inputs.digest }} ${{ inputs.request }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Id of the request, shown in the run name
+        required: true
+      commit:
+        description: Full commit, the head of main
+        required: true
+      digest:
+        description: Digest of the image index built from that commit
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aira-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Prove the commit, its checks and its image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          repo=TolongLabs/AIRA
+          refuse() { echo "::error::Refused: $1"; exit 1; }
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse 'the commit is not a full commit'
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || refuse 'the digest is not a full digest'
+
+          refs="$(git ls-remote "https://github.com/$repo.git" refs/heads/main)"
+          head="$(awk -F '\t' '$2 == "refs/heads/main" {print $1}' <<< "$refs")"
+          [[ "$head" == "$COMMIT" ]] || refuse 'the commit is not the head of main'
+
+          runs="$(gh api --method GET "repos/$repo/actions/workflows/ci.yml/runs" \
+            -f head_sha="$COMMIT" -f branch=main -f event=push)"
+          run="$(jq -er --arg sha "$COMMIT" --arg repo "$repo" '[.workflow_runs[]
+            | select(.head_sha == $sha and .head_branch == "main" and .event == "push")
+            | select(.head_repository.full_name == $repo)] | max_by(.id) | .id' <<< "$runs")"
+          jobs="$(gh api --paginate --slurp "repos/$repo/actions/runs/$run/jobs?per_page=100")"
+          jq -e '[.[].jobs[]] as $jobs | ["check", "site", "scan", "image", "image-index"]
+            | all(. as $name | [$jobs[] | select(.name == $name)]
+              | length == 1 and .[0].conclusion == "success")' <<< "$jobs" > /dev/null \
+            || refuse 'a required check of this commit did not pass'
+
+          # The index and its children share one provenance, so the kind is checked apart.
+          manifest="$(docker buildx imagetools inspect "ghcr.io/tolonglabs/aira@$DIGEST" --raw)"
+          jq -e '[.manifests[]?.platform | "\(.os)/\(.architecture)"] | sort == ["linux/amd64", "linux/arm64"]' \
+            <<< "$manifest" > /dev/null || refuse 'the digest is not the image index'
+          gh attestation verify "oci://ghcr.io/tolonglabs/aira@$DIGEST" --repo "$repo" \
+            --signer-workflow "$repo/.github/workflows/ci.yml" --source-ref refs/heads/main \
+            --source-digest "$COMMIT" --deny-self-hosted-runners > /dev/null \
+            || refuse 'the image is not proved to come from this commit'
+
+  deploy:
+    needs: [verify]
+    runs-on: [self-hosted, aira-dev2]
+    # Worst case is lock wait, a full pull budget, the rehearsal, the idle wait, a recovery window and a rollback.
+    timeout-minutes: 60
+    steps:
+      # The job may have waited, or been run again long after its proof. Nothing of an older commit may run here.
+      - name: Require the head of main again
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          refs="$(git ls-remote https://github.com/TolongLabs/AIRA.git refs/heads/main)"
+          head="$(awk -F '\t' '$2 == "refs/heads/main" {print $1}' <<< "$refs")"
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ && "$head" == "$COMMIT" ]] \
+            || { echo '::error::Refused: the commit is no longer the head of main'; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: TolongLabs/AIRA
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      # Bun comes from the runner's tool cache; nothing is installed on the host itself.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - run: bun install --frozen-lockfile --production --ignore-scripts
+
+      # Only a build in the runner's temporary folder. deploy-host.ts makes every change to the host.
+      - name: Build the host settings bundle
+        run: |
+          bun build scripts/dashboard-settings-host.ts --target=node --format=esm \
+            --outfile="$RUNNER_TEMP/aira-dashboard-settings.mjs"
+
+      - name: Deploy on host
+        env:
+          SECRET_NTFY_URL: ${{ secrets.AIRA_NTFY_URL }}
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          if [ -n "$SECRET_NTFY_URL" ]; then export AIRA_NTFY_URL="$SECRET_NTFY_URL"; fi
+          bun scripts/deploy-host.ts --version "sha-${COMMIT::7}" --commit "$COMMIT" \
+            --digest "$DIGEST" --settings-bundle "$RUNNER_TEMP/aira-dashboard-settings.mjs" \
+            --install "$HOME/aira"

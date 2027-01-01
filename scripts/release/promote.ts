@@ -203,23 +203,28 @@ export function releaseBody(ops: Pick<Ops, 'readFile'>, commit: string, version:
 const CI = '.github/workflows/ci.yml'
 const INDEX_OUTPUT = '${{needs.image-index.outputs.digest}}'
 
-/** A line that runs `deploy-host.ts`, not one that names it, and the value of its `--digest`. */
-const DIGEST_FLAG = /^[ \t]*bun[ \t]+scripts\/deploy-host\.ts\b[^\n]*\s--digest[ =]"?(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
+/** A line that runs a deploy script, not one that names it. */
+const DEPLOYS = /^[ \t]*bun[ \t]+scripts\/(?:deploy-host|request-deploy)\.ts\b/m
+/** The value of its `--digest`. */
+const DIGEST_FLAG =
+  /^[ \t]*bun[ \t]+scripts\/(?:deploy-host|request-deploy)\.ts\b[^\n]*\s--digest[ =]"?(\$\{\{[^}]*\}\}|\$\{?\w+\}?)/m
 
-/** Whether the deploy job hands `deploy-host.ts --digest` the digest that the run's own index job published. */
+/** Whether every deploy script in the job gets the digest that the run's own index job published as `--digest`. */
 function deploysByDigest(ci: string): boolean {
   const job = parse(ci)?.jobs?.deploy
   if (![job?.needs].flat().includes('image-index')) return false
   const disabled = (entry: { if?: unknown }) => /^(\$\{\{\s*)?false(\s*\}\})?$/.test(String(entry?.if).trim())
   if (disabled(job)) return false
-  return [job.steps ?? []].flat().some((step) => {
-    if (disabled(step)) return false
-    const command = String(step?.run ?? '').replace(/\\\n/g, ' ')
-    const passed = DIGEST_FLAG.exec(command)?.[1]
+  const command = (step: { run?: unknown }) => String(step?.run ?? '').replace(/\\\n/g, ' ')
+  // A variable may choose between two of them, so one right step does not excuse a wrong one.
+  const deploys = [job.steps ?? []].flat().filter((step) => !disabled(step) && DEPLOYS.test(command(step)))
+  const right = (step: (typeof deploys)[number]) => {
+    const passed = DIGEST_FLAG.exec(command(step))?.[1]
     if (!passed) return false
     const value = passed.startsWith('${{') ? passed : { ...job.env, ...step.env }[passed.replace(/[${}]/g, '')]
     return String(value).replace(/\s/g, '') === INDEX_OUTPUT
-  })
+  }
+  return deploys.length > 0 && deploys.every(right)
 }
 
 export function createPromotion(ops: Ops, inputs: Inputs, deadline: number) {

@@ -20,10 +20,12 @@ one night.
 | `image-index`   | Assembles the exact proved manifests as `sha-<7>`, and moves `edge` if the commit is the head   | Push to `main` only                   |
 | `image`         | Requires every native job and, on `main`, the index                                             | After the native jobs                 |
 | `images-ok`     | Re-reports the image result, so a skipped or failed build still fails the gate                  | After `image`, always                 |
-| `deploy`        | [Deploys](#deploy) the pushed image on the host, through the self-hosted runner                 | Push to `main` only                   |
+| `deploy`        | [Deploys](#deploy) the pushed image on the host, itself or through the [deploy repository][dr]  | Push to `main` only                   |
 | `release`       | Opens or refreshes the one release pull request; it never tags or publishes                     | Weekly, or manual                     |
 | `promote`       | Publishes one exact, verified release commit, or resumes an interrupted publication             | Manual, on `main`                     |
 | `refresh`       | Rebuilds the knowledge graph and opens or updates its pull request; it never merges             | Daily, or manual                      |
+
+[dr]: #deploy-repository
 
 A push to `main` with several commits has one run, for its last commit. A branch without a pull request has none.
 
@@ -239,8 +241,10 @@ It verifies all of this before the first write of every run:
    green run of a neighbouring commit proves nothing. Every returned job names that run and commit, and no attempt
    later than the run's; otherwise the job stops. Promotion requires a deploy that pulls by digest: in `ci.yml` at
    the release commit, `deploy` needs `image-index` and passes its `digest` output to the `--digest` option of
-   `scripts/deploy-host.ts`, or the job stops with `deploy_not_by_digest`. A disabled job or step, and a line that
-   only prints the command, do not count. A commit from before that deploy job therefore cannot be promoted.
+   `scripts/deploy-host.ts` or `scripts/request-deploy.ts`, or the job stops with `deploy_not_by_digest`. With both
+   scripts in the job, both must get it. A disabled job
+   or step, and a line that only prints the command, do not count. A commit from before that deploy job therefore
+   cannot be promoted.
 4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit
    resolves to the named index. The index and both children carry provenance signed by this repository's `ci.yml`,
    on `main`, for that commit, naming that run and the attempt that built the index. A re-run copies a kept job into
@@ -809,12 +813,40 @@ Run by the operator on the host, with each step that changes the host confirmed 
 
 ## Deploy
 
-A push to `main` runs the `deploy` job on the host's own runner, labelled `aira-dev2`, after every image job passed.
+A push to `main` runs the `deploy` job after every image job passed. The job deploys on the host's own runner, labelled
+`aira-dev2`, or asks the [deploy repository](#deploy-repository) to do so.
 Deploys run one at a time under the host's `deploy.lock`, through `scripts/deploy-host.ts`. A deploy that defers or
 fails exits non-zero, so that commit is not green and cannot be promoted.
 
 The rule behind every step: **the running core serves until its successor has proved itself on a copy, and the switch
 is one short step.** The gateway sends a request again for 14 seconds, so the port may be closed for at most 12.
+
+### Deploy Repository
+
+So that the host takes work from one workflow only, its runner can belong to a private repository with that workflow,
+[`deploy.yml`](../../deploy/deploy-repository/deploy.yml). Only the host's owner may have write or admin access to it,
+so it stays outside an organization that has other owners.
+
+| Setting                  | Where                                  | Meaning                                                   |
+| ------------------------ | -------------------------------------- | --------------------------------------------------------- |
+| `AIRA_DEPLOY_REMOTE`     | Variable of this repository            | `true` uses the deploy repository; else the job deploys   |
+| `AIRA_DEPLOY_REPOSITORY` | Secret of the `production` environment | `<owner>/<name>` of the deploy repository                 |
+| `AIRA_DEPLOY_TOKEN`      | Secret of the `production` environment | Token for that repository only, `Actions: read and write` |
+| `AIRA_NTFY_URL`          | Secret of the deploy repository        | The same value as here                                    |
+
+1. **Ask.** `scripts/request-deploy.ts` sends the commit and the digest once. After an unclear answer it only looks for
+   the run of its request, never sends again.
+2. **Prove.** The deploy repository trusts no input. On a hosted runner it requires that the commit is the head of
+   `main`, that `check`, `site`, `scan`, `image` and `image-index` of its push run passed, and that the provenance of
+   the image index names that commit, `main` and `ci.yml`. Else nothing reaches the host. The host job checks the head
+   again before it fetches any code, also when it is run again later.
+3. **Deploy.** The host job checks out that commit and runs `scripts/deploy-host.ts` as below.
+4. **Report.** The `deploy` job here is green only when the host job of a run named after this commit
+   and digest was. The host's log stays in the deploy repository.
+
+A request that the host's runner does not take within 20 minutes is cancelled. A deploy that is seen running is never
+cancelled from here. Whoever can merge to `main` can still deploy. The workflow file in the deploy repository is a
+copy: a change here reaches it only by hand.
 
 ### Prepare
 
@@ -1048,7 +1080,7 @@ container is cleaned up: its containers and files are removed, and nothing is st
   loss with `AIRA_DEPLOY_ACCEPT_PHOTO_LOSS=1` in the install's `.env`.
 - Never rerun an old deploy job. A run from before this contract executes its own old script.
 - Logs name a failed command and its exit code, or a fixed category, never its output.
-- **The repository is public.** The runner takes only the `deploy` job, only on a push to `main`, inside the
+- **The repository is public.** Only the `deploy` job reaches the host, only on a push to `main`, inside the
   `production` environment and the `aira-deploy` concurrency group. Outside workflows need the owner's approval to run.
 - The user timer follows release tags and shares the `flock`. It does nothing while the journal of an interrupted deploy
   exists: with no core running it could not tell that `main` manages the host.
