@@ -16,8 +16,8 @@ the real gateway would and reads the same responses. Everything behind the endpo
 | --------- | ------------------------------------------------------------------------- | ------------------- | ---------------- |
 | Unit      | Pure functions: renderer, cleaning steps, resolver, parsers               | None                | Every commit, CI |
 | Contract  | The gateway endpoint, the site API, tool schemas, config and pack schemas | None                | Every commit, CI |
-| Replay    | Scripted conversations against recorded model replies                     | Replayed, zero live | Every commit, CI |
-| Simulator | The memory simulator with ground truth                                    | Replayed, zero live | Every commit, CI |
+| Replay    | Scripted conversations against scripted model replies                     | Scripted, zero live | Every commit, CI |
+| Simulator | The memory simulator with ground truth                                    | Scripted, zero live | Every commit, CI |
 | Benchmark | Latency and cost on fixed prompts                                         | Live                | On demand        |
 | Live      | Tool triggering and persona checks against real models                    | Live                | Before a release |
 
@@ -30,10 +30,10 @@ and the legacy health envelope alongside the new readiness fields. Inactive star
 zero model calls. Later installer gates exercise the release image itself, not just an injected app.
 
 The host CLI unit suite uses Python stdlib unittest and fake subprocess/API ports (no Docker daemon or
-real install). A separate candidate-image suite runs the actual CLI on a disposable Linux amd64 user with
-real rootful Docker/Compose, loopback HTTP, missing keys, alternate UID/GID, collisions, failed setup retry,
-credential denial, and state persistence. A Docker restart is not an OS reboot; the latter requires its own
-disposable VM evidence. A failed or skipped required install gate cannot merge.
+real install). A separate candidate-image suite runs the actual CLI on disposable Linux amd64 and arm64 runners with
+real rootful Docker/Compose, loopback HTTP, missing keys, alternate UID/GID, collisions, failed setup retry, credential
+denial, and state persistence. A Docker restart is not an OS reboot; the latter requires its own disposable VM evidence.
+A failed or skipped required install gate cannot merge.
 
 ## Recordings
 
@@ -46,7 +46,8 @@ disposable VM evidence. A failed or skipped required install gate cannot merge.
 - A recording file holds version 1 with entries keyed by hash. Each entry keeps the request and the response or error.
 - Recordings are files in the repository. They contain only invented conversations. No real chat text is ever
   recorded.
-- `bun run harness:refresh <scenario>` re-records one scenario on purpose.
+- No command re-records. `createRecordingClient` in `record` mode writes the file.
+- No replay or simulator suite uses recordings yet. Only the harness's own tests do.
 - Recording and replay live in `tests/harness/recordings.ts`.
 
 ## Conversation Scenarios
@@ -83,7 +84,7 @@ and timing budgets. They do not assert exact model wording.
 
 - A generated set of chats and members with scripted facts, corrections, retractions and upcoming changes, and a
   ground-truth file stating what should be remembered at each point.
-- It drives the full write path and recall with replayed model and judge calls.
+- It drives the full write path and recall with scripted model and judge calls.
 
 | Check       | Fails When                                                                   |
 | ----------- | ---------------------------------------------------------------------------- |
@@ -95,22 +96,33 @@ and timing budgets. They do not assert exact model wording.
 
 ## Fixed Gates
 
-| Gate            | Threshold                                                                        | Layer     |
-| --------------- | -------------------------------------------------------------------------------- | --------- |
-| Prompt Size     | Every pack under `prompt.maxSystemTokens`                                        | Contract  |
-| Prompt Golden   | Assembled prompt for a fixed turn matches the stored copy                        | Contract  |
-| Format          | No unsupported markup after the renderer, on a fixed corpus                      | Unit      |
-| Persona Purity  | No character name or phrase in `src/`                                            | Unit      |
-| Privacy Scan    | No phone number, WhatsApp id or real name in the tree                            | Unit      |
-| Memory          | All simulator checks pass                                                        | Simulator |
-| Zero Live Calls | Replay and simulator make no live call                                           | Replay    |
-| Restart         | No lost acknowledged write, no reply sent twice, no stuck lease after a kill     | Replay    |
-| Migration       | Every migration applies, and the previous release still passes on the new schema | Contract  |
+| Gate            | Threshold                                                                      | Layer     |
+| --------------- | ------------------------------------------------------------------------------ | --------- |
+| Prompt Size     | Every pack under `prompt.maxSystemTokens`                                      | Contract  |
+| Prompt Golden   | Assembled prompt for a fixed turn matches the stored copy                      | Contract  |
+| Format          | No unsupported markup after the renderer, on a fixed corpus                    | Unit      |
+| Persona Purity  | No character name or phrase in `src/`                                          | Unit      |
+| Privacy Scan    | No phone number, WhatsApp id or real name in the tree                          | Unit      |
+| Memory          | All simulator checks pass                                                      | Simulator |
+| Zero Live Calls | Replay and simulator make no live call                                         | Replay    |
+| Restart         | No lost acknowledged write, no reply sent twice, no stuck lease after a kill   | Replay    |
+| Migration       | Every migration applies, and none drops or renames what a running release uses | Contract  |
 
 A gate's stored value changes only in a pull request that says why.
 
-Every gate is a test that `bun run test` runs, and CI runs that command on every pull request. A test that calls
-any host but its own machine fails: the test setup refuses the request. The Privacy Scan finds WhatsApp ids and
+The [release rehearsal](deployment.md#release-rehearsal) also proves, after a push to `main`, that the latest published
+release serves a migrated database.
+
+**Gap:** the migration test should check that rows written by the previous release survive every later migration.
+`tests/migration/baseline.json` still names no released version, so the test seeds no rows.
+
+Every gate is a test that `bun run test` runs, and CI runs that command on every pull request. A `fetch` to any other
+host fails: the test setup refuses the request.
+
+**Gap:** a test that calls any host but its own machine should fail. `node:http`, sockets, child processes and the
+Python suites are not blocked.
+
+The Privacy Scan finds WhatsApp ids and
 phone numbers by pattern. It cannot find a real name: fixtures use invented names, and review checks that.
 
 The Restart, Disk Full, Restore and Migration suites are specified in [Persistence](storage.md#tests).
@@ -296,7 +308,8 @@ rewrites the user's service unit.
   does not record, and sends messages through `POST /control/inject`.
 - Flags: `--port` (preview port), `--character` (default: the data folder's global binding, else `example`), `--data`
   (the data folder, whose `characters/` folder holds private packs; default a scratch folder removed on exit),
-  `--bridge-port`, `--dm-id` and `--group-id` (level 2).
+  `--bridge-port`, `--dm-id` and `--group-id` (level 2), and `--media-root` (level 2, repeatable): a folder sent files
+  may come from. Files from other folders are recorded, never read.
 - The preview serves a sticker only as a `.webp` from a pack's `stickers/` folder, under the data folder or the
   repository. It binds to loopback and answers only requests that name its own address.
 
@@ -376,19 +389,18 @@ actual submitted text, no image or sticker IDs in text receipts, exact quote loo
 acknowledgements, and no rebuild of identity on forget or expiry. The old acknowledgement shape must
 still close a text claim. Require a drained journal for a helper downgrade; never replay a native send.
 
-The CI image job runs `tests/install/run_hermes_legacy_photo_fixture.py` against the exact owner
-legacy source pin and `tests/install/run_hermes_standalone_photo_fixture.py` against the supported
-public attachment. Both exercise native admission and the actual adapter/bridge method with
+CI's `qa-rollback` job runs `tests/install/run_hermes_legacy_photo_fixture.py` against the exact owner
+legacy source pin. The `qa-install` job runs `tests/install/run_hermes_standalone_photo_fixture.py` against the
+supported public attachment. Both exercise native admission and the actual adapter/bridge method with
 synthetic events. The core contract fixtures also verify timestamp/replay rejection, a restored
 receipt without local activation proof and transient checkpoint final-close failures.
-The image job then runs `tests/install/run_standalone_photo_attachment.py` against the disposable
+The `qa-install` job then runs `tests/install/run_standalone_photo_attachment.py` against the disposable
 installed core and selected public checkout: actual CLI attach, repeat, dormant restore reconciliation,
 revocation, ordinary typed ingress and a tested incompatible-candidate rollback.
 
 ## Shadow Mode
 
-Before cutover, the harness's request format is fed from production: real gateway requests are copied to the new
-core, which runs the full turn and records it but returns nothing to WhatsApp. See [Deployment](deployment.md).
+Not run. Cutover went ahead without it; see [Shadow Period](deployment.md#shadow-period).
 
 ## Dashboard browser checks
 
