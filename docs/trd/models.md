@@ -4,20 +4,22 @@ Two transports behind one interface, the roles a model can play, routing, fallba
 
 ## Roles
 
-| Role       | Used For                                         | Default Source  |
-| ---------- | ------------------------------------------------ | --------------- |
-| `main`     | The reply loop, memory extraction                | `llm.main`      |
-| `fallback` | The reply loop when `main` fails                 | `llm.fallback`  |
-| `judge`    | Mood override, memory admission and verification | `judge` section |
-| `media`    | Watching pictures, audio and video at intake     | `media.watcher` |
+| Role       | Used For                                                     | Default Source  |
+| ---------- | ------------------------------------------------------------ | --------------- |
+| `main`     | The reply loop, memory extraction, research                  | `llm.main`      |
+| `fallback` | The reply loop when `main` fails                             | `llm.fallback`  |
+| `judge`    | Mood, reply depth and effort, memory admission, verification | `judge` section |
+| `media`    | Watching pictures, audio and video at intake                 | `media.watcher` |
 
-Legacy roles have their own keys in `.env`; standalone credentials are private applied revisions. A role with no
-key is switched off, and features that need it say so in character.
+Legacy roles have their own keys in `.env`; standalone credentials are private applied revisions. A fallback, judge or
+media role with no key is switched off, and features that need it say so in character. On a legacy install, a missing
+`main` key stops start-up on the API transport.
 
 ## Image Input
 
 Use the main API route first for a supported still image, then the configured capable fallback. Set
-`llm.main.imageInput` or `llm.fallback.imageInput` for each model. Native Anthropic accepts images by default.
+`llm.main.imageInput` or `llm.fallback.imageInput` for each model. Unset, native Anthropic accepts images only when a
+media watcher is configured.
 An OpenAI-compatible endpoint requires explicit opt-in because some servers silently ignore images.
 On standalone, use the [role switch](dashboard-state.md#model-revision-authority) in Host Settings
 or the [CLI](deployment.md#typed-configuration-and-diagnostics-commands). Keep all inbound media permissions.
@@ -66,6 +68,9 @@ llm:
 
 - `api` calls the role's endpoint with its key: `LLM_API_KEY` for `main`, `LLM_FALLBACK_API_KEY` for `fallback`.
 - `subscription` runs the `claude` program on the owner's login through the host runner service.
+- `llm.fallbackTransport` picks the fallback's runner in the same way. Both cannot be `subscription`. With `api` on the
+  main role and `subscription` on the fallback, Claude Code answers on `llm.fallback.model` when the API run fails
+  before any tool call. It does not take over after a spend-cap stop, a cancellation or a reply refusal.
 - Both transports run the main role on the same `llm.main.model` at the same `llm.main.effort`. Only the way the
   model is reached differs.
 - The launch default is `api`, the faster transport in the benchmark (S-4, measured on dev2, 17 Nov 2026, same image,
@@ -91,6 +96,10 @@ A role's `provider` decides the request shape. Both providers serve both roles.
 | ------------------- | ----------------------------------- | ------------------------------------------------------- | ----------------------------------- |
 | `anthropic`         | Claude's native `POST /v1/messages` | `thinking: {type: adaptive}` and `output_config.effort` | The stable prompt blocks and tools  |
 | `openai-compatible` | `POST <baseUrl>/chat/completions`   | `reasoning_effort`                                      | Whatever the server does on its own |
+| `aira-router`       | The host's local router, by socket  | `reasoning_effort`                                      | Whatever the router does            |
+
+`aira-router` serves only the `aira` model and sends no API key. It needs the owner API socket; without it the role is
+off.
 
 - `effort` is optional. Empty sends nothing, and the model's own default applies. The accepted values belong to
   the model: Claude takes `low`, `medium`, `high`, `xhigh` and `max`. DeepSeek V4.1 Flash takes `none` (thinking
@@ -117,8 +126,7 @@ decisions: depth comes from the prompt ([Reply Depth](prompt-engine.md#reply-dep
 | `deep`   | `deepEffort`                     | `deepEffort`                                      |
 
 - An empty `lightEffort` or `deepEffort` means the role's normal `effort`, and that route reuses the normal client.
-  The repository `config.yml` leaves the new keys out, so an older image can still start on it during a rollback;
-  the schema defaults apply, and a host sets `lightEffort` itself.
+  The repository `config.yml` leaves `lightEffort` out. The schema default applies, and a host sets it itself.
   Each value is checked against its provider's list as `effort` is. Each role uses its own map, so a fallback keeps
   the route and changes only the effort value.
 - Code sets the route once per turn, after the prompt is built and before the first model call. It holds through
@@ -173,14 +181,18 @@ Both transports implement one interface.
 ```ts
 interface TurnRunner {
   run(input: {
-    system: PromptBlocks
-    window: Message[]
+    system: PromptBlock[]
+    messages: ModelMessage[]
     tools: OfferedTool[]
-    context: TurnContext
-    deadline: number
-  }): Promise<{ text: string; toolCalls: ToolCallRecord[]; usage: Usage; model: string }>
+    context: TurnContext // holds the turn deadline
+    signal: AbortSignal
+    // plus optional callbacks, tool limits, reply route, images and photo phase fields
+  }): Promise<RunResult>
 }
 ```
+
+`RunResult` holds `text`, `usage`, `costUsd`, `model`, `role`, `transport`, `calls` and `receipts`, with an optional
+`toolMs` and `chainLimit`. `src/turn/types.ts` is the full definition.
 
 | Aspect         | API Runner                          | Subscription Runner                                                   |
 | -------------- | ----------------------------------- | --------------------------------------------------------------------- |
@@ -208,7 +220,8 @@ as JSON text and validates it with the same zod schema.
 
 An owned photo turn runs a forced `photo_decide` step before the persona step, on the model the router
 selects (the fallback when the main breaker is open). Budget: one attempt per model, at most two models,
-6 seconds in total. A primary that fails does not consume the fallback's attempt. The step offers no other
+at most 6 seconds in total: 5 on the API transport and 6 on the subscription transport, and never past the preparation
+deadline less 8 seconds. A primary that fails does not consume the fallback's attempt. The step offers no other
 tool and runs at provider-minimal effort, independent of the turn's effort route.
 
 A granted turn shares one deadline, route and role, model-attempt and spend allowance, tool count,
@@ -221,7 +234,7 @@ No forced retry of an already failed primary or a phase that has executed a tool
 ## Host Runner Service
 
 The `claude` program needs the owner's login, which lives in his home folder on the host. A container cannot hold
-it safely. When `transport: subscription` is set:
+it safely. When either transport is `subscription`:
 
 - A small host service listens on a loopback port and accepts a run request from the core.
 - It starts the program with no built-in tools, no settings files, the system prompt, and the core's tool server
@@ -230,8 +243,8 @@ it safely. When `transport: subscription` is set:
 - If the service is down, the core treats the transport as unavailable and uses the fallback role. Once any tool
   starts in a subscription run, a later failure ends the run. Starting the fallback from the original prompt could
   repeat that action.
-- On this transport the fallback model answers on the API runner, with a breaker of its own. Memory extraction
-  uses `llm.main` when it has a key, else `llm.fallback`. With neither, nothing is extracted.
+- With `subscription` on the main role, the fallback model answers on the API runner, with a breaker of its own. Memory
+  extraction uses `llm.main` when it has a key, else `llm.fallback`. With neither, nothing is extracted.
 - One run is one program start. There is no retry inside the subscription runner.
 
 ### Run Request
@@ -245,8 +258,8 @@ The additional run uses the same model and an empty tool session.
 | ----------- | ------------------------------------------------------------------------------ |
 | `system`    | The prompt blocks joined in order, passed as the program's whole system prompt |
 | `prompt`    | The conversation, as text. See below                                           |
-| `model`     | `llm.main.model`                                                               |
-| `effort`    | `llm.main.effort`, or `medium` when it is empty                                |
+| `model`     | The wrapper role's model: `llm.main.model`, or `llm.fallback.model`            |
+| `effort`    | The turn's [route effort](#effort-routes), or `medium` when it is empty        |
 | `tools`     | The address of the core's tool server for this turn, and this turn's token     |
 | `timeoutMs` | The time left before the turn deadline. The service stops the program after it |
 
@@ -268,7 +281,7 @@ The additional run uses the same model and an empty tool session.
 
 ### Tool Server For The Program
 
-- The core listens on `llm.subscription.toolServerPort`, on loopback, only while the transport is `subscription`.
+- The core listens on `llm.subscription.toolServerPort`, on loopback, only while either transport is `subscription`.
 - Each turn gets a random token. A request with a token of no running turn is refused. The token dies when the
   turn's run ends.
 - The server lists exactly the tools offered to that turn, and calls them through the registry, so permissions,
@@ -351,13 +364,18 @@ See [Media Pipelines](media-pipelines.md#social-post-and-reply-readers).
 
 ## Spend
 
-Real token counts and prices are recorded per call, in the `spend` table by month and role. The cost of a call is
-the cost the provider's response reports. When it reports none, the cost is the token counts times the role's
-prices in `config.yml`. A role with no reported cost and prices of 0 costs nothing on record, so set its prices
-before relying on the cap. At 80% of `llm.monthlyBudgetUsd`, background work (memory
-extraction, the mood judge) stops. At 100%, replies stop with the pack's limit line. A monthly budget of 0 or less
-switches both gates off: background work and replies run with no spend check. The subscription transport
-records estimated cost for comparison and does not count against the cap.
+Real token counts and prices are recorded in the `spend` table by month and role, for each main and fallback call on
+the API runner, each research call and each Agents model call. The cost of a call is the cost the provider's response
+reports. When it reports none, the cost is the token counts times the role's prices in `config.yml`. A role with no
+reported cost and prices of 0 costs nothing on record, so set its prices before relying on the cap.
+
+**Gap:** judge and media calls are not added to `spend`, so they do not count against the cap.
+
+At 80% of `llm.monthlyBudgetUsd`, background work stops: memory extraction, the judge's
+[situational questions](prompt-engine.md#reply-depth) and Agents explain. **Gap:** the judge's mood question is still
+asked. At 100%, replies stop with the pack's limit line. A monthly budget of 0 or less switches both gates off:
+background work and replies run with no spend check. A subscription run's estimated cost is kept on its records, not in
+`spend`, and does not count against the cap.
 
 Claude's API reports no cost, so `main` carries Claude Haiku 5.5's prices: 0.10 in, 0.50 out and 0.01 for a cache
 read, per million tokens, for prompts up to 100,000 tokens. The ModelScope fallback is paid in its own daily
@@ -368,15 +386,16 @@ credit, about one per call, not in dollars, so its prices are 0 and it does not 
 | Key                                                            | Default                 | Effect                                                             |
 | -------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------ |
 | `llm.transport`                                                | `api`                   | Selects the runner                                                 |
+| `llm.fallbackTransport`                                        | `api`                   | The fallback's runner. Both cannot be `subscription`               |
 | `llm.turnDeadlineMs`                                           | 45000                   | Hard limit for one turn's model work                               |
 | `llm.maxRetries`                                               | 2                       | Main retries before fallback. Zero disables transient retries      |
 | `llm.breakerMs`                                                | 600000                  | How long a breaker stays open                                      |
 | `llm.monthlyBudgetUsd`                                         | 50                      | Spend cap for paid roles                                           |
 | `llm.subscription.runnerUrl`                                   | `http://127.0.0.1:9882` | The host runner service                                            |
 | `llm.subscription.toolServerPort`, `toolServerUrl`             | 9883                    | The core's tool server for the program                             |
-| `llm.<role>.provider`                                          | see above               | `anthropic` or `openai-compatible`, for `main` and `fallback`      |
+| `llm.<role>.provider`                                          | see above               | `anthropic`, `openai-compatible` or `aira-router`, for both roles  |
 | `llm.<role>.model`, `baseUrl`                                  | see above               | The model id and its endpoint                                      |
-| `llm.<role>.imageInput`                                        | provider default        | [Image input](#image-input) for this role                          |
+| `llm.<role>.imageInput`                                        | unset                   | [Image input](#image-input) for this role                          |
 | `llm.<role>.effort`                                            | `medium`, `high`        | Effort for `main` and `fallback`. Empty: the model's default       |
 | `llm.<role>.deepEffort`                                        | `high`, `max`           | Effort on the `deep` route. Empty: the role's `effort`             |
 | `llm.<role>.lightEffort`                                       | empty                   | Effort on the `light` route. Empty: the role's `effort`            |
