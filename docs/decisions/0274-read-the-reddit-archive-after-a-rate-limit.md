@@ -18,7 +18,7 @@ reader tried ([issue #701](https://github.com/TolongLabs/AIRA/issues/701)). The 
 ## Consequences
 
 The feed stays the first reader, because only Reddit's own answer can show a 403. On 1 Jan 2027 it answered 404 for a
-public post in four address forms, from a developer's computer. The archive then reads the post.
+public post in four address forms, from a developer's computer and from dev2. The archive reads the post after a 404.
 
 ## Source
 
