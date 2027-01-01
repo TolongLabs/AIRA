@@ -24,6 +24,8 @@ class Standalone(Host):
 
     def __init__(self, test):
         super().__init__(test)
+        first = auto._current(self.home)
+        (first / auto.MARK).write_text(str(first))  # Every real tree carries it.
         install.write_manifest(self.home, install.Manifest(
             installId="5" * 32, project="aira-fixture", imageId=OLD_IMAGE, sitePort=9890, corePort=9881,
             uid=os.geteuid(), gid=os.getegid(), stage="installed"))
@@ -642,6 +644,98 @@ class InstallerArgumentTests(unittest.TestCase):
                     state["attempt"] = None
                     auto.save(self.host.home, state)
                 self.assertEqual(self.install_line(**more)[0], 0)
+
+
+class RemovalSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self).enrolled()
+        self.folder = auto.folder(self.host.home)
+
+    def refused(self, code):
+        with self.assertRaises(CommandError) as raised:
+            auto.remove(self.host.home)
+        self.assertEqual(raised.exception.code, code)
+        self.assertTrue((self.folder / "auto.json").exists())
+        self.assertTrue(list(self.host.units.glob("*.timer")))
+        return raised.exception
+
+    def test_b2_removes_only_what_the_updater_wrote(self):
+        install.atomic_write_text(self.folder / "notes.txt", "mine")
+        (self.folder / "trees" / "mine").mkdir()
+        for name in ("installer.log", ".installer-abc", ".auto.json.abc"):
+            install.atomic_write_text(self.folder / name, "x")
+        warnings = auto.remove(self.host.home)
+        self.assertEqual(sorted(p.relative_to(self.folder).as_posix() for p in self.folder.rglob("*")),
+                         ["notes.txt", "trees", "trees/mine"])
+        self.assertIn(str(self.folder), warnings[0])
+
+    def test_b2_refuses_a_folder_without_an_enrolment(self):
+        (self.folder / "auto.json").unlink()
+        with self.assertRaises(CommandError) as raised:
+            auto.remove(self.host.home)
+        self.assertEqual(raised.exception.code, "not_enrolled")
+        self.assertTrue((self.folder / "trees").is_dir())
+
+    def test_b2_refuses_while_data_lies_inside_the_folder(self):
+        install.atomic_write_text(self.host.home / ".env", "AIRA_DATA_DIR='updater/data'\n")
+        self.refused("unsafe_storage")
+
+    def test_i10_refuses_unfinished_host_work_and_an_open_request(self):
+        state = self.host.state()
+        state["finish"] = {"version": "v1.10.0", "imageId": NEW_IMAGE, "tries": 3}
+        auto.save(self.host.home, state)
+        self.assertIn("aira update,", self.refused("update_open").recovery)
+        state["finish"] = None
+        auto.save(self.host.home, state)
+        auto._write(self.folder / "request.json", {"id": "r"})
+        self.assertIn("aira update run", self.refused("request_pending").recovery)
+
+
+class EnrolmentSafetyTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Standalone(self)
+        self.folder = auto.folder(self.host.home)
+        (self.folder / "current").unlink()
+        (self.folder / "auto.json").unlink()
+
+    def stays_manual(self):
+        sentence = auto.after_setup(self.host.home)
+        self.assertIn("Updates stay manual", sentence)
+        self.assertFalse(auto.updating(self.host.home))
+        self.assertEqual(list(self.host.units.glob("*")), [])
+
+    def test_i11_takes_what_the_timer_takes(self):
+        manifest = install.read_manifest(self.host.home)
+        for name, value in (("management", "ci"), ("stage", "prepared"), ("imageId", NEW_IMAGE)):
+            with self.subTest(name=name):
+                before = getattr(manifest, name)
+                setattr(manifest, name, value)
+                install.write_manifest(self.host.home, manifest)
+                self.stays_manual()
+                setattr(manifest, name, before)
+                install.write_manifest(self.host.home, manifest)
+        (self.host.home / "update.json").write_text("{}")
+        self.stays_manual()
+
+    def test_i12_a_failed_step_leaves_updates_off(self):
+        def fail(*_):
+            raise OSError(28, "No space left")
+
+        enable = lambda *args: (args[0] != "enable", "")
+        for name, patch in (("unit", mock.patch.object(auto, "_write_units", fail)),
+                            ("timer", mock.patch.object(auto, "_systemctl", lambda *a: enable(*a))),
+                            ("tag", mock.patch.object(self.host, "tag_fails", True))):
+            with self.subTest(name=name), patch:
+                self.stays_manual()
+        auto.on(self.host.home)
+        self.assertTrue(auto.updating(self.host.home))
+
+    def test_i12_an_interrupt_does_not_fail_a_finished_setup(self):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        with mock.patch.object(auto, "_enable", interrupt):
+            self.stays_manual()
 
 
 if __name__ == "__main__":
