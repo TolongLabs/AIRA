@@ -198,34 +198,51 @@ def _pin_ref(install_id: str, image_id: str, kind: str) -> str:
     return f"aira-standalone-{install_id[:12]}:{kind}-{image_id[7:19]}"
 
 
-def _ensure_pin(image_id: str, pin: str) -> None:
-    """Tag an image ID at a pin without ever overwriting another image."""
+def _absent(err: str, ref: str) -> bool:
+    """Docker names this image as missing. No other failure says that it is not there."""
+    return re.search(rf"No such image: {re.escape(ref)}\s*$", err, re.M) is not None
+
+
+def _pin_state(ref: str) -> str | None:
+    """The image id behind a name, "" when Docker says that there is none, None when it says nothing certain."""
+    code, out, err = compose.run(["docker", "image", "inspect", "--format", "{{.Id}}", ref], timeout_s=10)
+    if code != 0:
+        return "" if _absent(err, ref) else None
+    image = out.strip().splitlines()[0] if out.strip() else ""
+    return image if DIGEST_RE.fullmatch(image) else None
+
+
+def _ensure_pin(image_id: str, pin: str, absent=None) -> None:
+    """Tag an image ID at a pin without ever overwriting another image. `absent` runs before a tag is written."""
     compose.split_image_ref(pin)
-    existing = _docker_image_id(pin)
+    existing = _pin_state(pin)
     if existing == image_id:
         return
-    if existing is not None:
+    if existing is None:
+        raise operational_error("docker_unreachable", "A local update tag could not be read.", "plan",
+                                "Run aira doctor, then retry the update.", retryable=True)
+    if existing:
         raise conflict_error("install_ambiguous", "A local update tag names another image.", stage="plan",
                              recovery="Remove the stale local tag or repair the install explicitly.")
+    if absent:
+        absent()
     code, _, _ = compose.run(["docker", "image", "tag", image_id, pin], timeout_s=30)
     if code != 0:
         raise operational_error("image_tag_failed", "The image could not be pinned locally.", "plan",
                                 "Run aira doctor, then retry the update.")
 
 
-def _image_absent(ref: str) -> bool:
-    """Docker says that there is no such image. A daemon that does not answer says nothing, so nothing is claimed."""
-    code, _, err = compose.run(["docker", "image", "inspect", "--format", "{{.Id}}", ref], timeout_s=10)
-    return code != 0 and "no such" in err.lower()
-
-
 def _pin(home: Path, image_id: str, pin: str, run: dict | None) -> None:
     """Pin an image, and record a pin that this installer makes: only those does the updater delete. It is on disk
     before the pin, so that a kill cannot leave one that nothing names. The marker stays what the updater wrote."""
-    if run is not None and _image_absent(pin):
+    if run is None:
+        return _ensure_pin(image_id, pin)
+
+    def record():
         run["made"]["pins"].append(pin)
         _write_outcome(home, "failed", "interrupted", run["made"])
-    _ensure_pin(image_id, pin)
+
+    _ensure_pin(image_id, pin, record)
 
 
 def _prior_ref(home: Path) -> str:
@@ -332,7 +349,10 @@ def _reconcile(home: Path, manifest, journal: dict) -> None:
     if len(found) < 2:
         return
     journalled = (journal["previousImageId"], journal["candidateImageId"])
-    if any(image not in journalled or folder != str(home) for image, folder in found.values()):
+    # Nothing goes unless the way back is proved: one container of each image, and the previous pin still its own.
+    if (sorted(image for image, _ in found.values()) != sorted(journalled)
+            or any(folder != str(home) for _, folder in found.values())
+            or _docker_image_id(journal["previousTag"]) != journal["previousImageId"]):
         raise rollback_error("rollback_failed", "A container of this project cannot be proven to be AIRA's.", "recover",
                              "Inspect the containers of the Compose project; the journal is kept.")
     keep = next((name for name, (image, _) in found.items() if image == manifest.imageId), None)
@@ -550,7 +570,8 @@ def run_installer(args, home, op) -> dict:
         if not args.image_id or not args.from_image:
             raise ValueError("An option is missing")
         record = json.loads(install.read_owned_text(Path(args.release), 128 * 1024))
-        run = {"version": record["tag"], "imageId": args.image_id, "from": args.from_image, "stopped": False, "action": None, "made": {"backupId": op, "pins": []}}
+        run = {"version": record["tag"], "imageId": args.image_id, "from": args.from_image, "stopped": False,
+               "action": None, "made": {"backupId": op, "pins": []}}
     except (CommandError, OSError, ValueError, KeyError, TypeError):
         return {"action": "failed", "reason": "invalid_release"}
     try:
