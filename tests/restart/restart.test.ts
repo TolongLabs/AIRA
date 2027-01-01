@@ -494,6 +494,33 @@ describe('restart: a kill during a turn that code started', () => {
     expect(again?.text).toContain('invented link')
     await stop(core)
   }, 60_000)
+
+  it('a portable reminder is not answered by a member turn and does not fire twice', async () => {
+    const dataDir = tmpDir()
+    const dueAt = new Date(Date.now() - 60_000).toISOString()
+    await stop(await startCore(dataDir))
+    onDisk(dataDir, (db) =>
+      db
+        .prepare(
+          `INSERT INTO reminder (reminder_id, chat_id, owner_id, target_id, text, due_at, state, created_at, updated_at,
+             standalone_route_id, standalone_profile)
+           SELECT 'rem_portable', chat_id, 's_member', 's_member', 'Water the plant.', ?, 'active', ?, ?, 'test-route',
+             'fixture' FROM chat WHERE wa_id = ?`
+        )
+        .run(dueAt, SEEDED_AT, SEEDED_AT, CHATS[0])
+    )
+    const doomed = await startCore(dataDir, 'after-open:1')
+    expect(await control(doomed, '/portable', { dueAt })).toBeUndefined()
+    await doomed.exited
+    const core = await startCore(dataDir)
+    expect(await attempt(core, message(2))).toMatch(/^reply to invented message for mid-2 /)
+    expect(await control(core, '/portable', { dueAt })).toEqual({ content: '' })
+    await stop(core)
+    const rows = onDisk(dataDir, (db) =>
+      db.prepare("SELECT state FROM inbound_message WHERE mid LIKE 'portable-reminder-%'").pluck().all()
+    )
+    expect(rows).toEqual(['received'])
+  }, 60_000)
 })
 
 const seeds = (process.env['RESTART_SEEDS'] ?? '11,23,47').split(',').map(Number)

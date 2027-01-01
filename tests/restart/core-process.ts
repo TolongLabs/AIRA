@@ -97,6 +97,7 @@ const turns = createTurnService({
       return plainCleaner.clean(input)
     }
   },
+  mayRunPortableReminder: () => true,
   alerter: createAlerter({ minGapMs: config.alerts.minGapMs, logger }),
   hooks: {
     // Step 9: memory work is queued in the transaction that closes the turn.
@@ -149,6 +150,15 @@ async function control(path: string, body: Record<string, string>): Promise<unkn
       causes: ['invented cause']
     })
     return { text }
+  }
+  if (path === '/portable') {
+    const reply = await turns.handleStandaloneReminder({
+      routeId: 'test-route',
+      profile: 'fixture',
+      reminderId: 'rem_portable',
+      dueAt: body['dueAt']!
+    })
+    return { content: reply?.content ?? null }
   }
   if (path === '/file') {
     const data = Buffer.from(body['content'] ?? '', 'utf8')
