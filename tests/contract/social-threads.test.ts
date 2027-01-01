@@ -518,6 +518,7 @@ describe('a Threads redirect for a post that is not there', () => {
     ['login', 'https://www.threads.com/@poster_one/post/DGone', 'https://www.threads.com/login?next=x', 'http_302'],
     ['other error', 'https://www.threads.com/@poster_one/post/DGone', '/?error=invalid_user', 'http_302'],
     ['extra query', 'https://www.threads.com/@poster_one/post/DGone', '/?error=invalid_post&login=1', 'http_302'],
+    ['login page', 'https://www.threads.com/@poster_one/post/DGone', '/login?error=invalid_post', 'http_302'],
     [
       'other host',
       'https://www.threads.com/@poster_one/post/DGone',

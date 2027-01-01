@@ -531,7 +531,7 @@ search results must respect host exclusions before retrieving or passing content
   holds only the first batch of replies. That page gets twice the HTTP limit up to five seconds, keeping a larger
   configured limit if set; no reader follows it
   ([ADR-0268](../decisions/0268-give-a-threads-page-up-to-five-seconds.md)). The post reader records `missing_post` when
-  Threads redirects to a Threads host with the query `error=invalid_post` alone; any other redirect stays a `redirect`.
+  Threads redirects to its home page with the query `error=invalid_post` alone; any other redirect stays a `redirect`.
   Instagram is read from its logged-out post page first, which carries the post in the same Meta shape as Threads
   (`xig_polaris_media`); when the page holds no post (removed or refused), yt-dlp reads it. A gated post
   (`if_not_gated_logged_out` is null for the linked code) still shows its author and caption in the page's metadata. The
