@@ -364,14 +364,24 @@ function redditReaders(env: ReaderEnv): SocialReader[] {
   const onRefused = (status: 403 | 429) => {
     refused = status
   }
+  // A post the archive marks removed is not asked of yt-dlp either.
+  let removed = false
   const readers = [redditFeedReader(env, onRefused)]
   const mode = mirrorMode('reddit', env.mirrors)
   if (mode !== 'off') {
     // The archive's own 403 or 429 is not Reddit refusing, so it does not stop yt-dlp.
     const mirror = createMirrorReader('reddit', env.httpTimeoutMs, mode === 'read_and_group')
-    readers.push({ ...mirror, isConfigured: () => refused !== 403 })
+    readers.push({
+      ...mirror,
+      isConfigured: () => refused !== 403,
+      async read(target, ctx) {
+        const result = await mirror.read(target, ctx)
+        removed = result.reason === 'missing_post'
+        return result
+      }
+    })
   }
-  readers.push(ytDlpReader(env, () => refused === undefined))
+  readers.push(ytDlpReader(env, () => refused === undefined && !removed))
   return readers
 }
 
