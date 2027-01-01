@@ -213,19 +213,20 @@ what the pull request list, the notification, and the reviewer see first.
 
 ## What Enforces What
 
-| Where                                  | What it blocks                                                                         |
-| -------------------------------------- | -------------------------------------------------------------------------------------- |
-| The `main` ruleset                     | A merge without its required checks, or with open conversations. Not a missing verdict |
-| `.husky/commit-msg`                    | A commit whose message is not conventional                                             |
-| `.github/workflows/ci.yml` `check`     | A failing test, a type error, a lint error or an unformatted tree                      |
-| `.github/workflows/ci.yml` `site`      | A site that does not build                                                             |
-| `.github/workflows/ci.yml` `scan`      | A secret in the history (gitleaks)                                                     |
-| `.github/workflows/ci.yml` `image`     | An image that does not build or cannot be pulled anonymously                           |
-| `.github/workflows/ci.yml` `qa-deploy` | Nothing at merge; on `main`, a failed host rehearsal blocks promotion                  |
-| `.github/workflows/assign-issues.yml`  | An issue without an owner or a type label — adds both                                  |
-| `.github/workflows/pr-header.yml`      | A pull request missing its header or visual                                            |
-| `.github/pull_request_template.md`     | Nothing; it reminds you                                                                |
-| `.github/ISSUE_TEMPLATE/`              | Blank issues, and titles with no type                                                  |
+| Where                                  | What it blocks                                                                                         |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The `main` ruleset                     | A merge without its required checks, or with open conversations. Not a missing verdict                 |
+| `.husky/pre-commit`                    | A staged secret, or a commit made without gitleaks installed                                           |
+| `.husky/commit-msg`                    | A commit whose message is not conventional                                                             |
+| `.github/workflows/ci.yml` `check`     | A failing test, a type error, a lint error or an unformatted tree                                      |
+| `.github/workflows/ci.yml` `site`      | A site that does not type-check or build, or a failing dashboard browser test                          |
+| `.github/workflows/ci.yml` `scan`      | A secret in the history (gitleaks)                                                                     |
+| `.github/workflows/ci.yml` `image`     | An image that does not build or fails native QA; on `main`, also one that cannot be pulled anonymously |
+| `.github/workflows/ci.yml` `qa-deploy` | Nothing at merge; on `main`, a failed host rehearsal blocks promotion                                  |
+| `.github/workflows/assign-issues.yml`  | An issue without an owner or a type label — adds both                                                  |
+| `.github/workflows/pr-header.yml`      | A pull request missing its header or visual                                                            |
+| `.github/pull_request_template.md`     | Nothing; it reminds you                                                                                |
+| `.github/ISSUE_TEMPLATE/`              | Blank issues, and titles with no type                                                                  |
 
 The ruleset is what turns the workflows into merge gates. It is a repository setting rather than a file, it covers
 `main`, and nobody is on its bypass list, admins included. A pull request merges only with:
@@ -242,8 +243,8 @@ Commit messages are checked only by the local hook; no workflow lints them or th
 
 It also refuses a push straight to `main`, a force push, and deleting the branch.
 
-The local `commit-msg` hook reads its rules from `commitlint.config.mjs`. `--no-verify` skips it, so check the subjects in
-review.
+The local `commit-msg` hook reads its rules from `commitlint.config.mjs`. `--no-verify` skips both local hooks, so check
+the subjects in review.
 
 ## Secrets
 
@@ -277,8 +278,9 @@ Local hooks install themselves:
 bun install
 ```
 
-The `graph` workflow refreshes the knowledge graph when someone starts it. See [Graphify](../agents/graphify.md) for the
-bot pull request and local refresh commands. To install the same Graphify version locally:
+The `graph` workflow refreshes the knowledge graph on `main`, daily at 02:00 UTC or when someone starts it. It opens a
+pull request only when the graph changed. See [Graphify](../agents/graphify.md) for the bot pull request and local refresh
+commands. To install the same Graphify version locally:
 
 ```sh
 uv tool install 'graphifyy[sql]==0.9.71'
