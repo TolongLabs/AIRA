@@ -1,5 +1,71 @@
 # Changelog
 
+## [1.10.0](https://github.com/TolongLabs/AIRA/compare/v1.9.0...v1.10.0) (2027-01-01)
+
+
+### Features
+
+* **agents:** report ended Codex and OpenCode ([ddaa3b3](https://github.com/TolongLabs/AIRA/commit/ddaa3b375b6e41a0a0726c2cf9d33af6acf141be)), refs [#676](https://github.com/TolongLabs/AIRA/issues/676)
+* **cli:** draw the guided setup as one thread ([68d1cff](https://github.com/TolongLabs/AIRA/commit/68d1cffc2d8772dd1962414b7434ebd04cc43fa6)), refs [#689](https://github.com/TolongLabs/AIRA/issues/689)
+* **site:** mark required model editor fields ([176b3f6](https://github.com/TolongLabs/AIRA/commit/176b3f6f98da5c7ef800f236b2bf88a64313b980)), refs [#686](https://github.com/TolongLabs/AIRA/issues/686)
+* **site:** redesign the setup and request screens ([0024db4](https://github.com/TolongLabs/AIRA/commit/0024db4575925869d58ecd6a609487ab7cb6467b))
+* **site:** save and apply in a floating bar ([8c5116d](https://github.com/TolongLabs/AIRA/commit/8c5116df582f47d1c02bc8e62a9d9a659ed59d44)), refs [#687](https://github.com/TolongLabs/AIRA/issues/687)
+* **social:** check links weekly, off by default ([77a73e5](https://github.com/TolongLabs/AIRA/commit/77a73e5e56eccc721e34377e8e4ba6f44f6eb5d1))
+* **social:** check real posts on demand ([e303a41](https://github.com/TolongLabs/AIRA/commit/e303a4153c13e3509e184e384ffa55733be3bcfe))
+* **updater:** install public releases on hosts ([c0f0400](https://github.com/TolongLabs/AIRA/commit/c0f0400b1788e0074096c95b5292f8403f8dee79))
+
+
+### Bug Fixes
+
+* **access:** bind a claim to its approval epoch ([4bcc2de](https://github.com/TolongLabs/AIRA/commit/4bcc2de3b2fb20fb7f44919da1096a3ab4912d5e))
+* **access:** free the mark of an ended approval ([9ae873e](https://github.com/TolongLabs/AIRA/commit/9ae873eb162a911c712b170c67f677ce6c613d98))
+* **access:** keep a LID request's first conflict ([9c83d5c](https://github.com/TolongLabs/AIRA/commit/9c83d5cb0853f9d5a480db99699bad5e4fe5a229))
+* **access:** keep listed requests apart on repeat ([ec900a7](https://github.com/TolongLabs/AIRA/commit/ec900a75d91f4ff8442beec63596b2eac1629ab9))
+* **access:** let a repeated report change nothing ([fe40064](https://github.com/TolongLabs/AIRA/commit/fe400647b2b9d9c9f392ead40a71a8d62b7c7f06))
+* **access:** resend a report the core missed ([4dd8f55](https://github.com/TolongLabs/AIRA/commit/4dd8f553b7c9ccca1b8c8a3f16462ad86dc0c7c5))
+* **agents:** keep a group list stable across pages ([f0917fc](https://github.com/TolongLabs/AIRA/commit/f0917fc4bccc5f9e43ea3a7d86e6e27368418985)), refs [#663](https://github.com/TolongLabs/AIRA/issues/663)
+* **agents:** keep an owed receipt over a restart ([5baf2aa](https://github.com/TolongLabs/AIRA/commit/5baf2aa8dd55d1427c21c035e1b02c76d73e4acb)), refs [#658](https://github.com/TolongLabs/AIRA/issues/658)
+* **build:** ship the social case list ([436f5cc](https://github.com/TolongLabs/AIRA/commit/436f5cca8a5df68c8cec3d943de4f2fe531e3c0d))
+* **cli:** close the gaps left after aira start ([0a6c3fd](https://github.com/TolongLabs/AIRA/commit/0a6c3fdaa8c5e3e3e69c8bf5230babea28c39841)), refs [#672](https://github.com/TolongLabs/AIRA/issues/672)
+* **cli:** give a safe way out of a refused home ([8d75817](https://github.com/TolongLabs/AIRA/commit/8d75817d31b84a3559a18ed4c807c0731a3e99f9)), refs [#672](https://github.com/TolongLabs/AIRA/issues/672)
+* **cli:** prove the home before the owner token ([9adec48](https://github.com/TolongLabs/AIRA/commit/9adec4841ee9c834cb197e7f3db90c267d64a4e1)), refs [#671](https://github.com/TolongLabs/AIRA/issues/671)
+* **config:** refuse an unusably low prompt cap ([3cbc3f7](https://github.com/TolongLabs/AIRA/commit/3cbc3f7d4f37b06f3f29a0bdc2aad0ab5f2bb199)), refs [#650](https://github.com/TolongLabs/AIRA/issues/650)
+* **core:** tell setup and shutdown states truly ([8310ccd](https://github.com/TolongLabs/AIRA/commit/8310ccd3cbf5affb27d1286d1f279971a77a73cb)), refs [#650](https://github.com/TolongLabs/AIRA/issues/650)
+* **deploy:** keep a core whose save failed ([3e21c04](https://github.com/TolongLabs/AIRA/commit/3e21c04010131b28a8013b7aaa56a4433c833a81)), refs [#653](https://github.com/TolongLabs/AIRA/issues/653)
+* **deploy:** save the live core before printing ([0ea1715](https://github.com/TolongLabs/AIRA/commit/0ea171547fa8ec146a8628342ae0710bf88817a5)), refs [#653](https://github.com/TolongLabs/AIRA/issues/653)
+* **deploy:** stop the timer in unfinished deploys ([f265275](https://github.com/TolongLabs/AIRA/commit/f265275a913b6a5e3a4ea7edc46c697463b9ccb1))
+* **format:** keep code after a blank line ([401603b](https://github.com/TolongLabs/AIRA/commit/401603b9b0dff4a7f8178d8aa6fcfe34424524e5)), refs [#706](https://github.com/TolongLabs/AIRA/issues/706)
+* **format:** match split photo claims ([499e02c](https://github.com/TolongLabs/AIRA/commit/499e02c811c83652dc1363087b5c27093eab06aa)), refs [#707](https://github.com/TolongLabs/AIRA/issues/707)
+* **gate:** keep an event's place on a new lookup ([2d84949](https://github.com/TolongLabs/AIRA/commit/2d84949340f22c78920fd1c36f291d8025e0e5a3))
+* **gate:** keep the pair of a failed activation ([d05c7a6](https://github.com/TolongLabs/AIRA/commit/d05c7a6ec8fa350d798abae603d1e65b2ef1cacc))
+* **gateway:** refuse a long code before the queue ([58549a1](https://github.com/TolongLabs/AIRA/commit/58549a15b5c3590f20c6d011e9ec5532a672aa7a))
+* **media:** keep YouTube length past captions ([fb00ff8](https://github.com/TolongLabs/AIRA/commit/fb00ff80246e59690c39f3d12283479a428cd94a)), refs [#697](https://github.com/TolongLabs/AIRA/issues/697)
+* **records:** flag post pages AIRA cannot read ([4528a67](https://github.com/TolongLabs/AIRA/commit/4528a67e34d619fbb7e053b29c22971f5651ba23)), refs [#702](https://github.com/TolongLabs/AIRA/issues/702)
+* **records:** save link type and notice turn ([ace78cb](https://github.com/TolongLabs/AIRA/commit/ace78cb12f83f2e642cf0b09fb0681f82722c003)), refs [#702](https://github.com/TolongLabs/AIRA/issues/702)
+* **records:** tell videos and shares apart ([6eb9cac](https://github.com/TolongLabs/AIRA/commit/6eb9cac710b9b0b1547d0fccc56c3e372d40e336)), refs [#702](https://github.com/TolongLabs/AIRA/issues/702)
+* **site:** announce a failure that no bar shows ([8f3dd52](https://github.com/TolongLabs/AIRA/commit/8f3dd52bc8c28fd3b90203a08518bba19f7b049d)), refs [#687](https://github.com/TolongLabs/AIRA/issues/687)
+* **site:** finish model editor review points ([419fac4](https://github.com/TolongLabs/AIRA/commit/419fac4cf6b463d1dfa71568b13c5a9aefc816d4)), refs [#652](https://github.com/TolongLabs/AIRA/issues/652)
+* **site:** finish small points of requests page ([ea0f614](https://github.com/TolongLabs/AIRA/commit/ea0f614c2c31408aadcc42407e7822f168fd9211)), refs [#683](https://github.com/TolongLabs/AIRA/issues/683)
+* **site:** finish the shared Overview points ([52b3005](https://github.com/TolongLabs/AIRA/commit/52b30055ce5fdedc9748988b29c2ce50c8b201bc)), refs [#650](https://github.com/TolongLabs/AIRA/issues/650)
+* **site:** finish the starter review points ([12bc01d](https://github.com/TolongLabs/AIRA/commit/12bc01d4f7671308895f26619bda7fadca5f7fc4)), refs [#655](https://github.com/TolongLabs/AIRA/issues/655)
+* **site:** hold actions for an overtaken report ([9010b04](https://github.com/TolongLabs/AIRA/commit/9010b04c2fbaf2eeb5ed5bd1007e1beb3bcbb19e)), refs [#659](https://github.com/TolongLabs/AIRA/issues/659)
+* **social:** deliver Bilibili av link videos ([f2f140a](https://github.com/TolongLabs/AIRA/commit/f2f140a3cffadba166ec16a32e2cfe39a82e8fb5))
+* **social:** give Threads reads up to 5 seconds ([74eb0d9](https://github.com/TolongLabs/AIRA/commit/74eb0d9d01c324a36eea1e57cd6b6e7234f5789d)), refs [#700](https://github.com/TolongLabs/AIRA/issues/700)
+* **social:** keep the weekly check honest ([86d0312](https://github.com/TolongLabs/AIRA/commit/86d0312bfc8f210f5f861798f163de35997360f7)), refs [#703](https://github.com/TolongLabs/AIRA/issues/703)
+* **social:** leave out card and repost media ([4b36b8e](https://github.com/TolongLabs/AIRA/commit/4b36b8e24638ce459ca906f519df8bfa8f41a586)), refs [#699](https://github.com/TolongLabs/AIRA/issues/699)
+* **social:** make the Lemon8 missing case tell ([6baf7d5](https://github.com/TolongLabs/AIRA/commit/6baf7d5f343bd980bd15fa95c5fa5bfc35bd16ba))
+* **social:** name the owner of a Facebook photo ([584198f](https://github.com/TolongLabs/AIRA/commit/584198ff7684ad9bb5b57e8765adcbaa3c06a1b6)), refs [#696](https://github.com/TolongLabs/AIRA/issues/696)
+* **social:** read a Facebook photo page ([0b01a18](https://github.com/TolongLabs/AIRA/commit/0b01a18d38d4f66b0fd5e208c0aebb34060daa5c)), refs [#696](https://github.com/TolongLabs/AIRA/issues/696)
+* **social:** read Instagram's error route ([772d569](https://github.com/TolongLabs/AIRA/commit/772d569130286f52943d159fe3cb84f4cc3a8d1c)), refs [#698](https://github.com/TolongLabs/AIRA/issues/698)
+* **social:** read X through vxTwitter second ([913d21f](https://github.com/TolongLabs/AIRA/commit/913d21f000d88b978e180e9d98d2a765d0419517)), refs [#699](https://github.com/TolongLabs/AIRA/issues/699)
+* **social:** use the archive after a Reddit 429 ([dced845](https://github.com/TolongLabs/AIRA/commit/dced845062a7a2542c00f47204c7996ff08f5be3)), refs [#701](https://github.com/TolongLabs/AIRA/issues/701)
+* **turn:** answer a claimed message once ([0a2e3f6](https://github.com/TolongLabs/AIRA/commit/0a2e3f67657e4cff97c97c374e5a61f4ebf4d6f2)), refs [#636](https://github.com/TolongLabs/AIRA/issues/636)
+* **turn:** leave scheduled rows unsettled ([7abe542](https://github.com/TolongLabs/AIRA/commit/7abe5421983975686b07fa07afbf87ee4ed26638)), refs [#636](https://github.com/TolongLabs/AIRA/issues/636)
+* **updater:** adopt and recover from fresh copies ([571df86](https://github.com/TolongLabs/AIRA/commit/571df861780d0ac8ea3b47d491d90dfc0495c342))
+* **updater:** bound state, verify repair image ([861a4b4](https://github.com/TolongLabs/AIRA/commit/861a4b4c2d37cf878e9726ba612c1b82519b1dfb))
+* **updater:** close gaps in update recovery ([6ac7c25](https://github.com/TolongLabs/AIRA/commit/6ac7c254a449159a0814b02d770022cd9928ceef))
+* **whatsapp:** restart a forgotten run ([4034935](https://github.com/TolongLabs/AIRA/commit/4034935631174bc55e59ef822d7edfe97244642d)), refs [#659](https://github.com/TolongLabs/AIRA/issues/659)
+
 ## [1.9.0](https://github.com/TolongLabs/AIRA/compare/v1.8.0...v1.9.0) (2026-12-31)
 
 
