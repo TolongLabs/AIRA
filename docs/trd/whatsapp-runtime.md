@@ -320,14 +320,14 @@ All routes need the owner credential and the Host and Origin checks of
 [Standalone Owner Authentication](site.md#standalone-owner-authentication). Each answer is `no-store`. A legacy
 installation answers 503 `capability_unavailable`.
 
-| Route                                   | Body                          | Answer                                                                                          |
-| --------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------- |
-| `GET /owner-api/core/whatsapp`          |                               | `schemaVersion`, `state`, `reason`, `generation`, `attemptId`, `expiresAt`, `online`, `account` |
-| `POST /owner-api/core/whatsapp/pair`    | `{ "expectedGeneration": n }` | 202 with the new attempt; 409 `pairing_in_progress`, `stale_generation` or `runtime_absent`     |
-| `POST /owner-api/core/whatsapp/code`    | `{ "attemptId": id }`         | `size`, `modules` and `expiresAt`; 409 `code_pending`; 410 `code_expired`                       |
-| `POST /owner-api/core/whatsapp/cancel`  | `{ "attemptId": id }`         | The state                                                                                       |
-| `POST /owner-api/core/whatsapp/confirm` | `{ "attemptId": id }`         | The state; 409 `not_linked` or `stale_generation`                                               |
-| `POST /owner-api/core/whatsapp/unlink`  | `{ "expectedGeneration": n }` | The state                                                                                       |
+| Route                                   | Body                          | Answer                                                                                                             |
+| --------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `GET /owner-api/core/whatsapp`          |                               | `schemaVersion`, `state`, `reason`, `generation`, `attemptId`, `expiresAt`, `online`, `account`                    |
+| `POST /owner-api/core/whatsapp/pair`    | `{ "expectedGeneration": n }` | 202 with the new attempt; 409 `pairing_in_progress`, `stale_generation`, `runtime_absent` or `hermes_route_active` |
+| `POST /owner-api/core/whatsapp/code`    | `{ "attemptId": id }`         | `size`, `modules` and `expiresAt`; 409 `code_pending`; 410 `code_expired`                                          |
+| `POST /owner-api/core/whatsapp/cancel`  | `{ "attemptId": id }`         | The state                                                                                                          |
+| `POST /owner-api/core/whatsapp/confirm` | `{ "attemptId": id }`         | The state; 409 `not_linked` or `stale_generation`                                                                  |
+| `POST /owner-api/core/whatsapp/unlink`  | `{ "expectedGeneration": n }` | The state                                                                                                          |
 
 `account` is present for the owner only, in `linked_unapproved` and `ready`, and holds the phone number to compare with
 the bot phone. `modules` is the drawn code as a bit string, row by row. The page draws it and keeps it out of the URL,
