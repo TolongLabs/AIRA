@@ -779,9 +779,12 @@ def _own_core(home, manifest):
     return None if files is None else files == str(home / "compose.yml")
 
 
-def _foreign_core():
-    return conflict_error("standalone_required", "The running core does not belong to this installation.",
-                          recovery="Select the installation that runs it with --home.")
+def _foreign_core(home, manifest):
+    try:
+        message, recovery = install.unproven_home(home, manifest.project)
+    except compose.RunError:
+        return _unverified()
+    return conflict_error("standalone_required", message, recovery=recovery)
 
 
 def plan(args, home, manifest):
@@ -795,7 +798,7 @@ def plan(args, home, manifest):
     if own is None:
         raise required
     if not own:
-        raise _foreign_core()
+        raise _foreign_core(home, manifest)
     report = install.observe(home, manifest, strict=True)
     if report.get("dockerUnverified"):
         raise _unverified()
@@ -1299,7 +1302,7 @@ def _status(home, manifest):
     container, image = "absent", None
     # First: a copy is told so, whatever its runtime directory holds. Without a listed project there is no core to ask.
     if _own_core(home, manifest) is False:
-        raise _foreign_core()
+        raise _foreign_core(home, manifest)
     # Also without a receipt: leftovers of a runtime are never reported as absence.
     receipt = scan(home, manifest)
     entries = containers(home, manifest, receipt)
@@ -1386,7 +1389,7 @@ def _run(args, home, manifest):
         # Another daemon would show no container, and the files of a running one would go.
         install.check_native_platform()
         if _own_core(home, manifest) is False:
-            raise _foreign_core()
+            raise _foreign_core(home, manifest)
         # Listed before the check: removal deletes only these, and the check has seen each of them.
         verified = _entries(root)
         receipt = scan(home, manifest)

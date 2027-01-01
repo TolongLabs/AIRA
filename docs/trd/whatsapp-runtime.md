@@ -97,7 +97,8 @@ to stop that account from deceiving its own installation.
 Preparation needs positive evidence that the running core belongs to the selected installation: the core's Compose
 project, as the manifest names it, must list exactly `<home>/compose.yml`. A copy of an installation has no such
 evidence while the original runs. `prepare`, `status` and `remove` check this before any authenticated request to the
-core, and all three answer `standalone_required` when the core's project lists other files. A copy is then only a
+core, and all three answer `standalone_required` when the core's project lists other files. The answer names the file
+that must be listed and the way out of an extra Compose file, a copy or a moved folder. A copy is then only a
 directory, which its owner can delete. `status` checks this before it looks at anything else. A project that Compose
 does not list is not this installation's either: no authenticated request is made for it, not even one under the
 manifest's project name, and `status` and `remove` right before each such request, also before a repeated one, prove
