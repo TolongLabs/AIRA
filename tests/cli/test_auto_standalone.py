@@ -1039,6 +1039,25 @@ class CarefulCleanupTests(PruneTests):
             self.assertEqual(self.installs(), "deployed")
         self.assertEqual((len(calls), self.host.state()["cleanup"]), (1, True))
 
+    def test_i7_a_pass_that_open_work_blocked_is_not_the_runs_cleanup(self):
+        self.seed(self.made(1), self.made(3), self.made(4))
+        state = self.host.state()
+        state.update(cleanup=True, finish={"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE,
+                                           "tries": 0, "afterwards": []})
+        auto.save(self.host.home, state)
+        self.host.core["imageId"] = NEW_IMAGE
+        self.host.plan = [("deployed", None, None, False)]
+        self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertEqual(self.kept(), ["3", "4"])
+
+    def test_i7_the_staging_pass_does_not_postpone_the_cleanup_of_a_deployment(self):
+        self.seed(self.made(1), self.made(3))
+        state = self.host.state()
+        state["cleanup"] = "staging"
+        auto.save(self.host.home, state)
+        self.assertEqual(self.installs(), "deployed")
+        self.assertEqual(self.kept(), ["3", "9"])
+
     def test_i7_a_container_lookup_that_fails_deletes_nothing(self):
         reference = auto.IMAGE + "@sha256:" + "6" * 64
         self.seed(self.made(1), self.made(3), self.made(4))

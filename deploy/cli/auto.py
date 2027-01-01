@@ -561,7 +561,8 @@ def _delete_references(home, state, keep, images, used):
 
 def _delete_made(home, state):
     """Keep the last two committed updates; delete the rest of what the installer made. Nothing goes while work is
-    open or while a name or the selection in `.env` is uncertain. What could not be deleted is tried again later."""
+    open or while a name or the selection in `.env` is uncertain. What could not be deleted is tried again later.
+    Returns whether this was the full cleanup: a pass that open work blocked, or that took staging only, was not."""
     if _journal(home) or state["attempt"] or state["finish"]:
         return
     if state["cleanup"] == "staging":  # An attempt that did not deploy: only its unfinished copy goes.
@@ -571,15 +572,16 @@ def _delete_made(home, state):
                 shutil.rmtree(copy, ignore_errors=True)
                 left += [copy] if os.path.lexists(copy) else []
         state["cleanup"] = "staging" if left else False
-        return save(home, state)
+        save(home, state)
+        return
     try:
         install.read_owned_text(home / ".env", 1024 * 1024)
         core = _running(home)
     except (CommandError, OSError, ValueError):
-        return
+        return True
     env = compose.parse_env_file(home / ".env")
     if not core or not env.get("AIRA_IMAGE") or not env.get("AIRA_VERSION"):
-        return
+        return True
     selected = f"{env['AIRA_IMAGE']}:{env['AIRA_VERSION']}"
     keep = [entry for entry in state["made"] if entry["committed"]][-2:]
     kept = {pin for entry in keep for pin in entry["pins"]}
@@ -587,12 +589,12 @@ def _delete_made(home, state):
     images = {name: _image_of(name) for name in
               {selected, *state["pulled"], *(pin for entry in state["made"] for pin in entry["pins"])}}
     if None in images.values():
-        return
+        return True
     for ref in state["pulled"]:  # An image with a container counts as used; a lookup that fails is no answer.
         if images[ref]:
             code, out = _docker(["ps", "-a", "-q", "--filter", f"ancestor={images[ref]}"])
             if code != 0:
-                return
+                return True
             if out:
                 images[ref] = None
     used = {images[name] for name in (selected, *kept)} | {core["imageId"],
@@ -625,6 +627,7 @@ def _delete_made(home, state):
     # After the pins: an image is freed only when its last name goes.
     state["cleanup"] = _delete_references(home, state, keep, images, used) or failed
     save(home, state)
+    return True
 
 
 def _passing_hold(state, core):
@@ -939,9 +942,8 @@ def run_once(home):
             request = None
         if state["adopting"] and state["adopting"].get("tries", 0) < TRIES:
             _adopt(home, state)
-        cleaned = bool(state["cleanup"])
-        if cleaned:  # Before anything else: a full disk could otherwise stop the next update.
-            _delete_made(home, state)
+        # Before anything else: a full disk could otherwise stop the next update.
+        cleaned = bool(state["cleanup"]) and _delete_made(home, state)
         # Recovery comes first, needs no network and happens also while paused.
         if _journal(home) or state["attempt"] or state["recovery"]:
             _recover(home, state, lock.fd, request)
