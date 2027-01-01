@@ -480,11 +480,11 @@ Concurrent consumers of an identical lookup share the pending work, as rule 5 of
   post links (`/share/p/<id>`, `/groups/<group>/permalink/<id>`, `/groups/<group>/posts/<id>`, `/<page>/posts/<id>`,
   `/permalink.php?story_fbid=<id>`). It takes photo links (`/photo/?fbid=<id>`, `/photo.php?fbid=<id>`, and on
   official hosts `/<page>/photos/<id>` with an optional slug or album part before the id).
-  `/<page>/photos/albums/<n>` and `/<page>/photos/tagged/<n>` are lists, not photos, and are unsupported links. Strict
-  direct-post path shapes can also match on an unknown host, with YouTube limited to official hosts. Facebook requires a
-  long numeric id or a `pfbid` post id. An Instagram `/p/<id>` match needs a hostname containing `insta`. Link
-  extraction strips matched WhatsApp formatting marks around a link and preserves unwrapped identifiers. See [Redirects
-  And Safe Fetching](#redirects-and-safe-fetching) for supported official paths.
+  `/<page>/photos/albums/<n>` and `/<page>/photos/tagged/<n>` are lists, not photos, and are unsupported links in any
+  letter case. Strict direct-post path shapes can also match on an unknown host, with YouTube limited to official hosts.
+  Facebook requires a long numeric id or a `pfbid` post id. An Instagram `/p/<id>` match needs a hostname containing
+  `insta`. Link extraction strips matched WhatsApp formatting marks around a link and preserves unwrapped identifiers.
+  See [Redirects And Safe Fetching](#redirects-and-safe-fetching) for supported official paths.
 
 A post link in a member's message is read
 at intake instead of through `read_post`, with its media watched ([Post Links](#post-links)). A repeat read of that URL or a
@@ -560,22 +560,25 @@ search results must respect host exclusions before retrieving or passing content
   its [mirror](#platform-mirrors-and-readers) is on
   ([ADR-0274](../decisions/0274-read-the-reddit-archive-after-a-rate-limit.md)). When the archive marks the linked post
   removed or deleted, its content is not read, yt-dlp does not run, and a failed lookup records `missing_post` instead
-  of the feed's refusal ([ADR-0296](../decisions/0296-give-the-plain-reason-a-post-sends-nothing.md)).
-  A Facebook post link is read from its logged-out page:
-  the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
-  no post, or the post is a video, yt-dlp reads it. A photo link with no matching story is read from the page's
-  objects whose id equals the linked id: the largest `image` of its `Photo`, the caption, the date, and the
-  photo owner's name, or else the name of the actor whose id equals the owner's. A `pfbid` link names its story by the
-  page's own canonical numeric post id. The link's owner must be proven: a numeric owner equals the story's actor id,
-  and a page name equals the page name in the canonical `/<page>/posts/<id>` address, ignoring case. No other story of
-  the page is ever returned. Such a page can be about 13 MB, so its read gets four times the HTTP limit up to eight
-  seconds, keeping a larger configured limit if set, within the lookup deadline
-  ([ADR-0295](../decisions/0295-read-named-page-pfbid-links-and-record-a-bot-check.md)).
-  A page whose canonical address is a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not
-  tried. A page's head tags (Instagram
+  of the feed's refusal. A row is removed when it has `removed_by_category`, `_meta.was_deleted_later: true`, or a
+  `[removed]`, `[deleted]` or `[ Removed by Reddit ... ]` placeholder as its text or title. One exception is read: the
+  automatic filter held the post (`automod_filtered`), `_meta.was_initially_deleted` is true, the row has its text again
+  and it was not deleted later. Any doubt counts as removed. `removal_type` alone decides nothing
+  ([ADR-0296](../decisions/0296-give-the-plain-reason-a-post-sends-nothing.md)). A Facebook post link is read from its
+  logged-out page: the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when
+  the page holds no post, or the post is a video, yt-dlp reads it. A photo link with no matching story is read from the
+  page's objects whose id equals the linked id: the largest `image` of its `Photo`, the caption, the date, and the photo
+  owner's name, or else the name of the actor whose id equals the owner's. A `pfbid` link names its story by the page's
+  own canonical numeric post id. The link's owner must be proven: a numeric owner equals the story's actor id, and a
+  page name equals the page name in the canonical `/<page>/posts/<id>` address, ignoring case. No other story of the
+  page is ever returned. Such a page can be about 13 MB, so its read gets four times the HTTP limit up to eight seconds,
+  keeping a larger configured limit if set, within the lookup deadline. A page that stalls leaves about 4 s of the 12 s
+  lookup for yt-dlp, an accepted limit
+  ([ADR-0295](../decisions/0295-read-named-page-pfbid-links-and-record-a-bot-check.md)). A page whose canonical address
+  is a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not tried. A page's head tags (Instagram
   `og:` metadata, the Facebook canonical link) are read from the head a browser would build, parsed by parse5
-  ([ADR-0217](../decisions/0217-read-page-heads-with-a-standard-html-parser.md)). For an official group permalink,
-  T0 keeps the group and post identity after resolving a share. A video with a different ID is deliverable only when the
+  ([ADR-0217](../decisions/0217-read-page-heads-with-a-standard-html-parser.md)). For an official group permalink, T0
+  keeps the group and post identity after resolving a share. A video with a different ID is deliverable only when the
   matching story lists that native video attachment and the extractor reports the same group permalink. Evidence is
   local to one lookup. Facebook video links, Bilibili and YouTube use yt-dlp. YouTube can fall back to oEmbed for title
   and author. Lemon8 uses its logged-out article page. See [Platform Mirrors And Readers](#platform-mirrors-and-readers)
@@ -609,13 +612,14 @@ links from Reddit, TikTok, Bilibili, Facebook and Instagram use a shared guarded
 manual redirects within the platform and 1,500 ms total. RedNote has 8,000 ms, and `b23.tv` has 5,000 ms because a
 cold name lookup alone can take about 4 s
 ([ADR-0295](../decisions/0295-read-named-page-pfbid-links-and-record-a-bot-check.md)). The lookup deadline still
-applies. Successful resolutions use a bounded TTL cache. The viewer reuses the resolved post key for shares and direct
-links. Reddit media CDN addresses do not name posts. A failed intake blocks equivalent post and timestamp spellings in
-the same turn using the same identity as a successful reading. Threads keeps its existing one-hop guarded page lookup.
-The final address must parse as a post on the same platform. TikTok and Reddit desktop, mobile and app share links for
-the same post converge on its canonical lookup key. A share token remains provisional until the guarded resolver
-verifies a direct post URL. The resolved identity is used for viewer lookup and for deduplication of eligible group
-fetches. URL recognition and resolution grant no media capability.
+applies. A resolution that reaches its own limit fails as `timeout`, so the link can be shared again at once. Every
+other failed resolution is `redirect`. Successful resolutions use a bounded TTL cache. The viewer reuses the resolved
+post key for shares and direct links. Reddit media CDN addresses do not name posts. A failed intake blocks equivalent
+post and timestamp spellings in the same turn using the same identity as a successful reading. Threads keeps its
+existing one-hop guarded page lookup. The final address must parse as a post on the same platform. TikTok and Reddit
+desktop, mobile and app share links for the same post converge on its canonical lookup key. A share token remains
+provisional until the guarded resolver verifies a direct post URL. The resolved identity is used for viewer lookup and
+for deduplication of eligible group fetches. URL recognition and resolution grant no media capability.
 
 Plain page reads follow their own redirect rules, set out in [Page Reads](tools.md#page-reads).
 
