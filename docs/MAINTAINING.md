@@ -750,8 +750,9 @@ Prevention note:
 
 ## Configuration Index
 
-Every key the audits found: its kind, its default, and the TRD module that owns it.
-"Undocumented" means no TRD module documents it. Few words here; the owning module says the rest.
+Common keys: each one's kind, default and owning TRD module. This is not the full list: `src/config/schema.ts` holds
+every `config.yml` key and `src/settings/keys.ts` every chat setting. [Data And Settings](trd/data.md) owns where
+values live. "Undocumented" means no TRD module documents the key.
 
 | Key                                                                                  | Kind         | Default                                   | Owns It                                 |
 | ------------------------------------------------------------------------------------ | ------------ | ----------------------------------------- | --------------------------------------- |
@@ -761,6 +762,7 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `shutdown.graceMs`                                                                   | config.yml   | 20000                                     | [Reliability](trd/reliability.md)       |
 | `prompt.maxSystemTokens`                                                             | config.yml   | 8000, at least 800                        | [Prompt Engine](trd/prompt-engine.md)   |
 | `judge.mood`                                                                         | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)   |
+| `judge.situational`                                                                  | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)   |
 | `judge.moodMinProbability`                                                           | config.yml   | 0.3                                       | [Prompt Engine](trd/prompt-engine.md)   |
 | `judge.timeoutMs`                                                                    | config.yml   | not stated                                | undocumented                            |
 | `format.timeZone`                                                                    | config.yml   | Asia/Kuala_Lumpur                         | [Prompt Engine](trd/prompt-engine.md)   |
@@ -782,6 +784,7 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `judge.memoryVerify`                                                                 | config.yml   | 0.5                                       | [Memory](trd/memory.md)                 |
 | `judge.model`                                                                        | config.yml   | empty; memory admits nothing              | undocumented                            |
 | `llm.transport`                                                                      | config.yml   | api                                       | [Models](trd/models.md)                 |
+| `llm.fallbackTransport`                                                              | config.yml   | api                                       | [Models](trd/models.md)                 |
 | `llm.maxRetries`                                                                     | config.yml   | 2                                         | [Models](trd/models.md)                 |
 | `llm.breakerMs`                                                                      | config.yml   | 600000                                    | [Models](trd/models.md)                 |
 | `llm.monthlyBudgetUsd`                                                               | config.yml   | 50                                        | [Models](trd/models.md)                 |
@@ -789,6 +792,7 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `llm.<role>.model`                                                                   | config.yml   | set per role                              | [Models](trd/models.md)                 |
 | `llm.<role>.baseUrl`                                                                 | config.yml   | set per role                              | [Models](trd/models.md)                 |
 | `llm.<role>.effort`                                                                  | config.yml   | medium main, high fallback                | [Models](trd/models.md)                 |
+| `llm.<role>.deepEffort`                                                              | config.yml   | high main, max fallback                   | [Models](trd/models.md)                 |
 | `llm.<role>.usdPerMTokIn, usdPerMTokOut, usdPerMTokCached`                           | config.yml   | set in config                             | [Models](trd/models.md)                 |
 | `llm.subscription.runnerUrl`                                                         | config.yml   | `http://127.0.0.1:9882`                   | [Models](trd/models.md)                 |
 | `llm.subscription.toolServerPort`, `llm.subscription.toolServerUrl`                  | config.yml   | 9883                                      | [Models](trd/models.md)                 |
@@ -802,6 +806,8 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `SocialPostSettings.timeoutMs, maxTextChars, cacheTtlMs, maxCacheEntries, ytDlpPath` | config.yml   | required; no defaults                     | undocumented                            |
 | `ReplyReaderSettings.maxReplies, maxReplyChars`                                      | config.yml   | required; `maxReplies` clamps 1 to 50     | undocumented                            |
 | `gateway.selfIds`, `gateway.jobs`                                                    | config.yml   | empty; no ids or jobs                     | [System Architecture](trd/system.md)    |
+| `gateway.requireToken`                                                               | config.yml   | warn                                      | [Agents MCP](trd/agents.md)             |
+| `agents.enabled`                                                                     | config.yml   | off                                       | [Agents MCP](trd/agents.md)             |
 | `storage.path`                                                                       | config.yml   | `/data`                                   | [Persistence](trd/storage.md)           |
 | `storage.minFreeMb`, `storage.criticalFreeMb`, `storage.checkEveryMin`               | config.yml   | 2048, 512, 5                              | [Persistence](trd/storage.md)           |
 | `storage.cacheMaxMb`                                                                 | config.yml   | 512                                       | [Persistence](trd/storage.md)           |
@@ -825,15 +831,15 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `site.port`                                                                          | config.yml   | 9890                                      | [Owner Site](trd/site.md)               |
 | `site.allowedOrigins`                                                                | config.yml   | empty list                                | [Owner Site](trd/site.md)               |
 | `deploy.checkEveryMin`                                                               | config.yml   | 15; unread, timer rules                   | [Deployment](trd/deployment.md)         |
-| `deploy.waitForIdleMs`                                                               | config.yml   | 120000; unread, env rules                 | [Deployment](trd/deployment.md)         |
-| `deploy.healthTimeoutMs`                                                             | config.yml   | 60000; unread, env rules                  | [Deployment](trd/deployment.md)         |
+| `deploy.waitForIdleMs`                                                               | config.yml   | 120000; unread, fixed in the release      | [Deployment](trd/deployment.md)         |
+| `deploy.healthTimeoutMs`                                                             | config.yml   | 60000; unread, fixed in the release       | [Deployment](trd/deployment.md)         |
 | `gateway.hostDataDir`                                                                | config.yml   | empty; start-up fails                     | [Deployment](trd/deployment.md)         |
 | `character`                                                                          | chat setting | unset; set at install                     | [Data And Settings](trd/data.md)        |
 | `language`                                                                           | chat setting | auto                                      | [Data And Settings](trd/data.md)        |
 | `freeResponse`                                                                       | chat setting | false                                     | [Data And Settings](trd/data.md)        |
 | `allowedSenders`                                                                     | chat setting | all                                       | [Data And Settings](trd/data.md)        |
 | `model`                                                                              | chat setting | inherit                                   | [Data And Settings](trd/data.md)        |
-| `replyLength`                                                                        | chat setting | default                                   | [Data And Settings](trd/data.md)        |
+| `replyLength`                                                                        | chat setting | auto                                      | [Data And Settings](trd/data.md)        |
 | `expressions`                                                                        | chat setting | true                                      | [Data And Settings](trd/data.md)        |
 | `quietHours`                                                                         | chat setting | unset                                     | [Data And Settings](trd/data.md)        |
 | `muted`                                                                              | chat setting | false                                     | [Data And Settings](trd/data.md)        |
@@ -861,6 +867,14 @@ Every key the audits found: its kind, its default, and the TRD module that owns 
 | `tools.maxPerMessage`                                                                | chat setting | 3                                         | [Data And Settings](trd/data.md)        |
 | `footerEmoji`                                                                        | chat setting | card icon when unset                      | [Data And Settings](trd/data.md)        |
 | `mcp.<server id>`                                                                    | chat setting | false                                     | [Data And Settings](trd/data.md)        |
+| `features.context`                                                                   | chat setting | true                                      | [Data And Settings](trd/data.md)        |
+| `context.maxMessages`                                                                | chat setting | 40                                        | [Data And Settings](trd/data.md)        |
+| `features.autoEffort`                                                                | chat setting | true                                      | [Data And Settings](trd/data.md)        |
+| `features.autofetch`                                                                 | chat setting | false                                     | [Data And Settings](trd/data.md)        |
+| `features.identify`                                                                  | chat setting | false                                     | [Data And Settings](trd/data.md)        |
+| `features.feedback`                                                                  | chat setting | false                                     | [Data And Settings](trd/data.md)        |
+| `features.agents`                                                                    | chat setting | false                                     | [Agents MCP](trd/agents.md)             |
+| `report.defaultFormat`                                                               | chat setting | pdf                                       | [Data And Settings](trd/data.md)        |
 | `AIRA_HOST_DATA_DIR`                                                                 | env          | unset; readers empty, schedule needs path | [System Architecture](trd/system.md)    |
 | `HERMES_HOME`                                                                        | env          | unset; schedule and tagger refuse         | [System Architecture](trd/system.md)    |
 | `AIRA_REACTION_CHANCE`                                                               | env          | 0.33 fallback                             | [System Architecture](trd/system.md)    |
