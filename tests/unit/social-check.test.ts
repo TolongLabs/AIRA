@@ -86,7 +86,7 @@ it('wants a made-up post to fail with an answer', async () => {
     expect((await runSocialCheck([made], viewer(failed, gone)))[0]!.result).toBe('pass')
   }
   // A refusal, a bot check or a broken extractor says nothing about the post.
-  for (const unclear of ['http_403', 'http_429', 'exit_1', 'no_post_data', 'gated']) {
+  for (const unclear of ['http_403', 'http_429', 'exit_1', 'no_post_data', 'gated', 'bot_check']) {
     const results = await runSocialCheck([made], viewer(failed, unclear))
     expect(results[0]!.result).toBe('inconclusive')
     expect(formatSocialResults(results)).toContain('0 pass, 0 fail, 0 need a new link, 1 inconclusive')

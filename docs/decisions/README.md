@@ -268,7 +268,7 @@ social readers. 191 records, in ID order.
 | ADR-0269 | 2027-01-01 | [Let the Claiming Turn Answer an Earlier Message][ADR-0269]                             | Accepted                                                      |
 | ADR-0270 | 2027-01-01 | [Ship Codex and OpenCode Hooks as Files to Copy][ADR-0270]                              | Accepted                                                      |
 | ADR-0271 | 2027-01-01 | [Check Social Links on the Host, Not in CI][ADR-0271]                                   | Accepted                                                      |
-| ADR-0272 | 2027-01-01 | [Tell an Unreadable Post Page From a Missing Post][ADR-0272]                            | Accepted                                                      |
+| ADR-0272 | 2027-01-01 | [Tell an Unreadable Post Page From a Missing Post][ADR-0272]                            | Accepted, partly superseded by [ADR-0297]                     |
 | ADR-0273 | 2027-01-01 | [Read X Posts Through vxTwitter Second][ADR-0273]                                       | Accepted                                                      |
 | ADR-0274 | 2027-01-01 | [Read the Reddit Archive After a Rate Limit][ADR-0274]                                  | Accepted                                                      |
 | ADR-0295 | 2027-01-01 | [Read Named-Page Pfbid Links and Record a Bot Check][ADR-0295]                          | Accepted                                                      |
