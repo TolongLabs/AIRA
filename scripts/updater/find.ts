@@ -46,6 +46,8 @@ export interface Request {
   installed: Installed
   /** A release the owner named, as vX.Y.Z. */
   target?: string
+  /** Releases, as vX.Y.Z, that a standalone installation will not retry by itself. A host sends none. */
+  rejected?: string[]
   /** Records already read, by digest. */
   records?: Record<string, ReleaseRecord> | undefined
 }
@@ -329,6 +331,7 @@ export async function find(request: Request, deps: Deps = realDeps): Promise<Ans
       if (!installed.version) throw hold('unknown_installed')
       if (runs(installed, record)) return { result: 'up_to_date', version: record.version, records, held }
       if (installed.version === record.version) throw hold('conflict')
+      const newer: string[] = []
       while (true) {
         const before: ReleaseRecord['predecessor'] = record.predecessor
         if (!before) throw hold('gap', release.version)
@@ -340,9 +343,14 @@ export async function find(request: Request, deps: Deps = realDeps): Promise<Ans
         const next: ReleaseRecord | undefined = older && (await read(older, before.digest))
         if (!older || !next) throw hold('missing_link')
         if (next.digest !== before.digest || next.version !== before.version) throw hold('conflict')
+        newer.unshift(record.version)
         ;[release, record] = [older, next]
         note(release, record)
       }
+      // Nothing follows a rejected release by itself: the first successor not rejected too is a gap.
+      const skip = (version: string) => Boolean(request.rejected?.includes(`v${version}`))
+      const successor = skip(record.version) ? newer.find((version) => !skip(version)) : undefined
+      if (successor) throw hold('gap', successor)
     }
     // The candidate's own bytes, never the cached ones: they are what the installer compares with.
     const fresh = await asset(deps, release)

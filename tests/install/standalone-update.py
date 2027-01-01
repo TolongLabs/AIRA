@@ -59,13 +59,36 @@ def inspect(name):
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+# The candidate image's own release check, over a fixed list of releases. Only GitHub and the signature are faked.
+WALK = """
+import { find } from '/app/dist/scripts/updater/find.js'
+let text = ''
+for await (const chunk of process.stdin) text += chunk
+const { request, releases } = JSON.parse(text)
+const fetch = async (url) => {
+  const { pathname } = new URL(url)
+  if (pathname.endsWith('/releases'))
+    return Response.json(releases.map((item) => ({
+      tag_name: item.tag, draft: false, prerelease: false, body: '',
+      assets: [{ name: 'release-record.json', browser_download_url: `http://releases.invalid/asset/${item.tag}` }]
+    })))
+  if (pathname.startsWith('/asset/'))
+    return new Response(JSON.stringify(releases.find((item) => pathname.endsWith(item.tag))))
+  const predicate = releases.find((item) => item.digest === decodeURIComponent(pathname.split('/').at(-1)))
+  return Response.json({ attestations: [{ bundle: predicate }] })
+}
+const verifier = async () => async (bundle) => ({ predicate: bundle, digest: bundle.digest })
+console.log(JSON.stringify(await find(request, { api: 'http://releases.invalid', fetch, verifier })))
+"""
+
+
 class Releases:
-    """Images in a loopback registry that stand for published releases, and the answers of the release check."""
+    """Images in a loopback registry that stand for published releases, and the chain that the release check walks."""
 
     def __init__(self, base, work):
         self.base, self.context, self.tags = base, work / "context", []
         self.run = "au" + uuid.uuid4().hex[:8]
-        self.answer = None
+        self.chain = []  # Newest first. A published record never changes.
         self.references, self.images = {}, {}
         self.context.mkdir()
         self.registry = f"aira-registry-{self.run}"
@@ -99,17 +122,25 @@ class Releases:
             check(inspect(reference) is None, f"{name} is still on this computer")
         return name
 
-    def publish(self, version, name):
-        tag = "v" + version
-        self.answer = {"result": "candidate", "version": version, "tag": tag,
-                       "digest": self.references[name].partition("@")[2], "commit": None,
-                       "record": json.dumps({"tag": tag, "version": version}),
-                       "recordUrl": "http://releases.invalid/record", "follows": True, "manual": [], "afterwards": [],
-                       "held": {}, "records": {}}
+    def publish(self, version, name, after):
+        """`after` is the predecessor as (version, name)."""
+        digest = lambda release: self.references[release].partition("@")[2]
+        self.chain.insert(0, {"version": version, "tag": "v" + version, "commit": "a" * 40, "digest": digest(name),
+                              "predecessor": {"version": after[0], "digest": digest(after[1])},
+                              "operator": {"manual": [], "afterwards": []}})
+
+    def find(self, image_id, request):
+        asked = json.dumps({"request": request, "releases": self.chain})
+        done = run("docker", "run", "--rm", "-i", "--network", "none", "--entrypoint", "node", self.base,
+                   "--input-type=module", "-e", WALK, input=asked)
+        answer = json.loads(done.split("\n")[-1])
+        if "commit" in answer:
+            answer["commit"] = None  # The fixture images carry the base's build commit.
+        return answer
 
     def fake(self):
         auto.IMAGE = self.repository
-        auto.find = lambda image_id, request: json.loads(json.dumps(self.answer))
+        auto.find = self.find
 
     def close(self):
         subprocess.run(["docker", "rm", "-f", "-v", self.registry], capture_output=True, timeout=120)
@@ -117,16 +148,17 @@ class Releases:
 
 def scenario(args, work, releases, home):
     base = releases.build("base", "9.0.0", local=True)
-    for name, version in (("first", "9.1.0"), ("third", "9.3.0"), ("fourth", "9.6.0")):
+    for name, version in (("first", "9.1.0"), ("third", "9.3.0"), ("fourth", "9.7.0")):
         releases.build(name, version)
     releases.build("bad", "9.2.0", "echo 'process.exit(1)' > /app/dist/scripts/deploy-turn-probe.js")
-    for (name, line), version in zip(KILLS.items(), ("9.3.0", "9.4.0", "9.5.0")):
-        # The line must be there exactly once, so that a changed installer fails the build and not the case.
+    for number, (name, line) in enumerate(KILLS.items()):
+        # The installer dies once, so that the same release can be retried. The line must be there exactly once.
         pattern = line.replace('"', '\\"')
-        insert = " " * (len(line) - len(line.lstrip())) + "os.killpg(0, 9)"
-        number = f'$(grep -nxF "{pattern}" {UPDATE} | cut -d: -f1)'
-        command = f'at={number} && test -n "$at" && sed -i "${{at}}i\\\\{insert}" {UPDATE}'
-        releases.build(name, version, command)
+        once = f"(home.parent / str({number})).exists() or ((home.parent / str({number})).touch(), os.killpg(0, 9))"
+        found = f'$(grep -nxF "{pattern}" {UPDATE} | cut -d: -f1)'
+        insert = " " * (len(line) - len(line.lstrip())) + once
+        command = f'at={found} && test -n "$at" && sed -i "${{at}}i\\\\{insert}" {UPDATE}'
+        releases.build(name, f"9.{4 + number}.0", command)
     images = releases.images
 
     run(str(REPO / "aira"), "setup", "--home", str(home), "--no-open", "--no-auto-update", "--image",
@@ -154,47 +186,66 @@ def scenario(args, work, releases, home):
     auto.on(home)
     check(state()["verifier"]["imageId"] == images[base] and auto.updating(home), "not enrolled from the running image")
 
+    def apply_over_the_gap(version):
+        outcome("hold", "gap")
+        hold = state()["hold"]
+        check((hold["reason"], hold["version"]) == ("gap", "v" + version), f"not the successor: {hold}")
+        auto._request(home, "apply", "v" + version, acceptGap=True)
+
+    def containers():
+        return run(*compose.compose_base(home, manifest.project), "ps", "-a", "-q").split()
+
     print("one unattended update", flush=True)
-    releases.publish("9.1.0", "first")
+    releases.publish("9.1.0", "first", ("9.0.0", base))
     outcome("deployed")
     check(running() == images["first"], "another image runs")
     first = state()["made"][0]
     check(state()["pulled"] == [releases.references["first"]], "the pull was not recorded")
 
     print("a bad release", flush=True)
-    releases.publish("9.2.0", "bad")
+    releases.publish("9.2.0", "bad", ("9.1.0", "first"))
     outcome("rolled_back", "synthetic_turn_failed")
     check(running() == images["first"] and state()["rejected"] == {"v9.2.0": "rolled_back"}, "not rolled back")
     outcome("hold", "rejected")
 
+    print("its successor is a gap that the owner approves", flush=True)
+    releases.publish("9.3.0", "third", ("9.2.0", "bad"))
+    apply_over_the_gap("9.3.0")
+    outcome("deployed")
+    check(running() == images["third"], "the successor did not install")
+
     print("killed before the stop", flush=True)
-    releases.publish("9.3.0", "before-stop")
+    releases.publish("9.4.0", "before-stop", ("9.3.0", "third"))
     outcome("open", "journal_open")
     outcome("failed", "interrupted")
-    check(running() == images["first"], "another image runs")
-    check("v9.3.0" not in state()["rejected"] and state()["tries"]["v9.3.0"] == 1, "a kill before the stop rejected")
-    releases.publish("9.3.0", "third")
+    check(running() == images["third"], "another image runs")
+    check("v9.4.0" not in state()["rejected"] and state()["tries"]["v9.4.0"] == 1, "a kill before the stop rejected")
     outcome("deployed")
-    check(running() == images["third"], "the retry did not install")
+    check(running() == images["before-stop"], "the retry did not install")
 
-    print("killed between the stop and the start", flush=True)
-    releases.publish("9.4.0", "between-stop-and-start")
+    print("killed between the stop and the start, with both containers left", flush=True)
+    releases.publish("9.5.0", "between-stop-and-start", ("9.4.0", "before-stop"))
     outcome("open", "journal_open")
     check(not auto._running(home)["running"], "the kill did not leave the core stopped")
+    # What Compose leaves when it dies during a replacement: the new container, and the old one still there.
+    run(*compose.compose_base(home, manifest.project), "create", "--no-recreate", "--scale", "aira=2")
+    check(len(containers()) == 2, f"not two containers: {containers()}")
     outcome("interrupted")
-    check(running() == images["third"] and state()["rejected"]["v9.4.0"] == "interrupted", "not restored")
+    check(len(containers()) == 1, f"the extra container stayed: {containers()}")
+    check(running() == images["before-stop"] and state()["rejected"]["v9.5.0"] == "interrupted", "not restored")
 
     print("killed after the commit", flush=True)
-    releases.publish("9.5.0", "after-commit")
+    releases.publish("9.6.0", "after-commit", ("9.5.0", "between-stop-and-start"))
+    apply_over_the_gap("9.6.0")
     outcome("committed", "host_work_incomplete")
     check(running() == images["after-commit"], "the commit was lost")
     outcome("deployed")
 
-    print("a fourth update, and what the updater keeps", flush=True)
-    check(inspect(images["first"]), "the image that the third update left went too early")
-    releases.publish("9.6.0", "fourth")
+    print("a last update, and what the updater keeps", flush=True)
+    check(inspect(images["third"]), "the image that the update before the last left went too early")
+    releases.publish("9.7.0", "fourth", ("9.6.0", "after-commit"))
     outcome("deployed")
-    check(running() == images["fourth"], "the fourth update did not install")
+    check(running() == images["fourth"], "the last update did not install")
     backups = home / "data" / "deploy-recovery"
     made = state()["made"]
     check([entry["committed"] for entry in made] == [True, True], f"more than two updates recorded: {made}")
@@ -202,13 +253,15 @@ def scenario(args, work, releases, home):
           "backups beside those of the last two updates")
     check(not (backups / first["backupId"]).exists(), "the oldest backup stayed")
     # Kept: what the last two updates went from and to. What a setup pulled is not the updater's to remove.
-    for name in ("third", "after-commit", "fourth", "base"):
+    gone = ("first", "bad", "third", "between-stop-and-start")
+    kept = ("before-stop", "after-commit", "fourth")
+    for name in (*kept, "base"):
         check(inspect(images[name]), f"the image of {name} is gone")
-    for name in ("first", "bad", "before-stop", "between-stop-and-start"):
+    for name in gone:
         check(not inspect(images[name]) and not inspect(releases.references[name]), f"the image of {name} stayed")
-    check(sorted(state()["pulled"]) == sorted(releases.references[n] for n in ("third", "after-commit", "fourth")),
+    check(sorted(state()["pulled"]) == sorted(releases.references[n] for n in kept),
           f"other references recorded: {state()['pulled']}")
-    print("  gone: first, bad, before-stop, between-stop-and-start; kept: third, after-commit, fourth", flush=True)
+    print(f"  gone: {', '.join(gone)}; kept: {', '.join(kept)}", flush=True)
 
     print("removal", flush=True)
     check(not auto.remove(home), "a unit was left")

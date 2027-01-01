@@ -772,7 +772,8 @@ def _discover(home, state, lock_fd, request):
     if not verifier or _docker(["image", "inspect", "--format", "{{.Id}}", verifier["imageId"]])[0] != 0:
         return held("verifier_missing", None)
     question = {"installed": _installed(home, core), "records": state["records"], "container": _container(home),
-                **({"target": request["version"]} if request else {})}
+                **({"target": request["version"]} if request else {}),
+                **({"rejected": list(state["rejected"])} if standalone and not request and state["rejected"] else {})}
 
     def ask():
         answer = find(verifier["imageId"], question)

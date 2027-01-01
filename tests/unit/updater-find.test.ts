@@ -108,6 +108,21 @@ describe('finding the next release', () => {
     expect(await find({ installed }, world(options).deps)).toMatchObject({ result: 'hold', reason })
   })
 
+  it.each([
+    ['its successor', ['v1.10.0'], '1.11.0'],
+    ['the next one, when that was rejected too', ['v1.10.0', 'v1.11.0'], '1.12.0']
+  ])('names %s as a gap over a rejected release', async (_, rejected, version) => {
+    const found = await find({ installed: at(9), rejected }, world({ records: chain() }).deps)
+    expect(found).toMatchObject({ result: 'hold', reason: 'gap', version })
+  })
+
+  it('still answers with a rejected release that nothing follows, and with a named one', async () => {
+    const newest = await find({ installed: at(11), rejected: ['v1.12.0'] }, world({ records: chain() }).deps)
+    expect(newest).toMatchObject({ result: 'candidate', tag: 'v1.12.0' })
+    const named = { installed: at(9), target: 'v1.11.0', rejected: ['v1.10.0'] }
+    expect(await find(named, world({ records: chain() }).deps)).toMatchObject({ result: 'candidate', tag: 'v1.11.0' })
+  })
+
   it('waits while the newest release is still being published', async () => {
     const { deps } = world({ records: chain(), bare: ['1.12.0'] })
     expect(await find({ installed: at(9) }, deps)).toMatchObject({ result: 'pending' })
