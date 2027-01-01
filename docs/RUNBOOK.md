@@ -4,11 +4,12 @@ Operational procedures for running AIRA on the host. The TRD modules own each co
 operator what to run, in order.
 
 For a new standalone installation, use the [installation and troubleshooting guide](INSTALL.md). It covers the
-private dashboard, host CLI, compatible Hermes attachment and explicit stable-image updates. Standalone uses its
+private dashboard, host CLI, compatible Hermes attachment and automatic or manual updates. Standalone uses its
 own owner credential; do not copy the legacy owner-service configuration into it.
 
-The procedures below describe the existing legacy host. A push to `main` deploys nothing. The host installs
-published releases by itself. See [`docs/trd/deployment.md`](trd/deployment.md#deploy).
+The procedures below describe the existing legacy host. A push to `main` deploys nothing. An
+[enrolled](releases/1.10.0.md#enrol-a-host-managed-installation) host installs published releases by itself while
+updates are on. See [`docs/trd/deployment.md`](trd/deployment.md#deploy).
 
 ## Host Layout
 

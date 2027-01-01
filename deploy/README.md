@@ -26,14 +26,16 @@ configuration below remain in use on legacy hosts.
 | `compose.yml`            | Single-service Compose definition bound to loopback 9881                                                                                               |
 | `standalone.compose.yml` | Standalone private listeners, mapped owner UID/GID, bounded logs and restart policy                                                                    |
 | `cli/`                   | Standard-library Python host CLI for setup, discovery, typed configuration, diagnostics, attachment and update                                         |
-| `host/`                  | The systemd units that run the updater, and the user units that run the schedule reconciler every minute                                               |
+| `whatsapp.compose.yml`   | The managed WhatsApp runtime of a standalone installation                                                                                              |
+| `host/`                  | Systemd units and helpers: directory watcher, owner, probe and settings sockets, runner and schedule reconciler                                        |
 | `gateway/`               | AIRA's gateway helper modules (`brain/`), its gateway patch script (`patches.py`) and the schedule reconciler (`schedule.py`), with their Python tests |
 
-## Main-branch deployment
+## Host Deployment
 
-A push to `main` publishes the SHA image and [deploys it](../docs/trd/deployment.md#deploy) to the maintained host.
-After the new core is live, the deploy installs the directory watcher and the owner, probe and settings sockets, as
-systemd user units, and the host CLI.
+A push to `main` publishes the SHA image and deploys nothing. A host-managed installation
+[installs published releases by itself](../docs/decisions/0292-hosts-install-public-releases-by-themselves.md), after
+[one enrolment](../docs/releases/1.10.0.md#enrol-a-host-managed-installation). The installer of each release also
+installs the directory watcher and the owner, probe and settings sockets, as systemd user units, and the host CLI.
 The settings socket runs the bundled `dashboard-settings.mjs` CLI. The CLI accepts `status`, `save` and `apply`.
 Pass save and apply JSON on stdin. The same handlers serve the authenticated dashboard. Replacement credentials
 are write-only. Save updates the installed files. Apply recreates the current image and restores the previous
@@ -45,13 +47,15 @@ The owner opens the site on `AIRA_SITE_PORT`. The browser sends core requests to
 requests to `/owner-api/` on that origin. The host bridge checks that the upstream enforces authentication
 before forwarding owner traffic. See [Site serving and routing](../docs/trd/site.md#serving-the-api).
 
-## Release-driven updater
+## Release Updater
 
-The optional user timer runs the updater every 15 minutes and follows release tags. The timer and the
-main-branch deploy share a host lock. Both verify the site and a synthetic gateway turn before accepting
-an update. The turn uses a temporary database and a deterministic model inside the deployed image.
+A user timer runs the updater every 15 minutes while updates are on. It takes published releases in order, tries each
+one on a copy of the data and then switches. It verifies the site and a synthetic gateway turn before it accepts the new
+version. The turn uses a temporary database and a deterministic model inside the deployed image. A release that asks for
+a step by hand waits for the owner. Standalone installations have
+[their own installer](../docs/INSTALL.md#automatic-updates) under the same updater.
 
-See [Deployment](../docs/trd/deployment.md) for installation, health checks, snapshots and rollback.
+See [Host Updater](../docs/trd/deployment.md#host-updater) for commands, holds and recovery.
 
 ## Requested web photos
 
