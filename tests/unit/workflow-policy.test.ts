@@ -852,6 +852,9 @@ describe('qa-deploy', () => {
       '1.9.0',
       '--require',
       required.join(),
+      // Together, the cases start the core too slowly on a GitHub machine, and the deploy then refuses it.
+      '--lanes',
+      '1',
       '--report'
     ])
   })
