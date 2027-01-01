@@ -12,11 +12,12 @@ Contents:
 1. [The loop](#the-loop)
 2. [Testing claims](#testing-claims)
 3. [Review record](#review-record)
-4. [Issues](#issues)
-5. [Naming](#naming)
-6. [What enforces what](#what-enforces-what)
-7. [Secrets](#secrets)
-8. [Setting it up](#setting-it-up)
+4. [History on main](#history-on-main)
+5. [Issues](#issues)
+6. [Naming](#naming)
+7. [What enforces what](#what-enforces-what)
+8. [Secrets](#secrets)
+9. [Setting it up](#setting-it-up)
 
 ## The Loop
 
@@ -143,6 +144,18 @@ A complete record. `facts` is the file that the `facts` command writes. A person
 The tool checks a record. It cannot prove who wrote the file, and GitHub does not run it as a required check. Until a
 separate trusted App reports it, this is a local hold, not server enforcement, and automatic merging stays off.
 
+## History on Main
+
+A rebase merge copies each commit of a pull request onto `main`, one by one, without a merge commit. So `main` reads as
+single commits, although they came through pull requests. It is not a sign of a direct push: the ruleset refuses those
+for everyone. Only the first repository commit and one graph refresh of 25 Nov 2026 have no pull request.
+
+- **Why rebase and not squash** (owner's decision, 1 Jan 2027): small commits make a fault easier to find, one part of a
+  pull request can be reverted alone, and the changelog gets a line for each feature and fix.
+- **From a commit to its pull request:** the commit's page on GitHub names it beside the branch. On the command line,
+  run `gh pr list --state merged --search <sha>`.
+- **One line for each pull request:** run `gh pr list --state merged --limit 100`.
+
 ## Issues
 
 Every issue has an assignee. Whoever opens it picks the right person; `.github/workflows/assign-issues.yml` only catches
@@ -222,7 +235,7 @@ The ruleset is what turns the workflows into merge gates. It is a repository set
   rule that GitHub does not enforce;
 - every review conversation resolved;
 - a rebase merge, the only method it allows, onto a linear history;
-- passing **check**, **site**, **scan**, **image**, **images-ok** and **PR header** checks. `deploy` is not
+- passing **check**, **site**, **scan**, **image**, **images-ok** and **PR header** checks. `qa-deploy` is not
   required: it runs only on a push to `main`.
 
 Commit messages are checked only by the local hook; no workflow lints them or the pull request title.
