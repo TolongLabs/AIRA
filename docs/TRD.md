@@ -2,8 +2,8 @@
 
 The canonical index of AIRA's technical contracts. Each subsystem has one module under `docs/trd/`.
 
-Status: draft 0.2, 17 Nov 2026. This is the draft contract for the revamped chatbot core, which is mostly
-built. [Traceability](trd/traceability.md) records what the code at this commit proves for each requirement.
+Status: the current contract for the chatbot core, last updated 2 Jan 2027.
+[Traceability](trd/traceability.md) records what the code proves for each requirement.
 
 ## At a Glance
 
