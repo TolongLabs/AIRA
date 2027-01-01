@@ -350,10 +350,10 @@ function parseFacebook(url: URL, host: string, unknown: boolean): SocialPostTarg
       // A bare share may name a post or a video; its redirect says which.
       return shareTarget('facebook', id, `https://www.facebook.com/share/${id}/`, `facebook:short:${id}`)
     }
-    // `/<page>/photos/[<slug or a.set>/]<id>` names the same photo as `?fbid=<id>`.
+    // `/<page>/photos/[<slug or a.set>/]<id>` names the same photo as `?fbid=<id>`. `albums` and `tagged` are lists.
     const photo = /^\/photo(?:\.php)?\/?$/.test(url.pathname)
       ? url.searchParams.get('fbid')
-      : url.pathname.match(/^\/[\w.-]+\/photos\/(?:[^/]+\/)?(\d+)\/?$/)?.[1]
+      : url.pathname.match(/^\/[\w.-]+\/photos\/(?!(?:albums|tagged)\/)(?:[^/]+\/)?(\d+)\/?$/)?.[1]
     if (photo && NUMERIC_ID.test(photo)) {
       return {
         ...target('facebook', photo, `https://www.facebook.com/photo/?fbid=${photo}`),

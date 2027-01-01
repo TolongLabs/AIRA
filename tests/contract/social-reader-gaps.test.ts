@@ -94,3 +94,21 @@ describe('a Lemon8 bot check (#719)', () => {
     expect(fetcher).toHaveBeenCalledOnce()
   })
 })
+
+describe('Facebook photo lists (#734)', () => {
+  it.each([
+    'https://www.facebook.com/examplepage/photos/albums/1234567890',
+    'https://www.facebook.com/examplepage/photos/albums/1234567890/',
+    'https://www.facebook.com/examplepage/photos/tagged/1234567890'
+  ])('does not read %s as a photo', (url) => {
+    expect(parseSocialPostUrl(url)).toBeNull()
+  })
+
+  it.each([
+    'https://www.facebook.com/examplepage/photos/a.123/456',
+    'https://www.facebook.com/examplepage/photos/a-slug/456',
+    'https://www.facebook.com/examplepage/photos/456'
+  ])('still reads %s as a photo', (url) => {
+    expect(parseSocialPostUrl(url)?.lookupKey).toBe('facebook:photo:456')
+  })
+})
