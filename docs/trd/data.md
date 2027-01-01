@@ -146,7 +146,7 @@ available operations still determine whether a platform can run. Setting a switc
 
 The dashboard uses the [state ownership matrix](dashboard-state.md) for scope, activation, audit and recovery.
 
-**Gap:** `model` and `features.proactive` are accepted and stored, but no core code reads them. Both are reserved and
+**Gap ([#766][gap-766]):** `model` and `features.proactive` are accepted and stored, but no core code reads them. Both are reserved and
 have no effect yet.
 
 Each optional chat feature is one `features.*` key. A tool or behaviour names the key that enables it.
@@ -231,3 +231,5 @@ validated WebP basenames, values are at most 300 UTF-16 units. Older packs omit 
 validated files in stickers/ and shows an empty description for an unannotated file. Publication adds the file
 and its description to the same staged pack revision before the journaled rename. The dashboard never uses a
 description to select a recipient or authorize delivery.
+
+[gap-766]: https://github.com/TolongLabs/AIRA/issues/766

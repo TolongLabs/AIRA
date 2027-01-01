@@ -219,7 +219,7 @@ assumes all three.
   No worker extends it. Nothing is "in progress" without a lease.
 - While the core runs, a lease past its time returns to `queued`. An attempt cut short by a crash or a restart counts,
   so a job that kills the process cannot retry for ever.
-- **Gap:** a lease given back at shutdown should not count as an attempt. Shutdown gives none back, so the interrupted
+- **Gap ([#764][gap-764]):** a lease given back at shutdown should not count as an attempt. Shutdown gives none back, so the interrupted
   attempt counts.
 - A research job survives one interrupted attempt, never a third start. When start-up finds a `running` research job
   at its second attempt, the job becomes `failed` with an internal failure record instead of returning to `queued`.
@@ -266,8 +266,8 @@ activation. The dashboard can read the bundled example pack and private data wit
 On SIGTERM the core stops admitting turns, lets running turns finish up to `shutdown.graceMs`, stops its jobs and
 closes the database. The next start returns leased jobs to the queue.
 
-- **Gap:** shutdown does not release leases. It also closes the database without waiting for a running memory job.
-- **Gap:** the container's stop grace period (30 s) is longer than `shutdown.graceMs`, but not than the whole shutdown.
+- **Gap ([#764][gap-764]):** shutdown does not release leases. It also closes the database without waiting for a running memory job.
+- **Gap ([#764][gap-764]):** the container's stop grace period (30 s) is longer than `shutdown.graceMs`, but not than the whole shutdown.
   Shutdown waits for a running research job, up to `research.deadlineMs`, so the runtime can kill the process before
   the database closes.
 
@@ -291,7 +291,7 @@ The host's storage pool has filled before, and the old system then failed to ope
 
 Free space is checked at start-up and every `storage.checkEveryMin` minutes.
 
-**Gap:** Warn should also pause media caching. The guard sets that flag, but nothing reads it: `cache/` is only emptied
+**Gap ([#766][gap-766]):** Warn should also pause media caching. The guard sets that flag, but nothing reads it: `cache/` is only emptied
 at each check. [Records](records.md#retention) says what the pruning pause keeps.
 
 ## Snapshots And The Off-Host Copy
@@ -386,7 +386,7 @@ and temporary repeat claims out of analytics exports.
 ## Embeddings And Search
 
 - Keyword recall uses SQLite's full-text index.
-- **Gap:** embeddings were to be stored as blobs in a side table and compared in process. The table exists, but
+- **Gap ([#766][gap-766]):** embeddings were to be stored as blobs in a side table and compared in process. The table exists, but
   nothing fills or reads it. [Memory](memory.md#item-model) has the detail.
 
 ## Tests
@@ -465,3 +465,6 @@ Before that job, a conflicting acknowledgement from an older writer cannot creat
 Retain the conflicted receipt only as a non-authoritative collision fence until normal pruning.
 
 For owned photo preparation, `tool_call.photo_failure_reason` is a nullable finite, redacted code.
+
+[gap-764]: https://github.com/TolongLabs/AIRA/issues/764
+[gap-766]: https://github.com/TolongLabs/AIRA/issues/766

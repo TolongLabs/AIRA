@@ -29,7 +29,7 @@ All memory is rows in `memory_item`.
   checks it. Comparison of values and quotes is NFKC, lower case, WhatsApp markup removed, blanks collapsed.
 - CHECK constraints reject an unknown `kind` or `status`, and an empty `value`.
 - Facts and summaries are found by full-text search. `media` is an allowed kind that nothing writes.
-- **Gap:** `episode` and `media` rows were to carry an embedding. The `memory_embedding` table exists, but nothing fills
+- **Gap ([#766][gap-766]):** `episode` and `media` rows were to carry an embedding. The `memory_embedding` table exists, but nothing fills
   or compares it.
 
 ## Scope
@@ -45,7 +45,7 @@ All memory is rows in `memory_item`.
 
 ## Write Path
 
-**Gap:** a standalone install has no passive memory and no judge. It builds no memory worker, so nothing is extracted,
+**Gap ([#768][gap-768]):** a standalone install has no passive memory and no judge. It builds no memory worker, so nothing is extracted,
 and `note` (`/remember`) is always refused. `recall`, `history_search`, `forget` and `lingo_note` are still there.
 
 ![Memory write path: an episode closes, is queued, admitted by the judge, extracted by the main model, checked, confirmed and applied in one transaction](../diagrams/memory-write-path.svg)
@@ -149,7 +149,7 @@ extracted either.
 
 ![Recall for one turn: pinned facts, notes, ranked facts and episode summaries within the token budget, plus the recall and history tools](../diagrams/memory-recall.svg)
 
-1. Pinned facts of this chat, about the chat itself or about the people present. **Gap:** no command or page pins a
+1. Pinned facts of this chat, about the chat itself or about the people present. **Gap ([#766][gap-766]):** no command or page pins a
    fact yet, so this step is always empty.
 2. The newest 10 notes, then facts matched by full-text rank (bm25) against the pending messages.
 3. Summaries from the same search. Facts and summaries share its 20 hits, and there is no similarity floor.
@@ -282,9 +282,9 @@ chat. Live context has its own switch: see [Data](data.md#setting-keys) for `fea
 - **Queued work is skipped.** The worker checks the switch before a job and again before it applies, and ends the job
   as skipped (`memory_off`).
 - **Off means nothing is recalled.** Recall returns no facts for the chat, and the prompt has no memory block.
-  **Gap:** `history_search` (`/history`) ignores the switch and still returns episode summaries with window messages.
+  **Gap ([#763][gap-763]):** `history_search` (`/history`) ignores the switch and still returns episode summaries with window messages.
 - **`note` (`/remember`) is refused** with the pack's refusal line, and `/help` leaves out `/remember` and `/recall`.
-  **Gap:** `lingo_note` ignores the switch and still stores words.
+  **Gap ([#763][gap-763]):** `lingo_note` ignores the switch and still stores words.
 - **Stored facts are kept, not used.** Turning memory off does not delete anything. The facts stay out of every
   prompt while the switch is off, and come back when it is turned on. `/forget` still works while it is off, so a
   member can remove a named fact either way. Deleting by switch would make a mistaken click lose data for good.
@@ -308,3 +308,7 @@ chat. Live context has its own switch: see [Data](data.md#setting-keys) for `fea
 `memory.pageMessages` is a chat setting from 5 to 50. `llm.main.model` is the model that extracts operations.
 `llm.monthlyBudgetUsd` pauses background work from 80 percent of the cap. Code paths are listed under [Write
 Path](#write-path), [Recall](#recall) and [Migration](#migration).
+
+[gap-763]: https://github.com/TolongLabs/AIRA/issues/763
+[gap-766]: https://github.com/TolongLabs/AIRA/issues/766
+[gap-768]: https://github.com/TolongLabs/AIRA/issues/768
