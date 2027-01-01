@@ -1325,7 +1325,7 @@ lingering, not Node.
 #### Standalone Installer
 
 `update install` takes the host installer's options: `--release`, `--image-id`, `--from`, `--record-url` and
-`--install`, or `--finish [--settle] --install`. It takes all of them, and installs only for the open attempt that
+`--install`, or `--finish [--settle] --install`, never a mix. It takes all of them, and installs only for the open attempt that
 `updater/auto.json` records for that version and image id. It writes `deploy-outcome.json` before it removes its journal: a commit
 as `committed`, and as `deployed` once the WhatsApp runtime has moved. It prints the same result line. These options,
 the line and the label are fixed between releases.
@@ -1333,7 +1333,8 @@ the line and the label are fixed between releases.
 It runs the [standalone update](#standalone-stable-update) on the given image id and never pulls `stable`. Under
 `deploy.lock`, the image that runs must be `--from`. Free space must cover the data that the backup copies plus 2 GiB;
 it is checked before the last wait for idle turns. Each pin must still name its recorded image id before a container is
-started from it.
+started from it. Before a pin is written, Docker must say what the name holds now: `No such image` for that name is the
+only proof that nothing does. Any other failure writes nothing.
 
 | What Happened                                                                   | Outcome                   |
 | ------------------------------------------------------------------------------- | ------------------------- |
@@ -1348,14 +1349,16 @@ started from it.
 The [outcome rules](#host-updater) then apply, so a rolled-back release is never tried again by itself, and its
 successor waits as a `gap`. `--finish` first recovers `update.json`, with the recovery of the standalone update. It then
 moves the WhatsApp runtime to the running image, and never pulls or switches forward. With `--settle` it only recovers.
-A finish whose result line is lost is read from `deploy-outcome.json`.
+A finish whose result line is lost is read from `deploy-outcome.json`. For a manual update's journal the updater saves
+that a recovery is under way, and clears the old outcome first, so that the finish it owes survives a kill.
 
 **Recovery proves before it changes.** These rules hold for `--finish` and for the recovery of `aira update`:
 
 - The journal's Compose project must list exactly this installation's `compose.yml`, or not be listed. Otherwise
   recovery refuses and keeps the journal.
-- A replacement that was cut short leaves two containers. When both belong to this project and folder and run the two
-  journalled image ids, the one that is not wanted is removed.
+- A replacement that was cut short leaves two containers. Only when the previous pin still names the journalled id, and
+  there is exactly one container of each journalled image, both of this project and folder, is the unwanted one removed.
+  Otherwise nothing is removed and the journal is kept.
 - A journalled candidate is completed only when its pin, its container, the manifest and `.env` all name it. `committed`
   is recorded before the journal goes.
 - While the separate photo capability is active, images are not switched. When nothing was switched, because `.env` and
@@ -1379,7 +1382,8 @@ the [guided start](guided-start.md) say it in one sentence: AIRA updates itself,
 stay unanswered, and `aira update off` turns it off.
 
 `aira update on` enrols an installation that has no updater, and resumes a paused one. Enrolment takes the running
-image: it needs both labels and a registry digest. That image becomes the first verifier, its tree is unpacked, and the
+image: it needs both labels and a registry digest.
+The manifest's user and group must be this account's. That image becomes the first verifier, its tree is unpacked, and the
 units are written. It is trusted as setup trusts it, through TLS and content digests.
 
 Without a systemd user manager, lingering, both labels or a registry digest, setup still finishes. It says in one
@@ -1388,21 +1392,24 @@ is refused by setup itself.
 
 Enrolment takes what the timer takes: a complete stable installation, no open journal, and a running image that the
 manifest names. It stays paused until the units and the verifier tag are in place, so a failure is never shown as on.
-An interrupted enrolment never fails a finished setup.
+A failed enrolment puts back the state that was there and takes back only what it made itself. An `updater/current` that
+is not its own link refuses. An interrupted enrolment never fails a finished setup.
 
-`aira update off` pauses, and recovery keeps running. It pauses also when the state cannot be read.
+`aira update off` pauses, and recovery keeps running. It pauses and succeeds also when the state is damaged. Only a
+whole `schemaVersion` above the known one is newer; anything else is damaged.
 
 `aira update remove` deletes the units, the verifier tag and what the updater wrote in `updater/`: its own files and the
-trees that carry its mark. Anything else stays, with a warning. It refuses without an enrolment, while data of the
+trees that carry its mark. Anything else stays, with a warning, temporary files
+of a write that was cut short included. It refuses without an enrolment, while data of the
 install lies inside that folder, and while an update, unfinished host work or a request is open; it names the command
 that settles it. It removes a unit only by the ownership rule of [notice units](#update-notices).
 
 #### Manual Updates and Messages
 
-`aira update` stays as before: it takes `stable` with no release check and no order, so it also passes a hold. In an
-enrolled stable install it holds `updater/auto.lock` and refuses with `update_running` while a run holds it. It first
+`aira update` stays as before: it takes `stable` with no release check and no order, so it also passes a hold. A stable
+install is enrolled when its updater state names a verifier or open work; a link alone proves nothing. There it holds `updater/auto.lock` and refuses with `update_running` while a run holds it. It first
 settles an open attempt, and refuses with `update_open` when that is not possible. When no image is left to settle
-with, it drops the attempt and takes over. A successful one ends unfinished host work. `apply` refuses
+with, because Docker says that both are absent, it records what the attempt made, drops it and takes over. A successful one ends unfinished host work. `apply` refuses
 `--accept-photo-loss`. A commit that the timer recovers from a manual update's journal, and whose WhatsApp runtime did
 not move, is kept as unfinished host work; its image does not become the verifier.
 
@@ -1417,8 +1424,8 @@ A rejected release stays the next link of the chain. When a newer release names 
 its rejected versions with the check, and the walk names the first successor that is not one of them. A host sends none.
 
 A stopped core, data inside `updater/` and a Docker that does not answer are recorded as the reason that
-`aira update status` and `aira status` show, until a run passes them. The state's schema is checked before a command
-does anything else.
+`aira update status` and `aira status` show, until a run passes them. Discovery, settlement and completion set and clear
+them alike. The state's schema is checked before a command does anything else, its lock file included.
 
 #### What the Updater Deletes
 
@@ -1434,8 +1441,10 @@ attempts included. It deletes nothing while an attempt, a journal or unfinished 
   adoption, finish entry, journal, hold or one of the two kept updates.
 
 Docker answers that a name is there, that it is not, or nothing certain. On an uncertain answer, or an `.env` that
-cannot be read, a run deletes nothing. A name that is confirmed gone leaves the record. Backups include the staging
-folder of a backup that was cut short. A deletion that did not happen is tried again on later runs.
+cannot be read, a run deletes nothing: everything is read before the first deletion. A run cleans up at most once. A
+name that is confirmed gone leaves the record. Backups include the staging folder of a backup that was cut short: a real
+folder named `.<backupId>.<8 characters>.staging`, as the backup makes it. An attempt that ends without a deployment has
+only its staging folders removed, without waiting for one. A deletion that did not happen is tried again on later runs.
 
 A pin alone does not free a pulled image, because its registry reference still holds it; the removal of that reference
 does. Removal is plain `docker image rm`, never forced. What a manual update made stays, and nothing is pruned by
