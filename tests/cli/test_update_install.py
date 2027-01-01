@@ -26,6 +26,7 @@ class Installer(unittest.TestCase):
         test_update.private(self.record, '{"tag": "v1.12.0", "version": "1.12.0"}')
         for obj, name, kw in [
             (update, "_docker_image_id", {"side_effect": self.pins.get}),
+            (update, "_image_absent", {"side_effect": lambda ref: ref not in self.pins}),
             (update, "_ensure_pin", {"side_effect": lambda image, pin: self.pins.setdefault(pin, image)}),
             (compose, "compose_stop", {"side_effect": self.stopping}),
             (compose, "compose_up", {"side_effect": self.up}),

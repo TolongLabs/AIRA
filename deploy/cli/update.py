@@ -213,10 +213,16 @@ def _ensure_pin(image_id: str, pin: str) -> None:
                                 "Run aira doctor, then retry the update.")
 
 
+def _image_absent(ref: str) -> bool:
+    """Docker says that there is no such image. A daemon that does not answer says nothing, so nothing is claimed."""
+    code, _, err = compose.run(["docker", "image", "inspect", "--format", "{{.Id}}", ref], timeout_s=10)
+    return code != 0 and "no such" in err.lower()
+
+
 def _pin(home: Path, image_id: str, pin: str, run: dict | None) -> None:
     """Pin an image, and record a pin that this installer makes: only those does the updater delete. It is on disk
     before the pin, so that a kill cannot leave one that nothing names. The marker stays what the updater wrote."""
-    if run is not None and _docker_image_id(pin) is None:
+    if run is not None and _image_absent(pin):
         run["made"]["pins"].append(pin)
         _write_outcome(home, "failed", "interrupted", run["made"])
     _ensure_pin(image_id, pin)
