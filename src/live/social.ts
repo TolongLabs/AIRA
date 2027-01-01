@@ -15,6 +15,32 @@ import type { SocialPostViewer } from '../social/viewer.js'
 
 // The social link check (docs/trd/harness.md#social-link-check): real posts, read by the real readers.
 
+/** The case types. Alerts repeat them, so they are fixed words and never text from a link or a post. */
+export const SOCIAL_CASE_TYPES = [
+  'text',
+  'photo',
+  'several-photos',
+  'carousel',
+  'quote',
+  'video',
+  'reel',
+  'videos',
+  'watch',
+  'embed',
+  'short',
+  'live',
+  'link',
+  'av',
+  'b23',
+  'post',
+  'pfbid',
+  'share',
+  't-link',
+  'threads.net',
+  'post-link',
+  'unavailable'
+] as const
+
 const EXPECTED = ['text', 'author', 'photos', 'video', 'duration', 'attachment'] as const
 
 export interface SocialCase {
@@ -30,7 +56,7 @@ export interface SocialCheckResult {
   platform: SocialPlatform
   type: string
   reader: string
-  result: 'pass' | 'fail' | 'gone' | 'skipped'
+  result: 'pass' | 'fail' | 'gone' | 'inconclusive' | 'skipped'
   reason: string
   ms: number
 }
@@ -47,7 +73,7 @@ const listSchema = z.strictObject({
     .array(
       z.strictObject({
         platform: z.enum(Object.keys(PLATFORM_NAME) as [SocialPlatform, ...SocialPlatform[]]),
-        type: z.string().trim().min(1),
+        type: z.enum(SOCIAL_CASE_TYPES),
         url: z.string(),
         expect: z.union([z.enum(['unavailable', 'not-found']), z.array(z.enum(EXPECTED)).min(1)]),
         paid: z.literal(true).optional()
@@ -146,8 +172,10 @@ async function checkOne(
   if (item.expect === 'unavailable' || item.expect === 'not-found') {
     if (lookup.status === 'found') return done('fail', 'read a post that does not exist')
     const reason = lookup.status === 'failed' ? lookup.reason : ''
-    const answered = item.expect === 'not-found' ? gone : !NO_ANSWER.has(reason)
-    return done(answered ? 'pass' : 'fail', why && !answered ? `${reason} (${why})` : reason)
+    if (gone) return done('pass', reason)
+    // A refusal, a bot check or a broken reader answers too, and says nothing about the post (ADR-0298).
+    const unclear = item.expect === 'unavailable' && !NO_ANSWER.has(reason)
+    return done(unclear ? 'inconclusive' : 'fail', why ? `${reason} (${why})` : reason)
   }
   if (lookup.status === 'found') {
     const absent = missing(item.expect, lookup.post, target, options.mirrors)
@@ -196,6 +224,6 @@ export function formatSocialResults(results: SocialCheckResult[]): string {
     '| --- | --- | --- | --- | --- | --- |',
     ...rows,
     '',
-    `${count('pass')} pass, ${count('fail')} fail, ${count('gone')} need a new link, ${count('skipped')} skipped`
+    `${count('pass')} pass, ${count('fail')} fail, ${count('gone')} need a new link, ${count('inconclusive')} inconclusive, ${count('skipped')} skipped`
   ].join('\n')
 }

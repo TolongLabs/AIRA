@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { loadSocialCases, parseSocialCases, runSocialCheck, type SocialCase } from '../../src/live/social.js'
+import {
+  formatSocialResults,
+  loadSocialCases,
+  parseSocialCases,
+  runSocialCheck,
+  type SocialCase
+} from '../../src/live/social.js'
 import type { SocialPost, SocialPostLookup } from '../../src/social/types.js'
 import type { SocialPostTarget } from '../../src/social/urls.js'
 
@@ -76,7 +82,15 @@ it('passes, fails and reports a missing post apart from a broken reader', async 
 
 it('wants a made-up post to fail with an answer', async () => {
   const made = x(5, { expect: 'unavailable' })
-  expect((await runSocialCheck([made], viewer(failed)))[0]!.result).toBe('pass')
+  for (const gone of ['missing_post', 'http_404', 'http_410']) {
+    expect((await runSocialCheck([made], viewer(failed, gone)))[0]!.result).toBe('pass')
+  }
+  // A refusal, a bot check or a broken extractor says nothing about the post.
+  for (const unclear of ['http_403', 'http_429', 'exit_1', 'no_post_data', 'gated']) {
+    const results = await runSocialCheck([made], viewer(failed, unclear))
+    expect(results[0]!.result).toBe('inconclusive')
+    expect(formatSocialResults(results)).toContain('0 pass, 0 fail, 0 need a new link, 1 inconclusive')
+  }
   expect((await runSocialCheck([made], viewer(post)))[0]!.result).toBe('fail')
   const slow = viewer((t) => ({ status: 'failed', platform: t.platform, reason: 'timeout' }))
   expect((await runSocialCheck([made], slow))[0]!.result).toBe('fail')
@@ -150,4 +164,11 @@ it('puts the case list in the image', () => {
   expect(readFileSync('deploy/Dockerfile', 'utf8')).toContain(
     'COPY --from=build /repo/live/social.yml ./live/social.yml'
   )
+})
+
+it('takes only a fixed word as a case type, because alerts repeat it', () => {
+  const list = (type: string) =>
+    `cases:\n  - { platform: x, type: '${type}', url: 'https://x.com/agency/status/1', expect: [text] }`
+  expect(parseSocialCases(list('text'), 'list')).toHaveLength(1)
+  expect(() => parseSocialCases(list('post 1234567890'), 'list')).toThrow('type')
 })
