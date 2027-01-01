@@ -282,6 +282,7 @@ export class SocialPostViewer {
     if (signal?.aborted) controller.abort()
     const timer = setTimeout(() => controller.abort(), lookupTimeoutMs)
     let resolvedCanonical: string | undefined
+    let shareTimedOut = false
     let resolution: Pick<SocialLookupTrace, 'redirectHops' | 'resolveMs'> = {}
     try {
       let resolved: SocialPostTarget | null = requested
@@ -289,9 +290,16 @@ export class SocialPostViewer {
         const started = this.now()
         let redirectHops = 0
         resolved = await untilAborted(
-          this.resolveShare(requested, controller.signal, (count) => {
-            redirectHops = count
-          }),
+          this.resolveShare(
+            requested,
+            controller.signal,
+            (count) => {
+              redirectHops = count
+            },
+            () => {
+              shareTimedOut = true
+            }
+          ),
           controller.signal,
           null
         )
@@ -303,9 +311,10 @@ export class SocialPostViewer {
         return { status: 'failed', reason: 'timeout' }
       }
       if (!resolved) {
-        this.logLookup(requested.platform, 'failed', [], 'redirect')
-        observe?.({ ...resolution, attempts: [], reason: 'redirect' })
-        return { status: 'failed', reason: 'redirect' }
+        const reason = shareTimedOut ? 'timeout' : 'redirect'
+        this.logLookup(requested.platform, 'failed', [], reason)
+        observe?.({ ...resolution, attempts: [], reason })
+        return { status: 'failed', reason }
       }
       if (resolved.canonicalUrl !== requested.canonicalUrl) resolvedCanonical = resolved.canonicalUrl
 
@@ -415,11 +424,12 @@ export class SocialPostViewer {
   private async resolveShare(
     share: SocialPostTarget,
     signal: AbortSignal,
-    onRedirect?: (count: number) => void
+    onRedirect?: (count: number) => void,
+    onTimeout?: () => void
   ): Promise<SocialPostTarget | null> {
     const cached = this.getCachedShare(share.lookupKey)
     if (cached) return cached
-    const resolved = await resolveShareLink(share, this.fetcher, signal, onRedirect)
+    const resolved = await resolveShareLink(share, this.fetcher, signal, onRedirect, onTimeout)
     if (resolved) this.setCachedShare(share.lookupKey, resolved)
     return resolved
   }

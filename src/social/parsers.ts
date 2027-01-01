@@ -201,7 +201,10 @@ export function parseVxTwitterResponse(payload: unknown, target: SocialPostTarge
   post.createdAt = date(tweet.date)
   // An article's title and preview are text. Its cover is never read as media.
   const article = object(tweet.article)
-  const about = [article.title, article.preview_text].map(string).filter(Boolean).join(' — ')
+  const about = [article.title, article.preview_text]
+    .map((part) => string(part).trim())
+    .filter(Boolean)
+    .join(' — ')
   post.text = capped([string(tweet.text), about && `Article: ${about}`].filter(Boolean).join(' '), maxTextChars)
   post.quotedText = capped(quote.text, maxTextChars)
   post.quotedAuthorHandle = string(quote.user_screen_name)

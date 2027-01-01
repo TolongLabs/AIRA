@@ -180,7 +180,7 @@ describe('SocialPostViewer on share links', () => {
       { fetcher, lookup: async () => ['8.8.8.8'], warn: vi.fn() }
     )
 
-    expect(await viewer.lookup(REDDIT_SHARE)).toEqual({ status: 'failed', platform: 'reddit', reason: 'redirect' })
+    expect(await viewer.lookup(REDDIT_SHARE)).toEqual({ status: 'failed', platform: 'reddit', reason: 'timeout' })
     expect(fetcher).toHaveBeenCalledOnce()
   }, 10000)
 

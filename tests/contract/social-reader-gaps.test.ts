@@ -43,6 +43,16 @@ describe('a pfbid link of a named page (#719)', () => {
     expect(parseFacebookPage(page(canonical), target, 1500)).toBeNull()
   })
 
+  it('finds the actor on a duplicate of the story, for a numeric owner', () => {
+    const numeric = parseSocialPostUrl('https://www.facebook.com/100000000000001/posts/pfbid0AbCdEf123')!
+    const bare = { ...story('111', 'The linked post'), actors: [] }
+    const html = page('https://www.facebook.com/ExamplePage/posts/111/').replace(
+      '<body>',
+      `<body><script type="application/json" data-sjs>${JSON.stringify({ node: bare })}</script>`
+    )
+    expect(parseFacebookPage(html, numeric, 1500)).toMatchObject({ text: 'The linked post' })
+  })
+
   it('waits up to eight seconds for the large page', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     const html = page('https://www.facebook.com/ExamplePage/posts/111/')
@@ -78,11 +88,16 @@ describe('a b23.tv share (#719)', () => {
     expect(await resolved).toMatchObject({ id: 'BV1xx411c7mD' })
   })
 
-  it('stops at its limit', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const resolved = resolveShareLink(share, answerAfter(6000))
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(await resolved).toBeNull()
+  it('ends a lookup that reaches its limit as timeout', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const lookup = viewer(answerAfter(6000)).lookup(share)
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(await lookup).toMatchObject({ status: 'failed', reason: 'timeout' })
+  })
+
+  it('ends a share with no redirect as redirect', async () => {
+    const lookup = viewer(async () => new Response('')).lookup(share)
+    expect(await lookup).toMatchObject({ status: 'failed', reason: 'redirect' })
   })
 })
 
@@ -101,7 +116,9 @@ describe('Facebook photo lists (#734)', () => {
   it.each([
     'https://www.facebook.com/examplepage/photos/albums/1234567890',
     'https://www.facebook.com/examplepage/photos/albums/1234567890/',
-    'https://www.facebook.com/examplepage/photos/tagged/1234567890'
+    'https://www.facebook.com/examplepage/photos/tagged/1234567890',
+    'https://www.facebook.com/examplepage/photos/Albums/1234567890',
+    'https://www.facebook.com/examplepage/photos/TAGGED/1234567890'
   ])('does not read %s as a photo', (url) => {
     expect(parseSocialPostUrl(url)).toBeNull()
   })
@@ -145,6 +162,12 @@ describe('X answers (#739)', () => {
     expect(post).toMatchObject({ imageUrl: null, photoUrls: [], attachments: [] })
   })
 
+  it('reads an article with a blank title without a dash', () => {
+    expect(vx({ article: { title: '  ', preview_text: 'It starts here' } }).text).toBe(
+      'Read this Article: It starts here'
+    )
+  })
+
   it('marks a repost and gives it its own cause', () => {
     expect(vx({ retweetURL: 'https://x.com/other/status/1' })).toMatchObject({ repost: true })
     expect(vx({}).repost).toBeUndefined()
@@ -181,5 +204,48 @@ describe('a removed Reddit post (#739)', () => {
     const lookup = await viewer(fetcher, { runExtractor }, { reddit: 'read' }).lookup(target)
     expect(lookup).toMatchObject({ status: 'failed', reason: 'missing_post' })
     expect(runExtractor).not.toHaveBeenCalled()
+  })
+})
+
+describe('an archive row of a Reddit post that is no longer up', () => {
+  const target = parseSocialPostUrl('https://www.reddit.com/r/example/comments/abc123/slug/')!
+  const row = {
+    id: 'abc123',
+    permalink: '/r/example/comments/abc123/slug/',
+    title: 'A title',
+    selftext: 'The body',
+    author: 'someone',
+    post_hint: 'image',
+    url: 'https://i.redd.it/abc123.jpg'
+  }
+  const restored = { removed_by_category: 'automod_filtered', _meta: { was_initially_deleted: true } }
+  const read = (change: Record<string, unknown>) => {
+    const fetcher = (async (input: unknown) =>
+      String(input).includes('arctic-shift')
+        ? Response.json({ data: [{ ...row, ...change }] })
+        : new Response('', { status: 429 })) as typeof fetch
+    return viewer(fetcher, {}, { reddit: 'read_and_group' }).lookup(target)
+  }
+
+  it.each([
+    ['deleted after it was archived', { _meta: { was_deleted_later: true, removal_type: 'deleted' } }],
+    ['restored and deleted later', { ...restored, _meta: { was_initially_deleted: true, was_deleted_later: true } }],
+    ['with a removal placeholder as its body', { selftext: '[ Removed by Reddit ]' }],
+    [
+      'with a longer placeholder as its title',
+      { title: '[ Removed by Reddit on account of violating the content policy. ]', selftext: '' }
+    ],
+    ['filtered and never restored', { removed_by_category: 'automod_filtered' }],
+    ['restored with no text to show for it', { ...restored, selftext: '' }],
+    ['restored after a moderator removal', { ...restored, removed_by_category: 'moderator' }]
+  ])('is missing when %s', async (_name, change) => {
+    expect(await read(change)).toEqual({ status: 'failed', platform: 'reddit', reason: 'missing_post' })
+  })
+
+  it.each([
+    ['the filter held and then approved', restored],
+    ['with only a removal type', { _meta: { removal_type: 'automod_filtered' } }]
+  ])('reads a post %s', async (_name, change) => {
+    expect(await read(change)).toMatchObject({ status: 'found', post: { text: 'The body' } })
   })
 })
