@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ModelError } from '../../src/models/types.js'
 import { ensureSubject, getChat } from '../../src/settings/chats.js'
 import { interruptRunningTurns } from '../../src/storage/recovery.js'
@@ -276,6 +276,44 @@ describe('a crashed command that another message follows', () => {
     const repeated = send('mid-1', '/help')
     expect(await newer).toContain('Model reply')
     expect(await repeated).toContain('Commands You Can Use Here')
+  })
+})
+
+describe('a cancellation whose write fails', () => {
+  it('still settles the waiting message and stops the running turn', async () => {
+    let signal: AbortSignal | undefined
+    const core = await startTestCore({
+      runner: {
+        async run(input) {
+          signal = input.signal
+          await new Promise((resolve) => input.signal.addEventListener('abort', resolve))
+          return runResult('late')
+        }
+      }
+    })
+    const chatId = core.activate(CHAT)
+    const ask = (mid: string) =>
+      core.turns.handle({
+        type: 'turn',
+        marker: { platform: 'whatsapp', kind: 'group', chat: CHAT, sender: 'test-member-alice', mid },
+        text: 'invented words',
+        earlier: '',
+        attachments: [],
+        stream: false,
+        includeUsage: false,
+        grantEpoch: 1
+      })
+    const running = ask('mid-1')
+    await vi.waitFor(() => expect(signal).toBeDefined())
+    const waiting = ask('mid-2')
+    const tx = vi.spyOn(core.storage, 'tx').mockImplementationOnce(() => {
+      throw new Error('invented disk fault')
+    })
+    core.turns.cancel(chatId)
+    tx.mockRestore()
+    expect((await waiting).content).toBe('')
+    expect(signal!.aborted).toBe(true)
+    await running
   })
 })
 
