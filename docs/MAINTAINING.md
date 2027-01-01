@@ -204,7 +204,7 @@ When a character pack needs a new mood or a mood needs new lines.
 
 Files: `src/character/schema.ts`, `src/character/loader.ts`, the pack's `moods.yml`.
 
-Check: `bun test src/character`.
+Check: `bun run test -- character`.
 
 Contract: [Prompt Engine](trd/prompt-engine.md).
 
@@ -219,7 +219,7 @@ When a mood needs a new expression image.
 
 Files: `src/character/schema.ts`, `src/character/loader.ts`, `src/character/webp.ts`.
 
-Check: `bun test src/character`.
+Check: `bun run test -- character stickers`.
 
 Contract: [Prompt Engine](trd/prompt-engine.md).
 
@@ -233,7 +233,7 @@ When a tool needs its own footer label.
 
 Files: `src/character/schema.ts`, `src/format/footer.ts`.
 
-Check: `bun test src/format`.
+Check: `bun run test -- tests/unit/footer.test.ts`.
 
 Contract: [Prompt Engine](trd/prompt-engine.md).
 
@@ -248,7 +248,7 @@ When replies should run shorter or longer.
 
 Files: `src/prompt/shape.ts`, `src/format/clean.ts`.
 
-Check: `bun test src/prompt src/format`.
+Check: `bun run test -- tests/unit/prompt.test.ts tests/unit/format.test.ts`.
 
 Contract: [Prompt Engine](trd/prompt-engine.md).
 
@@ -266,7 +266,7 @@ When a chat needs a capability no tool provides.
 
 Files: `src/tools/types.ts`, `src/tools/registry.ts`, `src/tools/core/index.ts`.
 
-Check: `bun test src/tools`.
+Check: `bun run test -- tests/contract/tools.test.ts tests/contract/core-tools.test.ts`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
@@ -283,7 +283,7 @@ When a slash word or its help line is wrong.
 
 Files: `src/tools/core/report.ts`, `src/tools/registry.ts`, `src/tools/core/describe.ts`.
 
-Check: `bun test src/tools`.
+Check: `bun run test -- tests/contract/tools.test.ts tests/contract/core-tools.test.ts`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
@@ -297,7 +297,7 @@ When a tool call needs more or less time.
 
 Files: `src/tools/registry.ts`, `config.yml`.
 
-Check: `bun test src/tools`.
+Check: `bun run test -- tests/contract/tools.test.ts`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
@@ -311,7 +311,7 @@ When the schedule sync warning fires.
 
 Files: `src/tools/core/reminders.ts`.
 
-Check: `bun test src/tools`.
+Check: `bun run test -- tests/contract/core-tools.test.ts`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
@@ -328,7 +328,7 @@ and the tool footer; off for proactive, voice, lessons and owner (`src/settings/
 
 Files: `src/tools/registry.ts`.
 
-Check: `bun test src/tools`.
+Check: `bun run test -- tests/contract/tools.test.ts`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
@@ -356,7 +356,7 @@ When tools must come from an outside server.
 
 Files: `src/tools/registry.ts`, `config.yml`.
 
-Check: `bun test src/tools`.
+Check: `bun run test -- tests/contract/mcp.test.ts`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
@@ -370,7 +370,7 @@ When a tool call fails before or during its run.
 
 Files: `src/tools/registry.ts`.
 
-Check: `bun test src/tools`.
+Check: `bun run test -- tests/contract/tools.test.ts`.
 
 Contract: [Tools And Commands](trd/tools.md).
 
@@ -561,7 +561,7 @@ When the harness needs a new scripted conversation.
 
 Files: `src/bench/run.ts`, `src/bench/chat.ts`.
 
-Check: `bun run test` (no dedicated bench test exists).
+Check: `bun run test -- tests/contract/bench.test.ts`.
 
 Contract: [Test Harness](trd/harness.md).
 
@@ -575,7 +575,7 @@ When records should live longer or shorter.
 
 Files: `src/records/retention.ts`.
 
-Check: `bun run test` (no dedicated retention test exists).
+Check: `bun run test -- tests/contract/records.test.ts tests/contract/archive.test.ts`.
 
 Contract: [Records](trd/records.md).
 
@@ -589,7 +589,7 @@ When members phrase yes or no in a way the offer misses.
 
 Files: `src/research/offer.ts`.
 
-Check: `bun run test` (no dedicated offer test exists).
+Check: `bun run test -- tests/contract/research.test.ts tests/contract/research-lifecycle.test.ts`.
 
 Contract: [Research And Reports](trd/research.md).
 
@@ -604,7 +604,7 @@ When research rows stay running past their lease.
 
 Files: `src/research/worker.ts`.
 
-Check: `bun run test` (no dedicated research worker test exists).
+Check: `bun run test -- research-lifecycle`.
 
 Contract: [Research And Reports](trd/research.md).
 
@@ -618,7 +618,7 @@ When rendered reports need a new look or option.
 
 Files: `src/render/types.ts`, `src/render/templates/report.typ`, `src/research/offer.ts`.
 
-Check: `bun run test` (no dedicated render test exists).
+Check: `bun run test -- render`.
 
 Contract: [Research And Reports](trd/research.md).
 
