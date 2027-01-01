@@ -503,10 +503,12 @@ aira update remove          # delete the updater; also run this before you remov
 Nothing is sent about an update: look at `aira update status` or `aira status`.
 
 AIRA installs each signed public release in order, after it waits for zero active turns, and backs up your data first.
-A release that fails is rolled back and not tried again, and the next one then waits for you. Updates also wait while
+A release that is rolled back, or whose switch was interrupted, is not tried again, and the next one then waits for you.
+A failure before the switch, such as a failed backup, is tried up to three times. Updates also wait while
 web photos are attached, and for a release that asks for a step by hand. It keeps the images and backups of its last two
 updates and deletes those of older ones. What a manual `aira update` made stays.
-The installed `aira` is not updated. When it is older than the updater it says so, and names the one to run.
+The installed `aira` is not updated. When the updater's state is newer than it understands, it says so and names the one
+to run.
 The [contract](trd/deployment.md#standalone-automatic-updates) has the details.
 
 ### Update Notices

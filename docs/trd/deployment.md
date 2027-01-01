@@ -1325,12 +1325,15 @@ lingering, not Node.
 #### Standalone Installer
 
 `update install` takes the host installer's options: `--release`, `--image-id`, `--from`, `--record-url` and
-`--install`, or `--finish [--settle] --install`. It writes `deploy-outcome.json` before it removes its journal: a commit
+`--install`, or `--finish [--settle] --install`. It takes all of them, and installs only for the open attempt that
+`updater/auto.json` records for that version and image id. It writes `deploy-outcome.json` before it removes its journal: a commit
 as `committed`, and as `deployed` once the WhatsApp runtime has moved. It prints the same result line. These options,
 the line and the label are fixed between releases.
 
 It runs the [standalone update](#standalone-stable-update) on the given image id and never pulls `stable`. Under
-`deploy.lock`, the image that runs must be `--from`. Free space must cover the data that the backup copies plus 2 GiB.
+`deploy.lock`, the image that runs must be `--from`. Free space must cover the data that the backup copies plus 2 GiB;
+it is checked before the last wait for idle turns. Each pin must still name its recorded image id before a container is
+started from it.
 
 | What Happened                                                                   | Outcome                   |
 | ------------------------------------------------------------------------------- | ------------------------- |
@@ -1345,8 +1348,20 @@ It runs the [standalone update](#standalone-stable-update) on the given image id
 The [outcome rules](#host-updater) then apply, so a rolled-back release is never tried again by itself, and its
 successor waits as a `gap`. `--finish` first recovers `update.json`, with the recovery of the standalone update. It then
 moves the WhatsApp runtime to the running image, and never pulls or switches forward. With `--settle` it only recovers.
-A runtime that needs a new bridge bundle downloads it after the commit, and WhatsApp stays off until the move
-completes.
+A finish whose result line is lost is read from `deploy-outcome.json`.
+
+**Recovery proves before it changes.** These rules hold for `--finish` and for the recovery of `aira update`:
+
+- The journal's Compose project must list exactly this installation's `compose.yml`, or not be listed. Otherwise
+  recovery refuses and keeps the journal.
+- A replacement that was cut short leaves two containers. When both belong to this project and folder and run the two
+  journalled image ids, the one that is not wanted is removed.
+- A journalled candidate is completed only when its pin, its container, the manifest and `.env` all name it. `committed`
+  is recorded before the journal goes.
+- While the separate photo capability is active, images are not switched. When nothing was switched, because `.env` and
+  the container are still the previous image, recovery starts that container again, so that the owner can revoke it.
+  A runtime that needs a new bridge bundle downloads it after the commit, and WhatsApp stays off until the move
+  completes.
 
 **A kill before the switch costs a try, not the release.** A home computer can be shut down at any moment. Before the
 installer starts, the updater records the outcome `failed`, reason `interrupted`. Just before the installer stops the
@@ -1371,19 +1386,37 @@ Without a systemd user manager, lingering, both labels or a registry digest, set
 sentence that updates stay manual, and why. `aira update on` refuses with the same reason. An unsupported architecture
 is refused by setup itself.
 
-`aira update off` pauses, and recovery keeps running. `aira update remove` deletes the units, the verifier tag and
-`updater/`. It refuses while an update is open. It removes a unit only by the ownership rule of
-[notice units](#update-notices).
+Enrolment takes what the timer takes: a complete stable installation, no open journal, and a running image that the
+manifest names. It stays paused until the units and the verifier tag are in place, so a failure is never shown as on.
+An interrupted enrolment never fails a finished setup.
+
+`aira update off` pauses, and recovery keeps running. It pauses also when the state cannot be read.
+
+`aira update remove` deletes the units, the verifier tag and what the updater wrote in `updater/`: its own files and the
+trees that carry its mark. Anything else stays, with a warning. It refuses without an enrolment, while data of the
+install lies inside that folder, and while an update, unfinished host work or a request is open; it names the command
+that settles it. It removes a unit only by the ownership rule of [notice units](#update-notices).
 
 #### Manual Updates and Messages
 
 `aira update` stays as before: it takes `stable` with no release check and no order, so it also passes a hold. In an
-enrolled install it holds `updater/auto.lock` and refuses with `update_running` while a run holds it. A successful one
-ends unfinished host work. `apply` refuses `--accept-photo-loss`.
+enrolled stable install it holds `updater/auto.lock` and refuses with `update_running` while a run holds it. It first
+settles an open attempt, and refuses with `update_open` when that is not possible. A successful one ends unfinished host
+work. `apply` refuses `--accept-photo-loss`. A commit that the timer recovers from a manual update's journal, and whose
+WhatsApp runtime did not move, is kept as unfinished host work; its image does not become the verifier.
 
 **Messages that arrive while AIRA switches are not counted, repeated or reported, and may stay unanswered.** Setup and
 `docs/INSTALL.md` say so. The switch starts only with zero active turns. Nothing is sent about an update. Its state is
 in `aira update status` and `aira status`.
+
+#### Rejected Releases and Failed Checks
+
+A rejected release stays the next link of the chain. When a newer release names it as predecessor, that successor is a
+`gap`, and `aira update status` names `aira update apply vX.Y.Z --accept-gap` for it.
+
+A stopped core, data inside `updater/` and a Docker that does not answer are recorded as the reason that
+`aira update status` and `aira status` show, until a run passes them. The state's schema is checked before a command
+does anything else.
 
 #### What the Updater Deletes
 
@@ -1398,6 +1431,10 @@ attempts included. It deletes nothing while an attempt, a journal or unfinished 
 - a reference whose image runs, is the verifier, is selected by `.env`, has a container, or is named by an open attempt,
   adoption, finish entry, journal, hold or one of the two kept updates.
 
+Docker answers that a name is there, that it is not, or nothing certain. On an uncertain answer, or an `.env` that
+cannot be read, a run deletes nothing. A name that is confirmed gone leaves the record. Backups include the staging
+folder of a backup that was cut short. A deletion that did not happen is tried again on later runs.
+
 A pin alone does not free a pulled image, because its registry reference still holds it; the removal of that reference
 does. Removal is plain `docker image rm`, never forced. What a manual update made stays, and nothing is pruned by
 pattern. A deletion that fails stays recorded for a later run and never fails the update.
@@ -1410,11 +1447,11 @@ knows, every `aira update` subcommand of the updater refuses with `updater_newer
 
 ### Update Notices
 
-The owner chooses manual updates or notices ([ADR-0265](../decisions/0265-offer-update-notices-that-only-the-cli-shows.md)).
-Manual is the default: with no `notices.json` in the install, only an explicit `check` sends a notice request, and
+An owner can opt in to notices ([ADR-0265](../decisions/0265-offer-update-notices-that-only-the-cli-shows.md)), also beside
+[automatic updates](#standalone-automatic-updates). Without the opt-in nothing is sent for notices: with no `notices.json` in the install, only an explicit `check` sends a notice request, and
 there is no schedule.
 Setup, a launcher upgrade and `aira update` never turn notices on. A notice never pulls, restarts, edits Hermes or sends
-a message. `aira update` stays the only command that switches the core.
+a message. A notice never switches the core.
 
 All commands are `aira update notices <action>`, with the usual `--json` envelope (field `notices`) and exit codes:
 
