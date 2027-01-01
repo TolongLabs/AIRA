@@ -931,6 +931,16 @@ class LostResultTests(unittest.TestCase):
         self.assertIsNone(host.state()["finish"])
 
 
+class RejectedQuestionTests(unittest.TestCase):
+    def test_i16_a_host_question_stays_as_released(self):
+        host = Host(self).enrolled()
+        state = host.state()
+        state["rejected"] = {"v1.10.0": "rolled_back"}
+        auto.save(host.home, state)
+        host.run()
+        self.assertNotIn("rejected", host.asked[0][1])
+
+
 class LockedFinishTests(unittest.TestCase):
     def test_a_locked_finish_costs_no_try(self):
         """With the installer of a standalone installation, whose own report the run reads."""

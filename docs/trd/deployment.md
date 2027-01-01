@@ -1412,7 +1412,8 @@ in `aira update status` and `aira status`.
 #### Rejected Releases and Failed Checks
 
 A rejected release stays the next link of the chain. When a newer release names it as predecessor, that successor is a
-`gap`, and `aira update status` names `aira update apply vX.Y.Z --accept-gap` for it.
+`gap`, and `aira update status` names `aira update apply vX.Y.Z --accept-gap` for it. A standalone installation sends
+its rejected versions with the check, and the walk names the first successor that is not one of them. A host sends none.
 
 A stopped core, data inside `updater/` and a Docker that does not answer are recorded as the reason that
 `aira update status` and `aira status` show, until a run passes them. The state's schema is checked before a command

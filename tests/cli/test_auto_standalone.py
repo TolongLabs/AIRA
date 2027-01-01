@@ -354,6 +354,20 @@ class DockerAnswerTests(unittest.TestCase):
             self.assertEqual(run["made"]["pins"], made)
 
 
+class RejectedSuccessorTests(unittest.TestCase):
+    def test_i16_sends_the_rejected_versions_with_the_check_unless_one_is_named(self):
+        host = Standalone(self).enrolled()
+        state = host.state()
+        state["rejected"] = {"v1.10.0": "rolled_back"}
+        auto.save(host.home, state)
+        host.run()
+        self.assertEqual(host.asked[0][1]["rejected"], ["v1.10.0"])
+        host.asked.clear()
+        auto._request(host.home, "apply", "v1.10.0")
+        host.run()
+        self.assertNotIn("rejected", host.asked[0][1])
+
+
 class RemoveTests(unittest.TestCase):
     def setUp(self):
         self.host = Standalone(self).enrolled()
