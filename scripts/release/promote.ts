@@ -285,7 +285,10 @@ function rehearsesByDigest(ci: string): boolean {
   const job = parse(ci)?.jobs?.['qa-deploy']
   if (![job?.needs].flat().includes('image-index') || job.if !== ON_MAIN) return false
   if (['continue-on-error', 'env', 'defaults'].some((key) => key in job)) return false
-  return [job.steps ?? []].flat().filter((step) => isDeepStrictEqual(step, REHEARSAL_STEP)).length === 1
+  const steps = [job.steps ?? []].flat()
+  // No other step may pass for it by its name, which an expression could also turn into `Rehearse …`.
+  const named = steps.filter((step) => /^Rehearse|\$\{\{/.test(String(step?.name ?? '')))
+  return named.length === 1 && isDeepStrictEqual(named[0], REHEARSAL_STEP)
 }
 
 export function createPromotion(ops: Ops, inputs: Inputs, deadline: number, legacy = LEGACY) {
@@ -379,7 +382,11 @@ export function createPromotion(ops: Ops, inputs: Inputs, deadline: number, lega
     if (owners.length !== 1 || run.status !== 'completed' || run.conclusion !== 'success' || !passed) fail(none)
     // The job names its rehearsal step after the baseline it used.
     const name = `Rehearse from ${from.version} ${from.digest}`
-    if (!last.every((job) => job.steps.some((step) => step.name === name && step.conclusion === 'success')))
+    const rehearsed = (job: CiJob) => {
+      const [step, ...others] = job.steps.filter((step) => step.name.startsWith('Rehearse from '))
+      return !others.length && step?.name === name && step.conclusion === 'success'
+    }
+    if (!last.every(rehearsed))
       fail(`qa-deploy of CI run ${run.id} did not rehearse from ${from.version} ${from.digest}, the predecessor`)
     return { run: run.id, attempt: built }
   }

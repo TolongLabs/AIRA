@@ -564,10 +564,12 @@ describe('arguments', () => {
       install: '/srv/aira',
       finish: false,
       recover: true,
+      settle: false,
       acceptPhotoLoss: true
     })
     expect(parseArgs(base)).toMatchObject({ recover: false, acceptPhotoLoss: false })
     expect(parseArgs(['--finish', '--install', '/srv/aira'])).toMatchObject({ finish: true, release: '' })
+    expect(parseArgs(['--finish', '--settle'])).toMatchObject({ finish: true, settle: true })
   })
 
   it.each(['--release', '--image-id', '--from', '--record-url'])('requires %s', (name) => {
@@ -641,6 +643,13 @@ describe('a release on the host', () => {
     expect(fake.calls.filter((call) => /^(stage|create|start)/.test(call))).toEqual([])
   })
 
+  it('provisions nothing on a repair either when the core the updater saw is gone', async () => {
+    const fake = createFake({ state: 'absent', dbBytes: 0 })
+    const result = await fake.run({ from: PREVIOUS_IMAGE, recover: true })
+    expect(result).toMatchObject({ action: 'deferred', reason: 'service_not_stopped' })
+    expect(fake.calls.filter((call) => /^(stage|create|start)/.test(call))).toEqual([])
+  })
+
   it.each([
     ['deployed', {}],
     ['rolled_back', { newReadyMs: Number.POSITIVE_INFINITY }],
@@ -671,6 +680,21 @@ describe('a release on the host', () => {
     const calls = fake.calls.slice(before)
     expect(calls.filter((call) => /^(stage|kill|create|start|prune|targetCurrent)/.test(call))).toEqual([])
     expect(outcome(fake.installDir)).toMatchObject({ action: 'deployed' })
+  })
+
+  it('settles only, and leaves the host work to the release, when asked', async () => {
+    const fake = createFake()
+    fake.ops.hostFiles.install = async () => {
+      throw new Error('disk full')
+    }
+    await fake.run()
+    let installed = 0
+    fake.ops.hostFiles.install = async () => {
+      installed += 1
+    }
+    expect((await fake.run({ finish: true, settle: true })).action).toBe('recovered')
+    expect(installed).toBe(0)
+    expect(outcome(fake.installDir)).toMatchObject({ action: 'deployed_host_files_failed' })
   })
 
   it('keeps the recorded rollback when a finish has nothing to do', async () => {

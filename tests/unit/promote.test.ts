@@ -1025,7 +1025,16 @@ describe('the qa-deploy job at the release commit', () => {
     ['a disabled step', named, `if: false\n        ${named}`],
     ['a job that may fail', '    needs:', '    continue-on-error: true\n    needs:'],
     ['a disabled job', /\n {4}if: .*\n/, '\n    if: false\n'],
-    ['no qa-deploy job', '  qa-deploy:', '  other:']
+    ['no qa-deploy job', '  qa-deploy:', '  other:'],
+    ...[
+      'Rehearse from 1.8.0 sha256:0',
+      'Rehearse from ${{ steps.baseline.outputs.version }}',
+      "${{ 'Rehearse' }} from 1.8.0"
+    ].map((name): [string, string | RegExp, string] => [
+      `a second step named ${name}`,
+      '      - name: Pull both',
+      `      - name: ${JSON.stringify(name)}\n        run: 'true'\n      - name: Pull both`
+    ])
   ])('stops for %s', (_, from, to) => stops(changed(from, to)))
 })
 
@@ -1616,6 +1625,18 @@ describe('the rehearsal that counts', () => {
       expect(() => w.run()).toThrow(/qa-deploy/)
       expect(w.state.writes).toEqual([])
     }
+  })
+
+  it.each<[string, string[]]>([
+    ['only another', [OTHER_BASE, OTHER_BASE]],
+    ['the right one and another', [REHEARSED, OTHER_BASE]],
+    ['another and then the right one', [OTHER_BASE, REHEARSED]],
+    ['the right one twice', [REHEARSED, REHEARSED]]
+  ])('has exactly one rehearsal step, not %s', (_, names) => {
+    const both = { ...rehearsed(1, 30), steps: names.map((name) => ({ name, conclusion: 'success' })) }
+    const w = attempt(both)
+    expect(() => w.run()).toThrow(/did not rehearse from 1\.8\.0/)
+    expect(w.state.writes).toEqual([])
   })
 
   it('reads a copied job by the time it really ran', () => {

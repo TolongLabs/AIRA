@@ -179,6 +179,22 @@ describe('finding the next release', () => {
     })
   })
 
+  it('caches only the fields it reads, also those handed back to it', async () => {
+    const operator = { manual: [], afterwards: [], extra: 'x' }
+    const predecessor = { version: '1.9.0', digest: digest(1), extra: 'x' }
+    const records = [record(11), record(10, { operator, predecessor })]
+    const kept = { predecessor: { version: '1.9.0', digest: digest(1) }, operator: { manual: [], afterwards: [] } }
+    const found = await find({ installed: at(9) }, world({ records }).deps)
+    expect(found.records![digest(2)]).toMatchObject(kept)
+    expect(found.records![digest(2)]!.predecessor).not.toHaveProperty('extra')
+    expect(found.records![digest(2)]!.operator).not.toHaveProperty('extra')
+    const handed = { [digest(7)]: record(9, { predecessor, operator, padding: 'x' }) }
+    const again = await find({ installed: at(9), records: handed }, world({ records }).deps)
+    expect(again.records![digest(7)]!.predecessor).not.toHaveProperty('extra')
+    expect(again.records![digest(7)]!.operator).not.toHaveProperty('extra')
+    expect(again.records![digest(7)]).not.toHaveProperty('padding')
+  })
+
   it('keeps what it saw when it ends pending', async () => {
     const { deps } = world({
       records: chain(),
