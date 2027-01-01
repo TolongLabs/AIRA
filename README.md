@@ -94,7 +94,8 @@
 
 ## About The Project
 
-AIRA replies to WhatsApp DMs and small groups through the Hermes Agent gateway on a private Linux host.
+AIRA replies to WhatsApp DMs and small groups from a private Linux host, through its own WhatsApp connection (text only)
+or your Hermes Agent gateway.
 Each chat has **one character pack and its own settings**.
 
 Code, not prompt wording, handles voice, mood and WhatsApp formatting. **One agent loop, one tool set and one voice** apply across models.
@@ -217,10 +218,12 @@ Character Studio previews draft mood openers; the [developer simulator](#try-the
   <img src="docs/diagrams/system-overview.svg" alt="WhatsApp messages flow through Hermes to the core, its tools, the models and the chat-scoped database" width="100%" />
 </p>
 
-1. **Receive.** Hermes passes the message to the core, which checks the chat and sender.
+The diagram shows the Hermes route.
+
+1. **Receive.** Hermes or AIRA's own WhatsApp runtime passes the message to the core, which checks the chat and sender.
 2. **Resolve.** Load the character and nearest settings override.
 3. **Run.** Build the prompt, run permitted tools, format the reply and record it in SQLite.
-4. **Return.** Hermes replies to the same chat. Legacy owner messages use confirmed submissions with stable IDs.
+4. **Return.** The reply goes back to the same chat. Legacy owner messages use confirmed submissions with stable IDs.
 
 [`docs/trd/system.md`](docs/trd/system.md#one-turn) explains each step.
 
@@ -230,19 +233,24 @@ Character Studio previews draft mood openers; the [developer simulator](#try-the
 
 ### Features
 
-| Feature                    | What A Chat Gets                                                     |
-| -------------------------- | -------------------------------------------------------------------- |
-| **One Character Per Chat** | Identity, speech, moods, error lines and optional stickers           |
-| **Per-Chat Settings**      | Global, chat-type and chat overrides; nearest wins                   |
-| **Mood And Reply Shape**   | Rule-based mood detection and reply shaping without model cost       |
-| **WhatsApp Formatting**    | Cleaned WhatsApp markup and bubble splitting                         |
-| **Tools And Commands**     | One model/slash-command registry, timeouts and receipts              |
-| **Memory That Holds**      | Chat-scoped facts, episodes and media; fail-closed memory admission  |
-| **Media And Social Posts** | Bounded media watching; social-link intake in legacy mode            |
-| **Research And Documents** | Background research and PDF/document generation                      |
-| **Model Fallback**         | Shared runner, bounded retries and monthly spend cap                 |
-| **Records And A Harness**  | Turn/failure records, replay, simulators and benchmarks              |
-| **Owner Dashboard**        | Private console for chats, models, characters and supported routines |
+| Feature                    | What A Chat Gets                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------- |
+| **One Character Per Chat** | Identity, speech, moods, error lines and optional stickers                          |
+| **Per-Chat Settings**      | Global, chat-type and chat overrides; nearest wins                                  |
+| **Mood And Reply Shape**   | Rule-based mood; reply length and effort follow the question; optional judge model  |
+| **WhatsApp Formatting**    | Cleaned WhatsApp markup and bubble splitting                                        |
+| **Tools And Commands**     | One model/slash-command registry, timeouts and receipts                             |
+| **Memory That Holds**      | Chat-scoped facts, episodes and media; fail-closed memory admission                 |
+| **Media And Social Posts** | Bounded media watching; social-link intake in legacy mode                           |
+| **Research And Documents** | Background research and PDF/document generation                                     |
+| **Model Fallback**         | Shared runner, bounded retries and monthly spend cap                                |
+| **Records And A Harness**  | Turn/failure records, replay, simulators and benchmarks                             |
+| **Owner Dashboard**        | Private console for chats, models, characters and supported routines                |
+| **Guided Setup**           | `aira start` leads to a first reply; `aira login` signs you in                      |
+| **WhatsApp Connection**    | AIRA's own link on a spare number, text only; or your Hermes gateway                |
+| **Access Requests**        | Own connection only: unknown people and groups wait for your approval               |
+| **Coding Agents**          | Agent messages in WhatsApp; needs an attached Hermes gateway                        |
+| **Automatic Updates**      | Signed releases install by themselves ([limits](docs/INSTALL.md#automatic-updates)) |
 
 See [`docs/PRD.md`](docs/PRD.md#functional-requirements) and [`docs/trd/traceability.md`](docs/trd/traceability.md)
 for requirement status. Features differ by mode; standalone uses explicitly negotiated capabilities.
@@ -258,7 +266,7 @@ for requirement status. Features differ by mode; standalone uses explicitly nego
 | Item         | Value                                                                     |
 | ------------ | ------------------------------------------------------------------------- |
 | Core         | TypeScript service on Node 24                                             |
-| Transport    | Host Hermes; legacy or pinned standalone adapter                          |
+| Transport    | Managed WhatsApp runtime, or host Hermes (legacy or pinned adapter)       |
 | Attach Point | Legacy OpenAI-compatible API; authenticated standalone loopback transport |
 | Store        | Core-owned SQLite file on mounted volume                                  |
 | Model Loop   | Google ADK API runner; legacy `claude` subscription runner                |
@@ -281,6 +289,10 @@ AIRA/
 ├── prompts/             shared prompt blocks
 ├── src/                 the core service
 │   ├── gateway/             legacy and standalone transports
+│   ├── whatsapp/            managed WhatsApp link
+│   ├── whatsapp-runtime/    managed WhatsApp runtime process
+│   ├── access/              access requests and approvals
+│   ├── agents/              Agents MCP for coding agents
 │   ├── turn/                turn context, admission, pipeline
 │   ├── character/           pack schema, loader, validator
 │   ├── prompt/              block assembly, mood detection, reply shape
@@ -299,6 +311,8 @@ AIRA/
 │   ├── storage/             database, migrations
 │   ├── config/              `config.yml` schema and loader
 │   ├── migration/           legacy imports
+│   ├── bench/               benchmark code
+│   ├── live/                live check code
 │   └── api/                 site API
 ├── site/                owner dashboard
 ├── tests/               test suites
@@ -327,8 +341,8 @@ AIRA/
 | Owner Dashboard | React 19, Vite 7, Tailwind CSS 4, Radix UI               |
 | Tests           | Vitest, Playwright                                       |
 | Tooling         | Biome, Prettier, Husky, commitlint, gitleaks, Dependabot |
-| Deployment      | Container; legacy CI or standalone stable                |
-| Off-Host Backup | Encrypted restic, at most 15 minutes old                 |
+| Deployment      | Container; signed releases installed by an updater       |
+| Off-Host Backup | Optional on host-managed installs: encrypted restic      |
 
 <p align="right"><a href="#readme-top">&uarr;</a></p>
 
@@ -339,7 +353,8 @@ AIRA/
 ## Getting Started
 
 Standalone installation, available from [v1.6.0](https://github.com/TolongLabs/AIRA/releases/tag/v1.6.0), opens
-the private dashboard before a model or WhatsApp account is connected. Legacy installations are unchanged.
+the private dashboard before a model or WhatsApp account is connected. A host-managed installation is
+[enrolled once](docs/releases/1.10.0.md#enrol-a-host-managed-installation), then updates itself.
 
 <a id="prerequisites"></a>
 
@@ -356,13 +371,18 @@ No host Node.js, Bun, model key, Hermes or registry login is needed for setup.
 ### Quick Setup
 
 ```sh
-git clone --branch v1.9.0 https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.11.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
 
 Setup pulls the public `stable` image, selects free loopback ports and prints the dashboard URL. The service
 resumes with Docker unless deliberately stopped. Use `./aira` or the printed owner-only launcher.
+
+To be guided from installation to a first reply, run `./aira start` in place of `./aira setup`. See
+[Guided Start](docs/INSTALL.md#guided-start).
+
+Automatic updates need a release after v1.11.0. See [Automatic Updates](docs/INSTALL.md#automatic-updates).
 
 > **Never Commit `.env`, A Real Character Pack, Or Real Chat Data.** Only the fictional `example` pack belongs in
 > `characters/`.
@@ -375,13 +395,18 @@ resumes with Docker unless deliberately stopped. Use `./aira` or the printed own
    in place of `<user>@<host>`, brackets included, and run it on your laptop. Keep it open, and open
    `http://127.0.0.1:9890/overview` there instead of the printed URL. If laptop port 9890 is busy, change the first
    port in the command and use the same port in the URL.
-2. Run `./aira dashboard --show-token` in an interactive owner terminal. Paste the token into the sign-in form and
-   select **Save token**. Do not share it.
-3. Follow the Overview tasks: save and apply a main model in **System Settings**. The fictional **Example** pack
+2. Run `./aira dashboard --show-token` in an interactive owner terminal. Paste the token into the sign-in bar and
+   select **Sign in**. Do not share it.
+3. Follow the Overview tasks: save and apply a main model in **System → Host Settings**. The fictional **Example** pack
    is ready in Character Studio. Dashboard readiness does not mean chatbot readiness.
-4. With exact supported [Hermes v0.23.4](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.4)
-   and an independent profile, review `./aira attach-hermes --profile default --dry-run` before `--apply`.
-   Substitute the selected profile if needed.
+4. Choose one WhatsApp route, never both:
+   - **AIRA's own connection** (spare number, text only): read `./aira whatsapp prepare --dry-run`, then run it with
+     `--apply`. WhatsApp can restrict automated accounts. See
+     [Link a WhatsApp Number](docs/INSTALL.md#link-a-whatsapp-number).
+   - **Your Hermes gateway** (exactly
+     [v0.23.4](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.4), independent profile): review
+     `./aira attach-hermes --profile default --dry-run` before `--apply`. See
+     [Attach Hermes](docs/INSTALL.md#attach-hermes-deliberately).
 
 | Need                         | Command                            |
 | ---------------------------- | ---------------------------------- |
@@ -392,7 +417,7 @@ resumes with Docker unless deliberately stopped. Use `./aira` or the printed own
 | Restore a verified copy      | `aira restore --help`              |
 
 The [installation and troubleshooting guide](docs/INSTALL.md) covers attachment, CLI flags, recovery and
-capability evidence. Synthetic verification did not test real pairing or delivery. Legacy discovery commands
+capability evidence. Synthetic Hermes verification did not test real pairing or delivery. Legacy discovery commands
 do not restart or migrate existing installations.
 
 <a id="try-the-simulator"></a>
