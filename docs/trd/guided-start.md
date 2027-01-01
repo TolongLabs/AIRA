@@ -21,7 +21,10 @@ Contents:
   no cleanup, and a repeated run repeats no finished step.
 - **Consent per Change.** Only two steps change the computer: the installation and the WhatsApp runtime. Each shows its
   plan first and changes nothing until the owner chooses it. The first highlighted choice of a plan never is the one
-  that changes something. Starting is no consent to updates, and the plan says that AIRA does not update itself.
+  that changes something. The plan says in one sentence whether AIRA updates itself, that a message sent during an
+  update may stay unanswered, and the command that turns it off
+  ([Standalone Automatic Updates](deployment.md#standalone-automatic-updates)). `--no-auto-update` leaves a new
+  installation manual.
 - **What Was Shown Is What Is Applied.** The installation plan binds the directory, the installation's identity, the
   image and both ports. The setup applies exactly these, and compares them under the deployment lock before it uses
   them. When one differs, also a port that setup would retry because another program took it, the command says that the
