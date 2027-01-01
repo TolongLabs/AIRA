@@ -599,6 +599,8 @@ async function provision(run: Run): Promise<DeployHostResult> {
     const kept = await removeProvision(run, switched)
     if (kept) return commit(run, switched, kept, async () => {})
   } catch (err) {
+    // A core may have answered while its save failed. The next run must not remove it.
+    if (switched.live) await writeJournal(config.installDir, switched).catch(() => {})
     await ops.alert(`The failed provisioning was not removed: ${errorMessage(err)}`)
     return end(run, 'rollback_failed', 'provision_failed')
   }

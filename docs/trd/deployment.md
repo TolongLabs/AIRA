@@ -1236,7 +1236,8 @@ With no container and no database, there is nothing to protect. Install the file
 version and check it. The data folder that Compose resolves must hold no database, else the run ends as
 `unsafe_install`, and the image it resolves must be the staged one. If the process dies, the next run adopts a running container of the recorded image once it
 answers ready. One that never answers is left, as `rollback_failed`. It is never killed. A dead run that left no running
-container is cleaned up: its containers and files are removed, and nothing is started.
+container is cleaned up: its containers and files are removed, and nothing is started. A core that answers while the
+failed run is cleaned up is kept. When the save of its id fails, it is made once more before the run ends.
 
 ### Deploy Limits
 
