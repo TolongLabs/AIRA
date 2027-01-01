@@ -479,11 +479,12 @@ Concurrent consumers of an identical lookup share the pending work, as rule 5 of
   (`/share/v/<id>`, `/share/r/<id>`, `/reel/<id>`, `/watch?v=<id>`, `/<page>/videos/<id>`, `fb.watch/<id>`) and its
   post links (`/share/p/<id>`, `/groups/<group>/permalink/<id>`, `/groups/<group>/posts/<id>`, `/<page>/posts/<id>`,
   `/permalink.php?story_fbid=<id>`). It takes photo links (`/photo/?fbid=<id>`, `/photo.php?fbid=<id>`, and on
-  official hosts `/<page>/photos/<id>` with an optional slug or album part before the id). Strict direct-post path shapes can also match on an unknown host, with
-  YouTube limited to official hosts. Facebook requires a long numeric id or a `pfbid` post id. An Instagram
-  `/p/<id>` match needs a hostname containing `insta`. Link extraction strips matched WhatsApp formatting marks
-  around a link and preserves unwrapped identifiers.
-  See [Redirects And Safe Fetching](#redirects-and-safe-fetching) for supported official paths.
+  official hosts `/<page>/photos/<id>` with an optional slug or album part before the id).
+  `/<page>/photos/albums/<n>` and `/<page>/photos/tagged/<n>` are lists, not photos, and are unsupported links. Strict
+  direct-post path shapes can also match on an unknown host, with YouTube limited to official hosts. Facebook requires a
+  long numeric id or a `pfbid` post id. An Instagram `/p/<id>` match needs a hostname containing `insta`. Link
+  extraction strips matched WhatsApp formatting marks around a link and preserves unwrapped identifiers. See [Redirects
+  And Safe Fetching](#redirects-and-safe-fetching) for supported official paths.
 
 A post link in a member's message is read
 at intake instead of through `read_post`, with its media watched ([Post Links](#post-links)). A repeat read of that URL or a
@@ -518,6 +519,13 @@ search results must respect host exclusions before retrieving or passing content
   without an `id_str` is a link card's picture or player, not the post's media, and is not read. A GIF and the media of
   a quoted or reposted post are never attached. Both services receive the post id
   ([ADR-0273](../decisions/0273-read-x-posts-through-vxtwitter-second.md)).
+  vxTwitter gives one MP4 for a video, the highest bitrate, and no smaller variant. AIRA uses that address and builds
+  no other, so a large video goes through the [autofetch](#autofetch) byte limits and compression. An article's title
+  and preview text join the post text after the label `Article:`, as untrusted context. Its cover is never media.
+  A repost keeps its text, but its media is not the linked post's own and autofetch records `repost`. An HTTP 404 or
+  410 from vxTwitter says the post is gone, and that reason replaces an earlier timeout. Any other answer, including
+  its HTTP 200 error page, says nothing about the post
+  ([ADR-0296](../decisions/0296-give-the-plain-reason-a-post-sends-nothing.md)).
   Bluesky through its public API after handle-to-DID
   resolution (video comes from the author's data server when found), and Threads through its logged-out page, which
   holds only the first batch of replies. That page gets twice the HTTP limit up to five seconds, keeping a larger
@@ -550,13 +558,19 @@ search results must respect host exclusions before retrieving or passing content
   through its RSS feed first. A feed with no video is returned without calling yt-dlp. A 403 stops every later reader,
   because the post can be private. A 429 stops yt-dlp, which would ask Reddit again, but still allows the archive when
   its [mirror](#platform-mirrors-and-readers) is on
-  ([ADR-0274](../decisions/0274-read-the-reddit-archive-after-a-rate-limit.md)).
+  ([ADR-0274](../decisions/0274-read-the-reddit-archive-after-a-rate-limit.md)). When the archive marks the linked post
+  removed or deleted, its content is not read, yt-dlp does not run, and a failed lookup records `missing_post` instead
+  of the feed's refusal ([ADR-0296](../decisions/0296-give-the-plain-reason-a-post-sends-nothing.md)).
   A Facebook post link is read from its logged-out page:
   the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when the page holds
   no post, or the post is a video, yt-dlp reads it. A photo link with no matching story is read from the page's
   objects whose id equals the linked id: the largest `image` of its `Photo`, the caption, the date, and the
   photo owner's name, or else the name of the actor whose id equals the owner's. A `pfbid` link names its story by the
-  page's own canonical numeric post id, accepted only when the story's actor id also equals the link's numeric owner id.
+  page's own canonical numeric post id. The link's owner must be proven: a numeric owner equals the story's actor id,
+  and a page name equals the page name in the canonical `/<page>/posts/<id>` address, ignoring case. No other story of
+  the page is ever returned. Such a page can be about 13 MB, so its read gets four times the HTTP limit up to eight
+  seconds, keeping a larger configured limit if set, within the lookup deadline
+  ([ADR-0295](../decisions/0295-read-named-page-pfbid-links-and-record-a-bot-check.md)).
   A page whose canonical address is a group's `/about/` is a private group and fails as `gated`, and yt-dlp is not
   tried. A page's head tags (Instagram
   `og:` metadata, the Facebook canonical link) are read from the head a browser would build, parsed by parse5
@@ -592,14 +606,16 @@ partial result. Only a first-party API can stop the chain on a confirmed private
 Official direct paths include Reddit comment permalinks, TikTok photos, Threads posts with or without an account,
 Facebook stories and photos, Instagram TV, YouTube live and embeds, and X web-status links. Official short
 links from Reddit, TikTok, Bilibili, Facebook and Instagram use a shared guarded resolver. It allows up to two
-manual redirects within the platform and 1,500 ms total. Successful resolutions use a bounded TTL cache. The viewer reuses the resolved post key for shares and direct links.
-Reddit media CDN addresses do not name posts. A failed intake blocks equivalent post and timestamp spellings
-in the same turn using the same identity as a successful reading.
-Threads keeps its existing one-hop guarded page lookup. The final address must parse as a post on the same platform.
-TikTok and Reddit desktop, mobile and app share links for the same post converge on its canonical lookup key.
-A share token remains provisional until the guarded resolver verifies a direct post URL. The resolved identity
-is used for viewer lookup and for deduplication of eligible group fetches. URL recognition and resolution grant
-no media capability.
+manual redirects within the platform and 1,500 ms total. RedNote has 8,000 ms, and `b23.tv` has 5,000 ms because a
+cold name lookup alone can take about 4 s
+([ADR-0295](../decisions/0295-read-named-page-pfbid-links-and-record-a-bot-check.md)). The lookup deadline still
+applies. Successful resolutions use a bounded TTL cache. The viewer reuses the resolved post key for shares and direct
+links. Reddit media CDN addresses do not name posts. A failed intake blocks equivalent post and timestamp spellings in
+the same turn using the same identity as a successful reading. Threads keeps its existing one-hop guarded page lookup.
+The final address must parse as a post on the same platform. TikTok and Reddit desktop, mobile and app share links for
+the same post converge on its canonical lookup key. A share token remains provisional until the guarded resolver
+verifies a direct post URL. The resolved identity is used for viewer lookup and for deduplication of eligible group
+fetches. URL recognition and resolution grant no media capability.
 
 Plain page reads follow their own redirect rules, set out in [Page Reads](tools.md#page-reads).
 
@@ -628,7 +644,9 @@ video delivery on both hosts. The owner confirmed those uses for this deployment
 `www.lemon8-app.com/@handle/{19-digit-id}` links including the encoded at sign and the equivalent apex-domain link. Preserve a valid two-letter region. Resolve alphanumeric
 `s.lemon8-app.com/s/{code}` and `v.lemon8-app.com/al/{code}` shares through the existing bounded
 resolver. Only a matching official post can supply content. Profiles, campaigns and expired shares
-supply none. The page can redirect to the same post with a region parameter.
+supply none. The page can redirect to the same post with a region parameter. The host can answer with a bot check in
+place of the page. That is a refusal: it records `bot_check`, stored as `access_refused`. AIRA does not solve or evade
+it ([ADR-0295](../decisions/0295-read-named-page-pfbid-links-and-record-a-bot-check.md)).
 
 The single page reader matches the ID and author handle in its own article detail record. Read its
 title and body as plain text. A gallery supplies its own ordered images. A video supplies its own
@@ -733,8 +751,9 @@ Facebook, Lemon8, Rednote, Douyin and LinkedIn. Bluesky and Threads fetch both p
   depth-1 thread. Threads reuses its page batch, through the same redirect rule. YouTube reads the Data API in relevance order and re-ranks by
   likes; a disabled comment section is reported, not an error. TikTok reads its comment API. Reddit reads the RSS
   feed in top order, which carries no like counts, so its order is kept. Instagram reads yt-dlp's comment dump and
-  keeps only top-level comments. Bilibili resolves the id to an aid and reads one page of 20. Facebook has no reply
-  reader; its reply lookup fails as `unsupported`.
+  keeps only top-level comments. On 1 Jan 2027 Reddit answered its comment feed with 404, so the reply lookup fails
+  with `http_404` and the post is still read. The archive's comments are not read. Bilibili resolves the id to an aid
+  and reads one page of 20. Facebook has no reply reader; its reply lookup fails as `unsupported`.
 - **Reply shaping.** Deleted and removed texts are dropped. Each kept reply collapses whitespace, is sliced by code
   point so a cap cannot split an emoji, and is capped at the reply character limit. Ranking is by likes, then the
   platform tiebreak, then the order the platform returned. Totals are reported when the platform gives one.
@@ -823,7 +842,8 @@ for that message. The normal reply does not send the fetched files again. Fetchi
   signature does not match the attachment) or `download_failed` (any other refusal). The lookup row keeps the video's
   reason, else the first file's reason when no file was saved.
 - **Empty posts.** A readable post with no file to send records why instead of one shared code: `no_media` (the post is
-  text only), `preview_only` (media was seen but no native attachment proved it), `owner_mismatch` (the post or its
+  text only), `preview_only` (media was seen but no native attachment proved it), `repost` (the linked post is a repost,
+  so its media belongs to the original), `owner_mismatch` (the post or its
   attachments belong to another post) or `operation_excluded` (native media exists, but this platform or chat does not allow that
   kind). A post the platform hides records `gated`, which wins over these codes. Verified native attachments stay the
   only deliverable media; a preview is never sent.
@@ -874,6 +894,7 @@ A member who shares a post and gets nothing back learns why, in the character's 
   | `too_long`                                                                                   | The video runs longer than 5 minutes.                                       |
   | `compression_failed`, `too_large`                                                            | The video is too big to send on WhatsApp.                                   |
   | `preview_only`, `owner_mismatch`                                                             | Only a preview was visible, not the post's own photos or video.             |
+  | `repost`                                                                                     | The post is a repost, so its photos or video belong to the original post.   |
   | Any other failure reason                                                                     | The post could not be opened.                                               |
 
 - **Who explains it.** For a group message that did not address AIRA, the autofetch answer carries a `notice` for every
