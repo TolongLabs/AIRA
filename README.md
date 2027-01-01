@@ -233,24 +233,24 @@ The diagram shows the Hermes route.
 
 ### Features
 
-| Feature                    | What A Chat Gets                                                                    |
-| -------------------------- | ----------------------------------------------------------------------------------- |
-| **One Character Per Chat** | Identity, speech, moods, error lines and optional stickers                          |
-| **Per-Chat Settings**      | Global, chat-type and chat overrides; nearest wins                                  |
-| **Mood And Reply Shape**   | Rule-based mood; reply length and effort follow the question; optional judge model  |
-| **WhatsApp Formatting**    | Cleaned WhatsApp markup and bubble splitting                                        |
-| **Tools And Commands**     | One model/slash-command registry, timeouts and receipts                             |
-| **Memory That Holds**      | Chat-scoped facts, episodes and media; fail-closed memory admission                 |
-| **Media And Social Posts** | Bounded media watching; social-link intake in legacy mode                           |
-| **Research And Documents** | Background research and PDF/document generation                                     |
-| **Model Fallback**         | Shared runner, bounded retries and monthly spend cap                                |
-| **Records And A Harness**  | Turn/failure records, replay, simulators and benchmarks                             |
-| **Owner Dashboard**        | Private console for chats, models, characters and supported routines                |
-| **Guided Setup**           | `aira start` leads to a first reply; `aira login` signs you in                      |
-| **WhatsApp Connection**    | AIRA's own link on a spare number, text only; or your Hermes gateway                |
-| **Access Requests**        | Own connection only: unknown people and groups wait for your approval               |
-| **Coding Agents**          | Agent messages in WhatsApp; needs an attached Hermes gateway                        |
-| **Automatic Updates**      | Signed releases install by themselves ([limits](docs/INSTALL.md#automatic-updates)) |
+| Feature                    | What A Chat Gets                                                                        |
+| -------------------------- | --------------------------------------------------------------------------------------- |
+| **One Character Per Chat** | Identity, speech, moods, error lines and optional stickers                              |
+| **Per-Chat Settings**      | Global, chat-type and chat overrides; nearest wins                                      |
+| **Mood And Reply Shape**   | Rule-based mood; an optional judge model adds depth and effort on host-managed installs |
+| **WhatsApp Formatting**    | Cleaned WhatsApp markup and bubble splitting                                            |
+| **Tools And Commands**     | One model/slash-command registry, timeouts and receipts                                 |
+| **Memory That Holds**      | Facts and summaries stay in their chat. Learning them needs a host-managed install      |
+| **Media And Social Posts** | Bounded media watching; social-link intake in legacy mode                               |
+| **Research And Documents** | Research and its PDF on host-managed installs; documents where the route allows them    |
+| **Model Fallback**         | Shared runner, bounded retries and monthly spend cap                                    |
+| **Records And A Harness**  | Turn/failure records, replay, simulators and benchmarks                                 |
+| **Owner Dashboard**        | Private console for chats, models, characters and supported routines                    |
+| **Guided Setup**           | `aira start` leads to a first reply; `aira login` signs you in                          |
+| **WhatsApp Connection**    | AIRA's own link on a spare number, text only; or your Hermes gateway                    |
+| **Access Requests**        | Own connection only: unknown people and groups wait for your approval                   |
+| **Coding Agents**          | Agent messages in WhatsApp; needs an attached Hermes gateway                            |
+| **Automatic Updates**      | Signed releases install by themselves ([limits](docs/INSTALL.md#automatic-updates))     |
 
 See [`docs/PRD.md`](docs/PRD.md#functional-requirements) and [`docs/trd/traceability.md`](docs/trd/traceability.md)
 for requirement status. Features differ by mode; standalone uses explicitly negotiated capabilities.
