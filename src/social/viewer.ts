@@ -74,7 +74,8 @@ const FIXED_REASONS: ReadonlySet<string> = new Set([
   'unsupported_url',
   'age_restricted',
   'gated',
-  'unrecognised_layout'
+  'unrecognised_layout',
+  'bot_check'
 ])
 
 function safeReason(reason: string | undefined): string | undefined {

@@ -68,15 +68,21 @@ function canonicalPostId(url: URL): string | undefined {
   return /^\/(?:permalink|story)\.php$/.test(url.pathname) && story && /^\d+$/.test(story) ? story : undefined
 }
 
+/**
+ * A `pfbid` link names no numeric post id, so the page's canonical link gives it. The link's owner is proven by the
+ * story's actor id for a numeric owner, and by the page name in the canonical `/<page>/posts/` address otherwise.
+ */
 function pfbidStory(html: string, found: JsonObject[], target: SocialPostTarget): JsonObject | undefined {
-  if (!target.id.startsWith('pfbid') || !target.profile || !/^\d+$/.test(target.profile)) return undefined
+  const owner = target.profile
+  if (!target.id.startsWith('pfbid') || !owner) return undefined
   const url = canonicalFacebookUrl(html)
   if (!url) return undefined
   const postId = canonicalPostId(url)
   if (!postId) return undefined
-  return found.find(
-    (item) => item.post_id === postId && array(item.actors).some((actor) => object(actor).id === target.profile)
-  )
+  const story = found.find((item) => item.post_id === postId)
+  if (/^\d+$/.test(owner)) return array(story?.actors).some((actor) => object(actor).id === owner) ? story : undefined
+  const page = /^\/([^/]+)\/posts\//.exec(url.pathname)?.[1]
+  return page?.toLowerCase() === owner.toLowerCase() ? story : undefined
 }
 
 /**

@@ -47,6 +47,11 @@ function articleRecord(html: string, id: string): JsonObject | null {
   return null
 }
 
+/** True for the page the host serves in place of a post when it checks for bots. */
+export function isLemon8BotCheck(html: string): boolean {
+  return html.includes('class="_wafchallengeid"')
+}
+
 /** The linked article from its logged-out page, or null when the page holds no article for this target. */
 export function parseLemon8Page(html: string, target: SocialPostTarget, maxTextChars: number): SocialPost | null {
   const detail = articleRecord(html, target.id)

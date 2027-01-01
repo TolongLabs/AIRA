@@ -68,7 +68,7 @@ function safeReason(reason?: string): string | null {
   if (reason === 'http_404') return 'not_found'
   if (/^exit_(?:\d+|unknown)$/.test(reason)) return 'extractor_error'
   if (reason === 'http_429') return 'rate_limited'
-  if (reason === 'http_401' || reason === 'http_403') return 'access_refused'
+  if (reason === 'http_401' || reason === 'http_403' || reason === 'bot_check') return 'access_refused'
   if (/^http_5\d\d$/.test(reason)) return 'server_error'
   if (/^http_\d{3}$/.test(reason)) return 'http_error'
   return 'unknown'
