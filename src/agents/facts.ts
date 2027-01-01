@@ -4,6 +4,8 @@ import { problems } from './problems.js'
 import { type AppSetup, renderHelp } from './render.js'
 import type { Actor, AgentRuntime, AgentsService, Store } from './types.js'
 
+const GUIDE = 'https://github.com/TolongLabs/AIRA/blob/main/docs/trd/agents.md'
+
 export function setupCommands(publicUrl: string): AppSetup[] {
   const url = publicUrl + '/mcp'
   return [
@@ -15,8 +17,16 @@ export function setupCommands(publicUrl: string): AppSetup[] {
         `claude plugin install aira@aira --config public_url=${publicUrl}`
       ]
     },
-    { app: 'codex', commands: [`codex mcp add aira --url ${url}`, 'codex mcp login aira'] },
-    { app: 'opencode', commands: [`opencode mcp add aira --url ${url}`, 'opencode mcp auth aira'] }
+    {
+      app: 'codex',
+      commands: [`codex mcp add aira --url ${url}`, 'codex mcp login aira'],
+      guide: GUIDE + '#codex-hooks'
+    },
+    {
+      app: 'opencode',
+      commands: [`opencode mcp add aira --url ${url}`, 'opencode mcp auth aira'],
+      guide: GUIDE + '#opencode-plugin'
+    }
   ]
 }
 
@@ -73,7 +83,7 @@ export function createFacts(runtime: AgentRuntime, store: Store): Pick<AgentsSer
         return {
           apps: setupCommands(runtime.config.publicUrl),
           steps:
-            'Run both commands for one app, in a terminal on the computer where it works. For Claude Code, use the project folder. The browser opens: name the computer and send the code it shows in this DM. Then go back to the browser, check the name and choose Finish. The Claude Code plugin commands are optional and come after that. They need macOS, Linux, or Windows with Git for Windows.'
+            'Run both commands for one app, in a terminal on the computer where it works. For Claude Code, use the project folder. The browser opens: name the computer and send the code it shows in this DM. Then go back to the browser, check the name and choose Finish. The Claude Code plugin commands are optional and come after that. They need macOS, Linux, or Windows with Git for Windows. Codex and OpenCode have a guide link instead: optional steps that mark a session not active on exit, for macOS and Linux.'
         }
       }
       return runtime.storage.read((db) => {

@@ -328,6 +328,8 @@ export interface AppSetup {
   commands: [string, string]
   /** Optional extra after the connection works (docs/trd/agents.md#claude-code-plugin). */
   plugin?: [string, string]
+  /** The same for an app whose steps are too long for a chat: a link to them. */
+  guide?: string
 }
 
 export type SlashInput =
@@ -344,7 +346,8 @@ export function renderSlash(input: SlashInput): string {
   const session = 'session' in input ? `Session: *${plain(input.session)}*` : ''
   const deleted = 'waiting' in input ? `Waiting Messages: ${input.waiting} Deleted` : ''
   switch (input.kind) {
-    case 'setup':
+    case 'setup': {
+      const guides = input.apps.filter(({ guide }) => guide)
       return [
         '*Connect Your Coding Agent*',
         'Get a message here when your agent finishes or needs you. Reply to answer it.',
@@ -373,8 +376,17 @@ export function renderSlash(input: SlashInput): string {
               ]
             : []
         ),
+        ...(guides.length
+          ? [
+              `*Optional: ${guides.map(({ app }) => apps[app]).join(' And ')}*`,
+              'Marks the session not active when you exit. For macOS or Linux, follow these steps.',
+              ...guides.map(({ app, guide }) => `- ${apps[app]}: ${guide}`),
+              ''
+            ]
+          : []),
         'Need help? Send `/dev help`'
       ].join('\n')
+    }
     case 'missing': {
       const name = plain(input.value)
       return `*No ${input.item} ${input.item === 'Machine' ? `"${name}"` : name}*\nSend ${code('/dev')} For The List`

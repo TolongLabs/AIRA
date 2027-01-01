@@ -335,10 +335,11 @@ describe('slash replies', () => {
         kind: 'setup',
         apps: [
           { app: 'claude-code', commands: ['sample add', 'sample start'], plugin: ['sample market', 'sample plugin'] },
-          { app: 'codex', commands: ['other add', 'other start'] }
+          { app: 'codex', commands: ['other add', 'other start'], guide: 'https://guide.invalid/#codex' },
+          { app: 'opencode', commands: ['third add', 'third start'], guide: 'https://guide.invalid/#open' }
         ]
       },
-      '*Connect Your Coding Agent*\nGet a message here when your agent finishes or needs you. Reply to answer it.\n\n*1. Add AIRA*\nRun the two lines for your app, on the computer where it works.\n\n- *Claude Code* (in your project folder)\n`sample add`\n`sample start`\n- *Codex*\n`other add`\n`other start`\n\n*2. Approve It*\nYour browser opens. Name your computer, then send me the code it shows.\n\n*3. Finish*\nGo back to the browser and choose *Finish*.\n\n*Optional: Claude Code Plugin*\nAsks your agent to check in on its first turn and marks the session not active when you exit. For macOS, Linux, or Windows with Git for Windows.\n`sample market`\n`sample plugin`\n\nNeed help? Send `/dev help`'
+      '*Connect Your Coding Agent*\nGet a message here when your agent finishes or needs you. Reply to answer it.\n\n*1. Add AIRA*\nRun the two lines for your app, on the computer where it works.\n\n- *Claude Code* (in your project folder)\n`sample add`\n`sample start`\n- *Codex*\n`other add`\n`other start`\n- *OpenCode*\n`third add`\n`third start`\n\n*2. Approve It*\nYour browser opens. Name your computer, then send me the code it shows.\n\n*3. Finish*\nGo back to the browser and choose *Finish*.\n\n*Optional: Claude Code Plugin*\nAsks your agent to check in on its first turn and marks the session not active when you exit. For macOS, Linux, or Windows with Git for Windows.\n`sample market`\n`sample plugin`\n\n*Optional: Codex And OpenCode*\nMarks the session not active when you exit. For macOS or Linux, follow these steps.\n- Codex: https://guide.invalid/#codex\n- OpenCode: https://guide.invalid/#open\n\nNeed help? Send `/dev help`'
     ],
     [{ kind: 'notAllowed' }, '*Not Available To You Yet*\nAsk The Person Who Runs This Bot'],
     [{ kind: 'missing', item: 'Session', value: '9' }, '*No Session 9*\nSend `/dev` For The List'],
