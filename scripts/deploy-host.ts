@@ -77,6 +77,8 @@ export interface DeployHostConfig {
   from?: string
   /** Settle an open journal and complete a committed release. Deploys nothing. */
   finish?: boolean
+  /** With `finish`: settle an open journal and install nothing. */
+  settle?: boolean
   installDir: string
   waitForIdleMs: number
   healthTimeoutMs: number
@@ -727,8 +729,8 @@ async function deploy(run: Run): Promise<DeployHostResult> {
   if (!cores) return end(run, 'deferred', config.recover ? 'service_not_stopped' : 'service_not_running')
   const [core] = cores
   // The updater saw a running core: without exactly that one there is nothing to replace, and nothing to provision.
-  if (config.from && !config.recover && (cores.length !== 1 || core!.status !== 'running'))
-    return end(run, 'deferred', 'service_not_running')
+  if (config.from && (cores.length !== 1 || (!config.recover && core!.status !== 'running')))
+    return end(run, 'deferred', config.recover ? 'service_not_stopped' : 'service_not_running')
   // The data folder is the running container's own mount source. Only without a container is it read from .env.
   const dataRoot = core ? core.dataRoot : await installDataRoot(config.installDir)
   try {
@@ -829,6 +831,8 @@ async function finish(run: Run): Promise<DeployHostResult> {
     const settled = await recoverEarlier(run, journal)
     if (settled?.action === 'rollback_failed') return settled
   }
+  // Another release's image may settle the journal. It never installs this release's host files.
+  if (config.settle) return end(run, 'recovered')
   const committed = await readOutcome(config.installDir)
   const cores = await ops.containers()
   const live = cores.length === 1 && cores[0]!.status === 'running' && cores[0]!.imageId === committed?.imageId
@@ -894,6 +898,7 @@ export interface DeployHostArgs {
   install: string
   finish: boolean
   recover: boolean
+  settle: boolean
   acceptPhotoLoss: boolean
   /** The record file, as the updater verified it. Empty with --finish. */
   release: string
@@ -907,7 +912,7 @@ export function parseArgs(argv: string[]): DeployHostArgs {
   const flags = new Set<string>()
   for (let i = 0; i < argv.length; i += 1) {
     const match = /^--(release|image-id|from|record-url|install)(?:=(.*))?$/.exec(argv[i] ?? '')
-    if (/^--(finish|recover|accept-photo-loss)$/.test(argv[i] ?? '')) flags.add(argv[i]!)
+    if (/^--(finish|recover|settle|accept-photo-loss)$/.test(argv[i] ?? '')) flags.add(argv[i]!)
     if (!match) continue
     values[match[1]!] = match[2] ?? argv[i + 1] ?? ''
     if (match[2] === undefined) i += 1
@@ -920,6 +925,7 @@ export function parseArgs(argv: string[]): DeployHostArgs {
     install: resolve(expandHome(values['install'] || '~/aira')),
     finish,
     recover: flags.has('--recover'),
+    settle: flags.has('--settle'),
     acceptPhotoLoss: flags.has('--accept-photo-loss'),
     release: values['release'] ?? '',
     imageId: values['image-id'] ?? '',
@@ -973,6 +979,7 @@ export async function main(args: DeployHostArgs, overrides: Overrides = {}): Pro
     ...release,
     ...(args.from ? { from: args.from } : {}),
     finish: args.finish,
+    settle: args.settle,
     recover: args.recover,
     installDir: args.install,
     waitForIdleMs: overrides.waitForIdleMs ?? DEFAULT_WAIT_FOR_IDLE_MS,

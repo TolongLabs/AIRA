@@ -86,8 +86,8 @@ as `unsafe_install`, for the install folder or for a host file and the folders a
   [deploy by hand](#deploy-by-hand) with `--accept-photo-loss`. It applies to that run only.
 - **`install_drift`:** the running container does not match the installed Compose files. Bring them in line by hand.
 - **`restore_incomplete`:** a host file or user unit still differs from before the failed install. Check them by hand.
-- **A stopped core** with no `deploy-journal.json`: start the installed version with
-  `docker compose -f ~/aira/compose.yml up -d aira`. The updater replaces only a running core.
+- **A stopped or missing core** with no `deploy-journal.json`: see
+  [Start a Stopped Core](#start-a-stopped-core). The updater replaces only a running core.
 - **Never rerun an old deploy job.** A run from before this deploy contract executes its own old script.
 
 ### Install the Corrected Photo Helper
@@ -142,11 +142,32 @@ aira update apply vX.Y.Z
 A `rollback_failed` result can be old: a later run may have restored the service. Look before you stop anything.
 
 1. Run `aira update run`. It recovers first.
-1. Look for `~/aira/deploy-journal.json` and check the core with `docker compose -f ~/aira/compose.yml ps aira`.
-1. Without the journal, the deploy is settled. Stop nothing. Start a stopped core with
-   `docker compose -f ~/aira/compose.yml up -d aira`.
-1. With the journal still there and no core that answers, run `docker compose -f ~/aira/compose.yml stop aira`, then
-   `aira update run`.
+1. Look for `~/aira/deploy-journal.json` and check the core with the command under
+   [Start a Stopped Core](#start-a-stopped-core).
+1. Without the journal, the deploy is settled. Stop nothing. A stopped core starts as that section says.
+1. With the journal still there and no core that answers, run `docker stop <id>`, then `aira update run`.
+
+### Start a Stopped Core
+
+Use these only without `~/aira/deploy-journal.json`. Your shell may set `AIRA_VERSION` or `AIRA_DATA_DIR`, and Compose
+would recreate the container from them. So start an existing container by its id.
+
+1. Find it:
+
+   ```sh
+   docker ps -a --no-trunc --filter label=com.docker.compose.service=aira \
+     --filter label=com.docker.compose.project.working_dir="$HOME/aira" \
+     --format '{{.ID}} {{.Image}} {{.Status}}'
+   ```
+
+1. Check its image and its mounts:
+   `docker inspect --format '{{.Config.Image}}{{range .Mounts}} {{.Source}}:{{.Destination}}{{end}}' <id>`. The image
+   is the version you expect, and `/data` comes from this install's data folder.
+1. Start it with `docker start <id>`.
+
+With no container at all, check `AIRA_VERSION` and `AIRA_DATA_DIR` in `~/aira/.env`, then create it without your
+shell's variables:
+`env -i HOME="$HOME" PATH="$PATH" docker compose -f ~/aira/compose.yml up -d aira`.
 
 ## Health Check
 

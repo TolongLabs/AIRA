@@ -288,18 +288,26 @@ async function signed(deps: Deps, record: ReleaseRecord): Promise<boolean> {
 const runs = (installed: Installed, release: { version: string; digest: string }) =>
   installed.version === release.version && installed.digests.includes(release.digest)
 
+/** Only what the walk and the holds read, down to the nested fields, so that the cache stays small. */
+const essential = ({ version, tag, commit, digest, predecessor, operator }: ReleaseRecord): ReleaseRecord => ({
+  version,
+  tag,
+  commit,
+  digest,
+  predecessor: predecessor && { version: predecessor.version, digest: predecessor.digest },
+  operator: operator && { manual: operator.manual, afterwards: operator.afterwards }
+})
+
 /**
  * Without a target: up to date only when the newest release runs here; else the predecessors are followed down to what
  * runs, and the last link is the candidate. Only the candidate's signature is checked.
  */
 export async function find(request: Request, deps: Deps = realDeps): Promise<Answer> {
   const { installed, target } = request
-  const records = { ...request.records }
+  const records = Object.fromEntries(Object.entries(request.records ?? {}).map(([key, item]) => [key, essential(item)]))
   const held: Record<string, string[]> = {}
   const note = (release: Release, record: ReleaseRecord) => {
-    // Only what the walk and the holds read, so that the cache stays small.
-    const { version, tag, commit, digest, predecessor, operator } = record
-    records[digest] = { version, tag, commit, digest, predecessor, operator }
+    records[record.digest] = essential(record)
     const lines = [...new Set([...(record.operator?.manual ?? []), ...manualLines(release.body)])]
     if (lines.length) held[record.digest] = lines
     return lines

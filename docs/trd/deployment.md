@@ -265,8 +265,9 @@ It verifies all of this before the first write of every run:
    later than the run's; otherwise the job stops. Promotion requires a rehearsal of that digest.
    In `ci.yml` at the release commit, `qa-deploy` needs `image-index`, runs on a push to `main` only, and holds exactly
    the rehearsal step that `scripts/release/promote.ts` defines: its name, its environment with both digests and the
-   required cases, the command and the report check. Any difference, a condition on the step, or `continue-on-error`
-   stops the job with `qa_deploy_not_by_digest`. Only the latest real execution of `qa-deploy` after that index counts;
+   required cases, the command and the report check. No other step of the job may have a name that starts with
+   `Rehearse` or holds an expression. Any difference, a condition on the step, or `continue-on-error` stops the job
+   with `qa_deploy_not_by_digest`. Only the latest real execution of `qa-deploy` after that index counts;
    a copy that a re-run kept has the original times. A commit from before that job cannot be promoted.
 4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit
    resolves to the named index. The index and both children carry provenance signed by this repository's `ci.yml`,
@@ -280,8 +281,9 @@ It verifies all of this before the first write of every run:
    ready record without a published release is a conflict.
 7. The predecessor is proven. It is the highest published release older than this version, and its
    `release-record.json` passes the check of [cut rule 7](#release-cuts): it names the tag's version and commit and
-   equals every signed ready record of its digest. The successful `qa-deploy` job of point 3 has a successful step
-   `Rehearse from <version> <digest>` with that version and digest. A missing or unproven predecessor, or a rehearsal
+   equals every signed ready record of its digest. The successful `qa-deploy` job of point 3 has exactly one
+   step whose name starts with `Rehearse from `. It succeeded and is named `Rehearse from <version> <digest>` with that
+   version and digest. A missing or unproven predecessor, or a rehearsal
    from another baseline, stops the job. The CHANGELOG and image tags never choose it.
 
 **What a record adds.** The candidate record, the ready record and `release-record.json` also carry:
@@ -906,10 +908,12 @@ that an attempt or the last result already names, so that a crash never repeats 
 
 **One run**, under `updater/auto.lock` from start to end:
 
-1. Wait up to 2 minutes for Docker. Remove a verifier container that an earlier run left, and complete an adoption that
-   was cut short.
+1. Wait up to 2 minutes for Docker. Remove a verifier container that an earlier run left, and try a pending
+   [adoption](#adoption) again.
 2. **Recover.** If a deploy journal exists or an attempt is open, run the installer with `--finish`, record the outcome
-   and end. This needs no network, and happens also while paused.
+   and end. This needs no network, and happens also while paused. The tree comes from the attempt's own image. When that
+   image cannot be inspected, or no attempt owns the journal, the verifier's image gets `--finish --settle`: it settles
+   the journal and installs no host files, so a committed attempt stays **Committed, host work incomplete**.
 3. Complete a committed release whose host work is unfinished, while its image still runs.
 4. End when paused or inside a delay, unless the owner asked.
 5. [Find](#finding-a-release) the next release. Write a hold if there is one, and end. Data of the install or a mount of
@@ -945,12 +949,22 @@ or another release installs. Their committed outcome is written again before eac
 the file; they are dropped only when another image runs. A downgrade rejects the version it left as soon as it commits. A
 verified next release still installs. A rejected version installs again only by `apply`.
 
-**After a complete install** the state records the adoption as pending. The new image runs `find.js self-test` without a
-network, and the new tree reads the state. Only when both pass do `updater/current` and the stored verifier image id move
-to the new release. Else the old updater and verifier stay. The pending entry goes once that is settled, so that a run
-cut short in between is completed by the next one. The verifier runs by the stored id, never by a tag; a local tag
-`aira-updater:verifier-<installId>` only keeps the image from pruning. A missing image holds. Every verifier container
-carries one name of the install and is removed when it times out, and again before the next run.
+#### Adoption
+
+After a complete install the state records the adoption as pending, in `adopting`. Adoption always runs from a tree
+copied anew from the release's own image, never from the tree that installed it.
+
+1. The new image runs `find.js self-test` without a network, and the new tree reads the state.
+2. `updater/current` moves to that tree.
+3. A local tag `aira-updater:verifier-<installId>` keeps the image from pruning.
+4. The stored verifier image id moves, and `adopting` goes.
+
+The entry stays until all of them agree, and holds the pointer it started from. An image that cannot be inspected, a
+Docker call that fails or a tag that cannot be set keeps it for the next run, for 3 tries in all. A self-test that fails
+ends it at once. An adoption that is given up puts the previous pointer back and keeps the old verifier. `status` shows
+it under `adoption`, and a failed self-test under `selfTestFailed`. The verifier runs by the stored id, never by a tag.
+A missing image holds. Every verifier container carries one name of the install and is removed when it times out, and
+again before the next run.
 
 A run keeps the tree of `updater/current` and those an open entry names. It removes another folder in `updater/trees/`
 only when that folder names itself in its `.aira-tree` file, which the updater writes first; anything else stays.
@@ -960,8 +974,9 @@ only when that folder names itself in its `.aira-tree` file, which the updater w
 `dist/scripts/updater/find.js` runs in the verifier image with `--pull never --read-only --tmpfs /tmp --cap-drop ALL`, no
 mount, no token and no variable of the install, for 120 seconds at most. It reads the public releases and answers one
 JSON line. The records come from each release's `release-record.json`. One over 64 KiB holds. The fields the walk reads
-are cached by digest, up to 1 MiB of state; the newest release's record is always read as published now, and a hold
-empties the cache.
+are cached by digest, with nothing else inside `predecessor` and `operator`; the newest release's record is always read
+as published now, and a hold empties the cache. A state that would be written over 3 MiB drops the cache first, then
+shortens the held text. No held digest is dropped. The reader takes 4 MiB.
 
 - **Up to date** only when the newest published release, by version and digest, is what runs here.
 - Else follow `predecessor` from the newest down to the installed version and digest without a gap. The last link is the
@@ -976,8 +991,8 @@ empties the cache.
 - A newest release with no record yet is still being published: no hold.
 - A `Manual:` line in the signed record or in the release text holds. The text can add a hold and never removes one.
   Adding `Manual: withdrawn, …` withdraws a release. A seen hold stays in the state, by digest, until the owner approves
-  it with `apply`. It is saved as soon as it is seen, also when the run then ends pending or fails; at most 5 lines of 500
-  characters for each digest.
+  it with `apply`. It is saved as soon as it is seen, also when the run then ends pending or fails, and also by
+  `bootstrap`; at most 5 lines of 500 characters for each digest.
 - A gap waits for the owner. `apply --accept-gap` goes over it or backwards, and says that a migration only promises that
   the previous release still runs. Going backwards also rejects the version that is left.
 
@@ -988,6 +1003,10 @@ digest is verified on another machine first. `bootstrap` requires lingering, pul
 record with that image, unpacks the tree, writes the units paused (`updater/auto.off`), and then installs over the known
 gap through the same unit. A failed switch rolls back as any other, and recovery stays active. `aira update on` starts
 the unattended updates.
+
+`bootstrap` may cross the gap, but not a held release. A release with a `Manual:` line, one that asks to be
+bootstrapped by hand included, is enrolled and then refused as `manual`. Do what the lines ask, then run the command the
+refusal names, `aira update apply vX.Y.Z`, with `--accept-gap` when it says so. Only `apply` approves a held release.
 
 ### Prepare
 
@@ -1062,8 +1081,9 @@ that never became ready has used no attempt of a job.
 14. **Finish.** Check the site. Keep the previous image, remove older ones and append one line to `deploys.jsonl`. A
     site that does not answer is `deployed_site_failed`: a line in the output, not a rollback.
 
-`--finish --install <folder>` settles an open journal and, when the committed release runs, repeats steps 13 and 14
-without the removal of images. It never pulls, switches or goes on to a deploy.
+`--finish --settle` settles an open journal and stops there. `--finish --install <folder>` settles an open journal and,
+when the committed release runs, repeats steps 13 and 14 without the removal of images. It never pulls, switches or
+goes on to a deploy.
 
 **If the new core is not ready in step 11,** list the containers and probe the port in the same look. A ready answer
 commits it. If the listing fails, keep the journal and end as `rollback_failed`: an unknown core is never given up. Only
@@ -1228,8 +1248,8 @@ container is cleaned up: its containers and files are removed, and nothing is st
 - Logs name a failed command and its exit code, or a fixed category, never its output.
 - A host that waits, fails or is down after a failed rollback is noticed only by someone who looks.
 - After `rollback_failed`, [repair](../RUNBOOK.md#repair-a-failed-rollback) starts with `aira update run` and a look at
-  the journal, `deploy-journal.json`. Only while it stays does the owner stop the core, with
-  `docker compose -f ~/aira/compose.yml stop aira`, and run again.
+  the journal, `deploy-journal.json`. Only while it stays does the owner stop the core, by its container id with
+  `docker stop <id>`, and run again.
 
 **The rehearsal command** is `bun tests/install/host-upgrade.ts --candidate <release image>`. It runs the installer and the
 updater unpacked from that image against disposable containers under constant synthetic traffic, kills them at the worst

@@ -46,6 +46,7 @@ class Host:
         self.answers = [candidate()]
         self.asked, self.installs, self.systemctl, self.docker = [], [], [], []
         self.lingering, self.selftest, self.refusal = True, True, None
+        self.tag_fails = False
         # What the next installer runs do: (outcome action, reason, image that then runs, journal left).
         self.plan = [("deployed", None, NEW_IMAGE, False)]
         self.units = self.home.parent / "units"
@@ -77,6 +78,8 @@ class Host:
         self.docker.append(args)
         if "self-test" in args:
             return (0 if self.selftest else 1), ""
+        if self.tag_fails and args[:2] == ["image", "tag"]:
+            return 1, ""
         if "{{json .RepoDigests}}" in args:
             return 0, json.dumps([f"{auto.IMAGE}@{OLD_DIGEST}"])
         return 0, ""
@@ -100,7 +103,11 @@ class Host:
     def _install(self, home, tree, args, lock_fd):
         os.fstat(lock_fd)
         self.installs.append((tree.name, args))
+        if "--release" in args:  # The tree is pruned once the updater has moved to its own copy.
+            self.record = Path(args[1]).read_text()
         action, reason, image, journal = self.plan.pop(0) if len(self.plan) > 1 else self.plan[0]
+        if "--settle" in args and action == "deployed":
+            action = "committed"  # Settling a journal installs no host files.
         if action:
             auto._write(home / "deploy-outcome.json", {"action": action, "reason": reason})
         if image:
@@ -138,7 +145,7 @@ class RunTests(unittest.TestCase):
         tree, args = self.host.installs[0]
         self.assertTrue(tree.startswith("v1.10.0-"), tree)
         self.assertEqual(args[:2][0], "--release")
-        self.assertEqual(Path(args[1]).read_text(), '{"tag":"v1.10.0"}')
+        self.assertEqual(self.host.record, '{"tag":"v1.10.0"}')
         self.assertEqual(args[2:], ["--image-id", NEW_IMAGE, "--from", OLD_IMAGE,
                                     "--record-url", "http://releases.invalid/record"])
         # Asked by the stored image id of the verifier, and asked twice before anything of the release ran.
@@ -279,7 +286,11 @@ class ReviewTests(unittest.TestCase):
 
     def real_tree(self):
         """The real extraction, with `docker create` and `cp` faked."""
+        self.removed = []
+
         def docker(args, timeout_s=30):
+            if args[0] == "rm":
+                self.removed.append(args)
             if args[0] == "create":
                 return 0, "container"
             if args[0] == "cp":
@@ -520,12 +531,12 @@ class ReviewTests(unittest.TestCase):
             self.host.run()
         self.assertEqual(len(self.host.installs), installs)
         self.assertEqual(self.host.state()["verifier"]["imageId"], OLD_IMAGE)
-        self.assertIsNone(self.host.state()["adopting"])
+        self.assertEqual(self.host.state()["adopting"]["imageId"], NEW_IMAGE)
 
     def test_i13_the_instructions_look_for_a_journal_before_they_stop_a_core(self):
         for name in ("docs/RUNBOOK.md", "docs/trd/deployment.md"):
             text = (ROOT / name).read_text()
-            at = text.index("stop aira")
+            at = text.index("docker stop <id>")
             self.assertIn("deploy-journal.json", text[max(0, at - 600):at], name)
 
     def test_the_documents_name_every_unit_that_needs_the_hosts_node(self):
@@ -536,6 +547,196 @@ class ReviewTests(unittest.TestCase):
         runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
         self.assertNotIn("AIRA_DEPLOY_ACCEPT_PHOTO_LOSS", runbook)
         self.assertNotIn("/var/lib/aira/deploys.jsonl", runbook)
+
+
+class SecondReviewTests(unittest.TestCase):
+    """One case for each finding of the second review."""
+
+    real_tree, mine = ReviewTests.real_tree, ReviewTests.mine
+
+    def setUp(self):
+        self.host = Host(self).enrolled()
+        self.trees = auto.folder(self.host.home) / "trees"
+
+    def gone(self, image):
+        """Docker cannot inspect this image for the moment."""
+        docker = self.host._docker
+
+        def fake(args, timeout_s=30):
+            return (1, "") if "{{.Id}}" in args and args[-1] == image else docker(args, timeout_s)
+
+        return mock.patch.object(auto, "_docker", fake)
+
+    def cut_after_the_pointer_moved(self):
+        """The run dies between `updater/current` and the stored verifier."""
+        docker = self.host._docker
+
+        def dies(args, timeout_s=30):
+            if args[:2] == ["image", "tag"]:
+                raise KeyboardInterrupt
+            return docker(args, timeout_s)
+
+        with mock.patch.object(auto, "_docker", dies), self.assertRaises(KeyboardInterrupt):
+            self.host.run()
+        self.host.answers = [{"result": "up_to_date", "version": "1.10.0"}]
+
+    def assert_old_updater(self):
+        self.assertEqual(self.host.state()["verifier"]["imageId"], OLD_IMAGE)
+        self.assertEqual(auto._current(self.host.home).name, "v1.9.0")
+
+    def test_b3_adoption_runs_a_fresh_copy_never_the_entrys_tree(self):
+        self.host.plan = [("deployed_host_files_failed", None, NEW_IMAGE, False), ("deployed", None, None, False)]
+        self.host.run()
+        entry = Path(self.host.state()["finish"]["tree"])
+        (entry / "aira").write_text("changed on disk")
+        ran = []
+        with mock.patch.object(auto.compose, "run", lambda argv, **kwargs: (ran.append(argv), (0, "", ""))[1]):
+            self.assertEqual(self.host.run()["result"], "deployed")
+        launchers = [Path(argv[3]) for argv in ran if "status" in argv]
+        self.assertEqual(len(launchers), 1)
+        self.assertNotEqual(launchers[0].parent, entry)
+        self.assertEqual(auto._current(self.host.home), launchers[0].parent)
+
+    def test_i9_an_image_that_cannot_be_inspected_keeps_the_adoption(self):
+        self.cut_after_the_pointer_moved()
+        with self.gone(NEW_IMAGE):
+            self.host.run()
+        self.assertEqual(self.host.state()["adopting"]["imageId"], NEW_IMAGE)
+        self.host.run()
+        state = self.host.state()
+        self.assertEqual((state["verifier"]["imageId"], state["adopting"]), (NEW_IMAGE, None))
+        self.assertEqual((auto._current(self.host.home) / ".image").read_text(), NEW_IMAGE)
+
+    def test_i9_a_self_test_that_fails_after_the_pointer_moved_restores_it(self):
+        self.cut_after_the_pointer_moved()
+        self.host.selftest = False
+        self.host.run()
+        self.assert_old_updater()
+        self.assertIsNone(self.host.state()["adopting"])
+        self.assertEqual(auto.status(self.host.home)["selfTestFailed"], "v1.10.0")
+
+    def test_i9_a_failed_tag_is_not_success_and_the_retries_end(self):
+        self.host.tag_fails = True
+        self.host.run()
+        self.assertEqual(self.host.state()["verifier"]["imageId"], OLD_IMAGE)
+        self.assertEqual(auto.status(self.host.home)["adoption"], {"version": "v1.10.0", "tries": 1, "gaveUp": False})
+        self.host.answers = [{"result": "up_to_date", "version": "1.10.0"}]
+        self.host.run()
+        self.host.run()
+        self.assert_old_updater()
+        self.assertEqual(auto.status(self.host.home)["adoption"], {"version": "v1.10.0", "tries": 3, "gaveUp": True})
+        before = len(self.host.docker)
+        self.host.run()
+        self.assertFalse([args for args in self.host.docker[before:] if "self-test" in args])
+
+    def test_i9_a_docker_failure_during_the_self_test_is_tried_again(self):
+        docker = self.host._docker
+
+        def timing_out(args, timeout_s=30):
+            return (-1, "") if "self-test" in args else docker(args, timeout_s)
+
+        with mock.patch.object(auto, "_docker", timing_out):
+            self.host.run()
+        self.assertEqual(self.host.state()["adopting"]["tries"], 1)
+        self.host.answers = [{"result": "up_to_date", "version": "1.10.0"}]
+        self.host.run()
+        self.assertEqual(self.host.state()["verifier"]["imageId"], NEW_IMAGE)
+
+    def test_n1_the_verifiers_installer_only_settles_and_the_host_work_stays_open(self):
+        self.host.plan = [("rollback_failed", "unhealthy", None, True), ("deployed", None, NEW_IMAGE, False)]
+        self.host.run()
+        with self.gone(NEW_IMAGE):
+            last = self.host.run()
+        self.assertEqual(self.host.installs[-1][1], ["--finish", "--settle"])
+        self.assertEqual(last["result"], "committed")
+        state = self.host.state()
+        self.assertEqual((state["finish"]["imageId"], state["attempt"]), (NEW_IMAGE, None))
+        self.assertEqual(state["verifier"]["imageId"], OLD_IMAGE)
+        # Only the release's own image completes it.
+        self.host.plan = [("deployed", None, None, False)]
+        self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertEqual(self.host.installs[-1][1], ["--finish"])
+
+    def test_n1_a_journal_no_attempt_owns_is_settled_only(self):
+        (self.host.home / "deploy-journal.json").write_text("{}")
+        self.host.plan = [(None, None, None, False)]
+        self.host.run()
+        self.assertEqual(self.host.installs[-1][1], ["--finish", "--settle"])
+
+    def test_b5_the_state_as_written_stays_readable_and_keeps_every_held_digest(self):
+        deep = [0] * 25_000
+        for _ in range(99):
+            deep = [deep]
+        records = {"sha256:1": {"predecessor": {"extra": deep}}}
+        held = {"sha256:" + str(i): ["\u00e9" * 500] * 5 for i in range(300)}
+        self.host.answers = [{"result": "hold", "reason": "gap", "records": records, "held": held}]
+        state = self.host.state()
+        state["records"] = records
+        auto.save(self.host.home, state)
+        self.assertLess((auto.folder(self.host.home) / "auto.json").stat().st_size, 4 * 1024 * 1024)
+        self.host.run()
+        state = self.host.state()
+        state["records"] = records
+        auto.save(self.host.home, state)
+        self.assertEqual(len(self.host.state()["held"]), 300)
+        self.assertTrue(all(self.host.state()["held"].values()))
+
+    def test_the_extraction_container_goes_with_its_volume(self):
+        self.real_tree()
+        auto._tree(self.host.home, "v1.10.0", NEW_IMAGE)
+        self.assertIn(["rm", "-f", "-v", "container"], self.removed)
+
+    def test_n2_no_instruction_reads_the_version_or_data_folder_from_the_shell(self):
+        runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
+        for line in runbook.split("\n"):
+            if "up -d aira" in line:
+                self.assertIn('env -i HOME="$HOME" PATH="$PATH" docker compose', line)
+        self.assertIn("docker start <id>", runbook)
+        self.assertNotIn("compose.yml stop aira", (ROOT / "docs" / "trd" / "deployment.md").read_text())
+
+
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        self.host = Host(self)
+
+    def bootstrap(self):
+        return auto.bootstrap(self.host.home, "v1.10.0", NEW_DIGEST)
+
+    def held_is_left_to_apply(self, answers):
+        self.host.answers = answers
+        last = self.bootstrap()
+        self.assertEqual((last["result"], last["reason"]), ("refused", "manual"))
+        self.assertEqual(self.host.installs, [])
+        report = auto.status(self.host.home)
+        self.assertEqual((report["hold"]["lines"], report["next"]),
+                         (["bootstrap by hand"], "aira update apply v1.10.0 --accept-gap"))
+        self.assertEqual(auto.apply(self.host.home, "v1.10.0", True, False)["result"], "deployed")
+        self.assertEqual(self.host.state()["held"], {})
+
+    def test_i7_a_withdrawal_bootstrap_saw_is_not_bypassed(self):
+        seen = candidate(follows=False, held={NEW_DIGEST: ["bootstrap by hand"]})
+        self.held_is_left_to_apply([seen, candidate(follows=False)])
+
+    def test_i7_a_release_with_a_manual_line_is_bootstrapped_and_then_applied(self):
+        self.held_is_left_to_apply([candidate(follows=False, manual=["bootstrap by hand"])])
+
+    def test_i7_the_refusal_says_that_only_apply_approves(self):
+        self.host.answers = [candidate(manual=["x"])]
+        result = auto.run(Namespace(home=str(self.host.home), update_command="bootstrap", version="v1.10.0",
+                                    digest=NEW_DIGEST), "op")
+        self.assertIn("aira update apply v1.10.0", json.dumps(result))
+
+    def test_bootstrap_over_a_local_build_then_the_first_automatic_update(self):
+        self.host.core["ref"] = auto.IMAGE + ":sha-0123456"
+        self.host.answers = [candidate(follows=False)]
+        self.assertEqual(self.bootstrap()["result"], "deployed")
+        self.assertIsNone(self.host.asked[0][1]["installed"]["version"])
+        auto.on(self.host.home)
+        self.host.asked.clear()
+        self.host.answers = [candidate(tag="v1.11.0", version="1.11.0")]
+        self.assertEqual(self.host.run()["result"], "deployed")
+        self.assertEqual(self.host.asked[0][1]["installed"]["version"], "1.10.0")
+        self.assertEqual(self.host.state()["verifier"]["version"], "v1.11.0")
 
 
 class CommandTests(unittest.TestCase):
