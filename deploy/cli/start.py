@@ -206,7 +206,7 @@ class Guide:
             raise conflict_error("standalone_required", "This is not a standalone installation.", stage=COMMAND,
                                  recovery="aira start guides standalone installations only.")
         if manifest and self._foreign(self.home, manifest):
-            raise whatsapp._foreign_core()
+            raise whatsapp._foreign_core(self.home, manifest)
         # Strict: the owner credential goes only to a core that lists exactly this installation's file.
         report = self.report = install.observe(self.home, manifest, strict=True)
         installation, service = report["state"]["installation"], report["state"]["service"]

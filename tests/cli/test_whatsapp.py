@@ -1715,6 +1715,20 @@ class WhatsAppTests(unittest.TestCase):
         self.docker.core = None
         self.refused("standalone_required", 4)
 
+    def test_a_refused_core_names_the_cause_and_the_way_out(self):
+        ours = str(self.home / "compose.yml")
+        cases = ((f"{ours},/override.yml", ("/override.yml", "--force-recreate")),
+                 ("/elsewhere/compose.yml", ("move it back", "--home")))
+        for files, wanted in cases:
+            self.docker.core = {"Name": "aira-fixture", "ConfigFiles": files}
+            for action in (("prepare", "--dry-run"), ("status",), ("remove", "--apply", "--yes")):
+                with self.subTest(files=files, action=action):
+                    error = self.cli(*action)[1]["error"]
+                    self.assertEqual(error["code"], "standalone_required")
+                    self.assertIn("exactly " + ours, error["message"])
+                    for part in wanted:
+                        self.assertIn(part, error["recovery"])
+
     def real_observe(self):
         health = {"status": "ready", "installationMode": "standalone", "schemaVersion": 1}
         self.patch(patch.object(install, "observe", OBSERVE))

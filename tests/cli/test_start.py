@@ -1076,6 +1076,8 @@ class ReviewTests(Base):
         self.fake(files=str(self.root / "original" / "compose.yml"))
         code, result = self.json_report()
         self.assertEqual((code, result["error"]["code"]), (4, "standalone_required"), result)
+        self.assertIn(f"exactly {self.home / 'compose.yml'}", result["error"]["message"])
+        self.assertIn("move it back", result["error"]["recovery"])
         run = self.start()
         self.assertEqual(run.finish(), 4, run.text)
         self.assertEqual((self.core.authenticated, self.changes()), ([], []))
