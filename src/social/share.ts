@@ -5,8 +5,15 @@ import { parseOfficialSocialPostUrl, platformOwnsHost, type SocialPlatform, type
 export const SHARE_TIMEOUT_MS = 1500
 /** Measured 22 Nov 2026: xhslink.com/cn hop 0 took 5.2 to 6.9 s from dev2. */
 export const REDNOTE_SHARE_TIMEOUT_MS = 8000
+/** Measured 1 Jan 2027: a cold `b23.tv` request took up to 3.91 s, most of it the name lookup (#719). */
+export const BILIBILI_SHARE_TIMEOUT_MS = 5000
 export const MAX_SHARE_REDIRECTS = 2
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
+/** Platforms whose short links need longer than SHARE_TIMEOUT_MS. */
+const SHARE_LIMITS: Partial<Record<SocialPlatform, number>> = {
+  rednote: REDNOTE_SHARE_TIMEOUT_MS,
+  bilibili: BILIBILI_SHARE_TIMEOUT_MS
+}
 
 /** True for an HTTPS address on one of the platform's own domains, with no credentials and no port. */
 function isOwnHttps(href: string, platform: SocialPlatform): boolean {
@@ -67,7 +74,7 @@ export async function resolveShareLink(
   // budget, so an injected fetch that ignores its signal cannot hold the resolver. A late answer is dropped: it starts
   // no hop and populates no cache. Response bodies are released without a wait, so no cleanup extends the budget.
   const budget = new AbortController()
-  const timeoutMs = share.platform === 'rednote' ? REDNOTE_SHARE_TIMEOUT_MS : SHARE_TIMEOUT_MS
+  const timeoutMs = SHARE_LIMITS[share.platform] ?? SHARE_TIMEOUT_MS
   const timer = setTimeout(() => budget.abort(), timeoutMs)
   const onCallerAbort = () => budget.abort()
   signal?.addEventListener('abort', onCallerAbort, { once: true })

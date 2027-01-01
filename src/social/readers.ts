@@ -3,7 +3,7 @@ import type { ReaderResult, SocialReader } from './chain.js'
 import { isFacebookPrivateGroupPage, parseFacebookPage } from './facebook.js'
 import { type Lookup, publicAddress } from './fetch.js'
 import { parseInstagramPageResult } from './instagram.js'
-import { parseLemon8Page } from './lemon8.js'
+import { isLemon8BotCheck, parseLemon8Page } from './lemon8.js'
 import { fetchPostPage, META_PAGE_HEADERS, pageHoldsPost } from './meta.js'
 import { createMirrorReader, createTikTokApifyReader, type MirrorPlatform } from './mirror-readers.js'
 import {
@@ -197,7 +197,8 @@ const adapters: Record<SocialPlatform, PlatformAdapter> = {
       const onGated = () => {
         gated = true
       }
-      return [facebookPageReader(env, videoIds, onGated), ytDlpReader(env, () => !gated, videoIds)]
+      const page = facebookPageReader(env, target.id.startsWith('pfbid'), videoIds, onGated)
+      return [page, ytDlpReader(env, () => !gated, videoIds)]
     }
   },
   reddit: { read: ['text', 'preview', 'video'], group: [], readers: (_, env) => redditReaders(env) },
@@ -526,12 +527,18 @@ function instagramPageReader(env: ReaderEnv, onGated: () => void): SocialReader 
 }
 
 /** A Facebook post's or photo's logged-out page, after a share's one redirect. */
-function facebookPageReader(env: ReaderEnv, videoIds: Set<string>, onGated: () => void): SocialReader {
+function facebookPageReader(
+  env: ReaderEnv,
+  largePage: boolean,
+  videoIds: Set<string>,
+  onGated: () => void
+): SocialReader {
   return {
     id: 'facebook.page',
     kind: 'page_meta',
     provides: ALL_FIELDS,
-    timeoutMs: env.httpTimeoutMs,
+    // A named page's `pfbid` page is about 13 MB and took up to 4.9 s (#719).
+    timeoutMs: largePage ? Math.max(env.httpTimeoutMs, Math.min(8000, 4 * env.httpTimeoutMs)) : env.httpTimeoutMs,
     isConfigured: () => true,
     async read(target, ctx): Promise<ReaderResult> {
       try {
@@ -641,8 +648,11 @@ function lemon8PageReader(env: ReaderEnv): SocialReader {
           await response.body?.cancel()
           return { ok: false, reason: `http_${response.status}` }
         }
-        const post = parseLemon8Page(await response.text(), target, ctx.maxTextChars)
-        return post ? { ok: true, post } : { ok: false, reason: 'no_post_data' }
+        const html = await response.text()
+        const post = parseLemon8Page(html, target, ctx.maxTextChars)
+        if (post) return { ok: true, post }
+        // A bot check is a refusal. It is never solved or worked around.
+        return { ok: false, reason: isLemon8BotCheck(html) ? 'bot_check' : 'no_post_data' }
       } catch {
         return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'network_error' }
       }
