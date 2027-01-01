@@ -235,6 +235,9 @@ describe('an archive row of a Reddit post that is no longer up', () => {
       'with a longer placeholder as its title',
       { title: '[ Removed by Reddit on account of violating the content policy. ]', selftext: '' }
     ],
+    ['deleted by its author, by its title', { title: '[deleted by user]', selftext: '' }],
+    ['removed by a moderator, by its title', { title: '[ Removed by moderator ]', selftext: '' }],
+    ['deleted later, with the mark as text', { _meta: { was_deleted_later: 'true' } }],
     ['filtered and never restored', { removed_by_category: 'automod_filtered' }],
     ['restored with no text to show for it', { ...restored, selftext: '' }],
     ['restored after a moderator removal', { ...restored, removed_by_category: 'moderator' }]

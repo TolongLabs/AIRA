@@ -199,7 +199,7 @@ function originalRedditPhoto(row: Record<string, unknown>): string | undefined {
   return original.href
 }
 
-const REMOVED_TEXT = /^\[\s*(?:removed|deleted|removed by reddit\b[^\]]*)\s*\]$/i
+const REMOVED_TEXT = /^\[\s*(?:removed|deleted)(?:\s+by\b[^\]]*)?\s*\]$/i
 
 /**
  * True unless the archive row shows a post that is still up. The archive keeps what it first read, so a later deletion
@@ -207,7 +207,7 @@ const REMOVED_TEXT = /^\[\s*(?:removed|deleted|removed by reddit\b[^\]]*)\s*\]$/
  */
 function isRemovedRedditRow(row: Record<string, unknown>, body: string, title: string): boolean {
   const meta = object(row._meta)
-  if (meta.was_deleted_later === true || REMOVED_TEXT.test(body) || REMOVED_TEXT.test(title)) return true
+  if (meta.was_deleted_later || REMOVED_TEXT.test(body) || REMOVED_TEXT.test(title)) return true
   const restored = row.removed_by_category === 'automod_filtered' && meta.was_initially_deleted === true && body !== ''
   return Boolean(row.removed_by_category) && !restored
 }
