@@ -364,9 +364,29 @@ describe('capital letters around code', () => {
       'kept\n````\n\nAfter'
     ],
     ['a fence that never closes', '```\na = 1\n\nkept = 2', '\n\nkept = 2'],
-    ['code fenced on one line', '```a = 1```\n\nafter', '\n\nAfter']
+    ['code fenced on one line', '```a = 1```\n\nafter', '\n\nAfter'],
+    ['a tilde fence', '~~~js\na = 1\n\nkept = `2`\n```\n\nkept\n~~~\n\nafter', 'kept\n~~~\n\nAfter'],
+    ['code opened in the middle of a line', 'see ```a = 1\n\nkept = 2``` ok\n\nafter', 'kept = 2``` ok\n\nAfter'],
+    ['code closed then opened on one line', 'see ```a\n\nb``` or ```c\n\nkept d``` end', '\n\nkept d``` end'],
+    ['two codes on one line', 'see ```a``` or ```b```\n\nafter', '\n\nAfter'],
+    ['a backtick fence with tildes inside', '```\n~~~\n\nkept\n```\n\nafter', 'kept\n```\n\nAfter']
   ])('handles %s', (_name, text, end) => {
     expect(capitaliseParagraphs(text).endsWith(end)).toBe(true)
     expect(capitaliseParagraphs(text)).not.toContain('Kept')
+  })
+
+  it.each(['~~~\nnpm install\n~~~', '~~~js\nconst a = 1\n~~~', 'Run this:\n\n~~~\nnpm install\n~~~'])(
+    'leaves the first line of a tilde fence as written: %j',
+    (text) => {
+      expect(capitaliseParagraphs(text)).toBe(text)
+    }
+  )
+
+  it.each([
+    ['Type ``` first\n\nthen your code', 'Type ``` first\n\nThen your code'],
+    ['Okay\n\n~~~\n\nnext bit\n\nthen this', 'Okay\n\n~~~\n\nNext bit\n\nThen this'],
+    ['Okay\n~~~ hehe\n\nso anyway', 'Okay\n~~~ hehe\n\nSo anyway']
+  ])('takes a marker that nothing closes for ordinary text: %j', (text, expected) => {
+    expect(capitaliseParagraphs(text)).toBe(expected)
   })
 })
