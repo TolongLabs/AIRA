@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { parse, stringify } from 'yaml'
 import { realOps } from '../../scripts/release/ops.js'
 import {
   BUDGET,
@@ -62,6 +63,8 @@ const NOTES = 'docs/releases/1.8.1.md'
 const child = (architecture: string, digest: string) => ({ digest, platform: { os: 'linux', architecture } })
 const CI = '.github/workflows/ci.yml'
 const WORKFLOW = readFileSync(CI, 'utf8')
+/** Its rehearsal job alone. The tests that stop a promotion at every call read it hundreds of times. */
+const REHEARSAL = stringify({ jobs: { 'qa-deploy': parse(WORKFLOW).jobs['qa-deploy'] } })
 const index = {
   mediaType: 'application/vnd.oci.image.index.v1+json',
   manifests: [child('amd64', AMD), child('arm64', ARM)]
@@ -114,7 +117,7 @@ function world() {
       'package.json': JSON.stringify({ version: '1.8.1' }),
       '.release-please-manifest.json': JSON.stringify({ '.': '1.8.1' }),
       'CHANGELOG.md': changelog,
-      [CI]: WORKFLOW,
+      [CI]: REHEARSAL,
       [NOTES]: releaseNotesFile('1.8.1')
     } as Record<string, string>,
     tags: new Map([['v1.8.0', PRIOR]]),
@@ -996,6 +999,7 @@ describe('the qa-deploy job at the release commit', () => {
 
   it('accepts the qa-deploy job of this repository', () => {
     const w = world()
+    w.state.files[CI] = WORKFLOW
     w.run()
     expect(w.state.writes).toEqual(ALL)
   })
@@ -1026,6 +1030,7 @@ describe('the qa-deploy job at the release commit', () => {
     ['a job that may fail', '    needs:', '    continue-on-error: true\n    needs:'],
     ['a disabled job', /\n {4}if: .*\n/, '\n    if: false\n'],
     ['no qa-deploy job', '  qa-deploy:', '  other:'],
+    ['a qa-deploy job under another name', '  qa-deploy:\n', '  qa-deploy:\n    name: rehearsal\n'],
     ...[
       'Rehearse from 1.8.0 sha256:0',
       'Rehearse from ${{ steps.baseline.outputs.version }}',
@@ -1036,6 +1041,9 @@ describe('the qa-deploy job at the release commit', () => {
       `      - name: ${JSON.stringify(name)}\n        run: 'true'\n      - name: Pull both`
     ])
   ])('stops for %s', (_, from, to) => stops(changed(from, to)))
+
+  it('stops for another job that is shown as qa-deploy', () =>
+    stops(WORKFLOW.replace('\n  image-index:\n', '\n  image-index:\n    name: qa-deploy\n')))
 })
 
 describe('everything already written is checked before the next write', () => {

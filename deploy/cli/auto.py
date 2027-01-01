@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -124,8 +125,13 @@ def save(home, state):
     if len(_text(state)) > STATE_BYTES:
         state["records"] = {}
     if len(_text(state)) > STATE_BYTES:
-        # Every held digest stays; only its text gets shorter.
+        # Every held digest stays; only its text gets shorter, and goes when that is not enough.
         state["held"] = {digest: [lines[0][:80]] for digest, lines in state["held"].items()}
+    if len(_text(state)) > STATE_BYTES:
+        state["held"] = dict.fromkeys(state["held"], ["See the release notes."])
+    if len(_text(state)) > STATE_BYTES:
+        raise _refuse("state_too_large", "The updater state would grow too large to read.",
+                      "Nothing was saved. Inspect updater/auto.json.")
     _write(folder(home) / "auto.json", state)
 
 
@@ -357,6 +363,8 @@ def _adopt(home, state):
             if "previous" in entry:
                 _point(home, Path(entry["previous"]))
             entry.pop("tree", None)
+            if state["verifier"]:
+                _docker(["image", "tag", state["verifier"]["imageId"], VERIFIER_TAG + state["installId"]])
         if passed is False:
             state.update(adopting=None, selfTest=version)
     save(home, state)
@@ -665,8 +673,10 @@ def run_once(home):
         elif state["finish"] and state["finish"]["tries"] < TRIES and not request:
             _complete(home, state, lock.fd)
         elif not request and os.path.lexists(folder(home) / "auto.off"):
+            _prune(home, state)
             return {"result": "paused", "reason": None}
         elif not request and (state["notBefore"] or 0) > time.time():
+            _prune(home, state)
             return {"result": "waiting", "reason": None}
         else:
             try:
@@ -974,8 +984,11 @@ def run(args, op):
     if failed:
         recovery = "Run aira update status."
         if command == "bootstrap" and last.get("reason") == "manual":
+            # The `aira` on PATH may still be the release before the updater, which has no `apply`.
+            launcher = shlex.quote(str(folder(home) / "current" / "aira"))
+            command_line = _next_command(load(home)).replace("aira", launcher, 1)
             recovery = ("Only aira update apply approves a held release. Do what it asks, then run "
-                        f"{_next_command(load(home))}.")
+                        f"{command_line} --home {shlex.quote(str(home))}")
         err = operational_error("update_not_installed",
                                 f"The update did not complete: {last['result']} {last.get('reason') or ''}".strip(),
                                 "update", recovery)

@@ -681,6 +681,35 @@ class SecondReviewTests(unittest.TestCase):
         self.assertEqual(len(self.host.state()["held"]), 300)
         self.assertTrue(all(self.host.state()["held"].values()))
 
+    def test_b5_thousands_of_wide_held_texts_stay_readable(self):
+        state = self.host.state()
+        state["held"] = {"sha256:" + format(i, "064x"): ["\U0001f600" * 500] * 5 for i in range(4000)}
+        auto.save(self.host.home, state)
+        self.assertLess((auto.folder(self.host.home) / "auto.json").stat().st_size, 4 * 1024 * 1024)
+        held = self.host.state()["held"]
+        self.assertEqual(len(held), 4000)
+        self.assertTrue(all(held.values()))
+
+    def test_b5_a_state_that_cannot_shrink_is_refused_and_the_old_one_stays(self):
+        auto.save(self.host.home, self.host.state())
+        before = (auto.folder(self.host.home) / "auto.json").read_text()
+        state = {**self.host.state(), "rejected": {"v1.2.3": "x" * auto.STATE_BYTES}}
+        with self.assertRaises(auto.CommandError) as caught:
+            auto.save(self.host.home, state)
+        self.assertEqual(caught.exception.code, "state_too_large")
+        self.assertEqual((auto.folder(self.host.home) / "auto.json").read_text(), before)
+
+    def test_a_paused_host_keeps_no_third_tree_after_an_adoption_retry(self):
+        (auto.folder(self.host.home) / "auto.off").write_text("{}")
+        self.host.tag_fails = True
+        auto.apply(self.host.home, "v1.10.0", False, False)
+        self.host.tag_fails = False
+        self.assertEqual(self.host.run()["result"], "paused")
+        self.assertEqual(self.host.state()["verifier"]["imageId"], NEW_IMAGE)
+        # A folder without the updater's mark, as the fixture's first one, is never removed.
+        trees = [tree for tree in (auto.folder(self.host.home) / "trees").iterdir() if auto._made_here(tree)]
+        self.assertEqual(trees, [auto._current(self.host.home)])
+
     def test_the_extraction_container_goes_with_its_volume(self):
         self.real_tree()
         auto._tree(self.host.home, "v1.10.0", NEW_IMAGE)
@@ -691,6 +720,8 @@ class SecondReviewTests(unittest.TestCase):
         for line in runbook.split("\n"):
             if "up -d aira" in line:
                 self.assertIn('env -i HOME="$HOME" PATH="$PATH" docker compose', line)
+        self.assertNotIn("up -d aira", runbook)
+        self.assertIn("create --pull never aira", runbook)
         self.assertIn("docker start <id>", runbook)
         self.assertNotIn("compose.yml stop aira", (ROOT / "docs" / "trd" / "deployment.md").read_text())
 
@@ -724,7 +755,9 @@ class BootstrapTests(unittest.TestCase):
         self.host.answers = [candidate(manual=["x"])]
         result = auto.run(Namespace(home=str(self.host.home), update_command="bootstrap", version="v1.10.0",
                                     digest=NEW_DIGEST), "op")
-        self.assertIn("aira update apply v1.10.0", json.dumps(result))
+        # The `aira` on PATH may still be the release before the updater, which has no `apply`.
+        launcher = auto.folder(self.host.home) / "current" / "aira"
+        self.assertIn(f"{launcher} update apply v1.10.0 --home {self.host.home}", json.dumps(result))
 
     def test_bootstrap_over_a_local_build_then_the_first_automatic_update(self):
         self.host.core["ref"] = auto.IMAGE + ":sha-0123456"

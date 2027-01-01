@@ -266,7 +266,8 @@ It verifies all of this before the first write of every run:
    In `ci.yml` at the release commit, `qa-deploy` needs `image-index`, runs on a push to `main` only, and holds exactly
    the rehearsal step that `scripts/release/promote.ts` defines: its name, its environment with both digests and the
    required cases, the command and the report check. No other step of the job may have a name that starts with
-   `Rehearse` or holds an expression. Any difference, a condition on the step, or `continue-on-error` stops the job
+   `Rehearse` or holds an expression, and no job of `ci.yml` may have a display name. Any difference, a condition on the
+   step, or `continue-on-error` stops the job
    with `qa_deploy_not_by_digest`. Only the latest real execution of `qa-deploy` after that index counts;
    a copy that a re-run kept has the original times. A commit from before that job cannot be promoted.
 4. The index holds exactly one Linux amd64 and one Linux arm64 child. The registry tag `sha-<7>` of the commit
@@ -976,7 +977,8 @@ mount, no token and no variable of the install, for 120 seconds at most. It read
 JSON line. The records come from each release's `release-record.json`. One over 64 KiB holds. The fields the walk reads
 are cached by digest, with nothing else inside `predecessor` and `operator`; the newest release's record is always read
 as published now, and a hold empties the cache. A state that would be written over 3 MiB drops the cache first, then
-shortens the held text. No held digest is dropped. The reader takes 4 MiB.
+shortens the held text, and at last replaces it. No held digest is dropped; a state that is still too large is refused
+and the old one stays. The reader takes 4 MiB.
 
 - **Up to date** only when the newest published release, by version and digest, is what runs here.
 - Else follow `predecessor` from the newest down to the installed version and digest without a gap. The last link is the
@@ -1006,7 +1008,8 @@ the unattended updates.
 
 `bootstrap` may cross the gap, but not a held release. A release with a `Manual:` line, one that asks to be
 bootstrapped by hand included, is enrolled and then refused as `manual`. Do what the lines ask, then run the command the
-refusal names, `aira update apply vX.Y.Z`, with `--accept-gap` when it says so. Only `apply` approves a held release.
+refusal names: `update apply vX.Y.Z` of the launcher below `updater/current`, because the installed `aira` can still be
+an older one, with `--accept-gap` when it says so. Only `apply` approves a held release.
 
 ### Prepare
 
