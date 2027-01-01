@@ -21,7 +21,8 @@ House rules for this repository.
 
 ## Tests
 
-- Place tests beside the layer they belong to using Vitest, following the layers in `docs/trd/harness.md`.
+- Place tests beside the layer they belong to, following the layers in `docs/trd/harness.md`. Use Vitest for
+  TypeScript and `unittest` for Python (`tests/cli`, `deploy/gateway/tests`).
 
 ## Commits
 
