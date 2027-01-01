@@ -706,6 +706,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
           .parse(JSON.parse(researchRow.findings))
           .sources.map((source) => source.url)
     }
+    // Keyed by the message, so that a repeat replays what a lost turn's command committed.
+    const callKey = `msg:${chat.chatId}:${newest.mid}`
     let handoverReceipts: string[] = []
     let handover = false
     let handoverText = ''
@@ -724,7 +726,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
       } else if (offer && answer === 'accepted' && text.trim().toLowerCase() !== '/pdf' && deps.commands) {
         const command = deps.commands.match('/pdf', context)[0]
         if (command) {
-          const result = await deps.commands.runDirect({ ...command, acceptsOffer: true }, context)
+          const result = await deps.commands.runDirect({ ...command, callKey, acceptsOffer: true }, context)
           if (!result.ok) return failDirect(result, 'report_pdf failed')
           handover = result.receipts.length > 0
           handoverReceipts = result.receipts
@@ -1056,7 +1058,7 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     if (deps.commands && direct.length) {
       if (!commands.length) stamp('built')
       for (const [index, command] of direct.entries()) {
-        const result = await deps.commands.runDirect({ ...command, index }, context)
+        const result = await deps.commands.runDirect({ ...command, callKey, index }, context)
         if (!result.ok) {
           failDirect(result, `the command ${command.name} failed`)
           answers.push('**That Did Not Work**\nTry Again In A Minute')

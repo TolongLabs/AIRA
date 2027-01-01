@@ -279,6 +279,30 @@ describe('a crashed command that another message follows', () => {
   })
 })
 
+describe('a command that committed before its turn was lost', () => {
+  it.each([false, true])('does not run again (another message in between: %s)', async (between) => {
+    const { app, gateway } = await startApp(queueModel([{ text: 'model reply' }]))
+    const muted = () =>
+      app.storage.read((db) => db.prepare("SELECT value FROM setting WHERE key='muted'").pluck().get())
+    const first = (await gateway.send(msg('mid-1', '/mute'))).content
+    expect(muted()).toContain('by')
+    // As a stop between the command's commit and the close of its turn leaves it.
+    app.storage.tx((db) => {
+      db.prepare("DELETE FROM session_message WHERE role='assistant'").run()
+      db.prepare("UPDATE turn SET state='interrupted'").run()
+      db.prepare("UPDATE inbound_message SET state='received', closed_at=NULL").run()
+    })
+    await gateway.send(msg('mid-2', '/unmute'))
+    const after = muted()
+    if (between) await gateway.send(msg('mid-3', 'invented words', 'test-member-bob'))
+    expect((await gateway.send(msg('mid-1', '/mute'))).content).toBe(first)
+    expect(muted()).toBe(after)
+    expect(
+      app.storage.read((db) => db.prepare("SELECT count(*) FROM receipt WHERE kind='mute.on'").pluck().get())
+    ).toBe(1)
+  })
+})
+
 describe('a confirmation handed to Agents', () => {
   /** A turn that claimed `mid-1` and its own `mid-2`, and handed a confirmation to Agents. */
   async function handedOver() {
