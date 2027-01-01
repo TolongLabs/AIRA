@@ -494,8 +494,7 @@ When a platform needs a new reader, or social extraction breaks because yt-dlp i
 5. The unavailable path returns `binary_missing`, or the platform's working fallback path.
 
 Files: `src/social/urls.ts`, `src/social/viewer.ts`, `src/social/readers.ts`,
-`src/social/parsers.ts`,
-`src/social/yt-dlp.ts`, `src/social/replies/service.ts`.
+`src/social/parsers.ts`, `src/social/yt-dlp.ts`, `src/social/replies/service.ts`.
 
 Check: `tests/contract/social-urls.test.ts`, `tests/contract/social-service.test.ts`.
 
