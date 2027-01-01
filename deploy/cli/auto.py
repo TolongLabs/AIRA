@@ -1423,15 +1423,16 @@ def off(home):
 
 # --- Report ----------------------------------------------------------------------------------------------------------
 
-def _next_command(state):
+def _next_command(home, state):
+    """Always with --home: without it the command reaches the installation that AIRA_HOME or the locator names."""
     hold = _host_hold(state)
     if not hold:
         return None
-    if hold["reason"] == "gap" and hold["version"]:
-        return f"aira update apply {hold['version']} --accept-gap"
-    if hold["reason"] in ("manual", "rejected") and hold["version"]:
-        return f"aira update apply {hold['version']}" + (" --accept-gap" if hold.get("gap") else "")
-    return "aira update status"
+    words = "status"
+    if hold["reason"] in ("gap", "manual", "rejected") and hold["version"]:
+        gap = hold["reason"] == "gap" or hold.get("gap")
+        words = f"apply {hold['version']}" + (" --accept-gap" if gap else "")
+    return f"aira update {words} --home {shlex.quote(str(home))}"
 
 
 def status(home):
@@ -1459,7 +1460,7 @@ def status(home):
                                 "ageSeconds": max(0, int(time.time()) - attempt["startedAt"])},
         "unfinished": state["finish"] and state["finish"]["version"],
         "hold": _host_hold(state),
-        "next": _next_command(state),
+        "next": _next_command(home, state),
         "rejected": state["rejected"],
         "afterwards": state["afterwards"],
         "selfTestFailed": state.get("selfTest"),
@@ -1566,9 +1567,9 @@ def run(args, op):
         if command == "bootstrap" and last.get("reason") == "manual":
             # The `aira` on PATH may still be the release before the updater, which has no `apply`.
             launcher = shlex.quote(str(folder(home) / "current" / "aira"))
-            command_line = _next_command(load(home)).replace("aira", launcher, 1)
+            command_line = _next_command(home, load(home)).replace("aira", launcher, 1)
             recovery = ("Only aira update apply approves a held release. Do what it asks, then run "
-                        f"{command_line} --home {shlex.quote(str(home))}")
+                        f"{command_line}")
         err = operational_error("update_not_installed",
                                 f"The update did not complete: {last['result']} {last.get('reason') or ''}".strip(),
                                 "update", recovery)

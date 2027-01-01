@@ -744,7 +744,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.host.installs, [])
         report = auto.status(self.host.home)
         self.assertEqual((report["hold"]["lines"], report["next"]),
-                         (["bootstrap by hand"], "aira update apply v1.10.0 --accept-gap"))
+                         (["bootstrap by hand"],
+                          f"aira update apply v1.10.0 --accept-gap --home {self.host.home}"))
         self.assertEqual(auto.apply(self.host.home, "v1.10.0", True, False)["result"], "deployed")
         self.assertEqual(self.host.state()["held"], {})
 
@@ -840,11 +841,21 @@ class CommandTests(unittest.TestCase):
         self.host.run()
         report = auto.run(self.args("status"), "op")["updater"]
         self.assertEqual(report["installed"], "v1.9.0")
-        self.assertEqual(report["next"], "aira update apply v1.10.0")
+        self.assertEqual(report["next"], f"aira update apply v1.10.0 --home {self.host.home}")
         self.assertIsInstance(report["lastGoodCheck"], int)
         warnings = []
         auto.on_status(self.host.home, warnings)
         self.assertIn("manual", warnings[0])
+
+    def test_the_next_command_names_its_installation_also_when_another_is_selected(self):
+        # Without --home the command would change the installation that AIRA_HOME or the locator names.
+        home = Path("/srv/aira one")
+        for hold, words in (({"reason": "gap", "version": "v1.10.0"}, "apply v1.10.0 --accept-gap"),
+                            ({"reason": "manual", "version": "v1.10.0"}, "apply v1.10.0"),
+                            ({"reason": "rejected", "version": "v1.10.0", "gap": True}, "apply v1.10.0 --accept-gap"),
+                            ({"reason": "other", "version": None}, "status")):
+            with self.subTest(hold), mock.patch.object(auto, "_host_hold", return_value=hold):
+                self.assertEqual(auto._next_command(home, {}), f"aira update {words} --home '/srv/aira one'")
 
     def test_a_complete_standalone_install_is_refused_only_what_belongs_to_a_host(self):
         install.write_manifest(self.host.home, install.Manifest(
