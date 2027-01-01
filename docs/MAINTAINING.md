@@ -753,154 +753,154 @@ Common keys: each one's kind, default and owning TRD module. This is not the ful
 every `config.yml` key and `src/settings/keys.ts` every chat setting. [Data And Settings](trd/data.md) owns where
 values live. "Undocumented" means no TRD module documents the key.
 
-| Key                                                                                  | Kind         | Default                                   | Owns It                                 |
-| ------------------------------------------------------------------------------------ | ------------ | ----------------------------------------- | --------------------------------------- |
-| `turn.batchMs`                                                                       | config.yml   | 1500                                      | [Reliability](trd/reliability.md)       |
-| `llm.turnDeadlineMs`                                                                 | config.yml   | 45000                                     | [Reliability](trd/reliability.md)       |
-| `alerts.minGapMs`                                                                    | config.yml   | 900000                                    | [Reliability](trd/reliability.md)       |
-| `shutdown.graceMs`                                                                   | config.yml   | 20000                                     | [Reliability](trd/reliability.md)       |
-| `prompt.maxSystemTokens`                                                             | config.yml   | 8000, at least 800                        | [Prompt Engine](trd/prompt-engine.md)   |
-| `judge.mood`                                                                         | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)   |
-| `judge.situational`                                                                  | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)   |
-| `judge.moodMinProbability`                                                           | config.yml   | 0.3                                       | [Prompt Engine](trd/prompt-engine.md)   |
-| `judge.timeoutMs`                                                                    | config.yml   | not stated                                | undocumented                            |
-| `format.timeZone`                                                                    | config.yml   | Asia/Kuala_Lumpur                         | [Prompt Engine](trd/prompt-engine.md)   |
-| `format.bubbleMaxChars`                                                              | config.yml   | 3800                                      | [Prompt Engine](trd/prompt-engine.md)   |
-| `format.maxBubbles`                                                                  | config.yml   | 1                                         | [Prompt Engine](trd/prompt-engine.md)   |
-| `format.leakCheck`                                                                   | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)   |
-| `tools.defaultTimeoutMs`                                                             | config.yml   | 15000                                     | [Tools And Commands](trd/tools.md)      |
-| `tools.maxCallsPerTurn`                                                              | config.yml   | ceiling 8                                 | undocumented                            |
-| `tools.timeBudgetMs`                                                                 | config.yml   | set in config                             | [System Architecture](trd/system.md)    |
-| `search.provider`                                                                    | config.yml   | set in config                             | [System Architecture](trd/system.md)    |
-| `social.*`                                                                           | config.yml   | set in config                             | [System Architecture](trd/system.md)    |
-| `social.mirrors.tiktok`, `social.mirrors.reddit`                                     | config.yml   | off; TikTok also has Apify fallback       | [Tools And Commands](trd/tools.md)      |
-| `social.mirrors.rednote`, `social.mirrors.douyin`, `social.mirrors.linkedin`         | config.yml   | off; Apify mirrors                        | [Tools And Commands](trd/tools.md)      |
-| `owner.timeoutMs`                                                                    | config.yml   | unset; port falls back 10000              | [Tools And Commands](trd/tools.md)      |
-| `owner.marketsConfig`                                                                | config.yml   | empty; watch tools stay off               | [Tools And Commands](trd/tools.md)      |
-| `memory.episodeIdleMs`                                                               | config.yml   | 180000                                    | [Memory](trd/memory.md)                 |
-| `memory.episodeMaxMessages`                                                          | config.yml   | 25                                        | [Memory](trd/memory.md)                 |
-| `judge.memoryAdmit`                                                                  | config.yml   | 0.5                                       | [Memory](trd/memory.md)                 |
-| `judge.memoryVerify`                                                                 | config.yml   | 0.5                                       | [Memory](trd/memory.md)                 |
-| `judge.model`                                                                        | config.yml   | empty; memory admits nothing              | undocumented                            |
-| `llm.transport`                                                                      | config.yml   | api                                       | [Models](trd/models.md)                 |
-| `llm.fallbackTransport`                                                              | config.yml   | api                                       | [Models](trd/models.md)                 |
-| `llm.maxRetries`                                                                     | config.yml   | 2                                         | [Models](trd/models.md)                 |
-| `llm.breakerMs`                                                                      | config.yml   | 600000                                    | [Models](trd/models.md)                 |
-| `llm.monthlyBudgetUsd`                                                               | config.yml   | 50                                        | [Models](trd/models.md)                 |
-| `llm.<role>.provider`                                                                | config.yml   | set per role                              | [Models](trd/models.md)                 |
-| `llm.<role>.model`                                                                   | config.yml   | set per role                              | [Models](trd/models.md)                 |
-| `llm.<role>.baseUrl`                                                                 | config.yml   | set per role                              | [Models](trd/models.md)                 |
-| `llm.<role>.effort`                                                                  | config.yml   | medium main, high fallback                | [Models](trd/models.md)                 |
-| `llm.<role>.deepEffort`                                                              | config.yml   | high main, max fallback                   | [Models](trd/models.md)                 |
-| `llm.<role>.usdPerMTokIn, usdPerMTokOut, usdPerMTokCached`                           | config.yml   | set in config                             | [Models](trd/models.md)                 |
-| `llm.subscription.runnerUrl`                                                         | config.yml   | `http://127.0.0.1:9882`                   | [Models](trd/models.md)                 |
-| `llm.subscription.toolServerPort`, `llm.subscription.toolServerUrl`                  | config.yml   | 9883                                      | [Models](trd/models.md)                 |
-| `media.watcher.model`                                                                | config.yml   | gemini-3.5-flash-lite                     | [Models](trd/models.md)                 |
-| `media.gatewayDirs`                                                                  | config.yml   | empty                                     | [Models](trd/models.md)                 |
-| `media.timeoutMs`                                                                    | config.yml   | 30000                                     | [Models](trd/models.md)                 |
-| `media.maxVideoSeconds`                                                              | config.yml   | 300                                       | [Models](trd/models.md)                 |
-| `media.maxLinkVideoSeconds`                                                          | config.yml   | 600                                       | [Models](trd/models.md)                 |
-| `media.maxBytes`                                                                     | config.yml   | 20000000                                  | undocumented                            |
-| `media.maxAudioSeconds`                                                              | config.yml   | 600                                       | undocumented                            |
-| `SocialPostSettings.timeoutMs, maxTextChars, cacheTtlMs, maxCacheEntries, ytDlpPath` | config.yml   | required; no defaults                     | undocumented                            |
-| `ReplyReaderSettings.maxReplies, maxReplyChars`                                      | config.yml   | required; `maxReplies` clamps 1 to 50     | undocumented                            |
-| `gateway.selfIds`, `gateway.jobs`                                                    | config.yml   | empty; no ids or jobs                     | [System Architecture](trd/system.md)    |
-| `gateway.requireToken`                                                               | config.yml   | warn                                      | [Agents MCP](trd/agents.md)             |
-| `agents.enabled`                                                                     | config.yml   | off                                       | [Agents MCP](trd/agents.md)             |
-| `storage.path`                                                                       | config.yml   | `/data`                                   | [Persistence](trd/storage.md)           |
-| `storage.minFreeMb`, `storage.criticalFreeMb`, `storage.checkEveryMin`               | config.yml   | 2048, 512, 5                              | [Persistence](trd/storage.md)           |
-| `storage.cacheMaxMb`                                                                 | config.yml   | 512                                       | [Persistence](trd/storage.md)           |
-| `backup.everyMin`, `backup.keepDays`, `backup.offsite`                               | config.yml   | 15, 14, off                               | [Persistence](trd/storage.md)           |
-| `archive.enabled`                                                                    | config.yml   | on                                        | [Persistence](trd/storage.md)           |
-| `records.retentionDays`                                                              | config.yml   | 90                                        | [Records](trd/records.md)               |
-| `records.diagnosticsHours`                                                           | config.yml   | 72                                        | [Records](trd/records.md)               |
-| `records.windowDays`                                                                 | config.yml   | 7                                         | [Records](trd/records.md)               |
-| `log.level`                                                                          | config.yml   | info                                      | [Records](trd/records.md)               |
-| `research.maxSearches`                                                               | config.yml   | 6                                         | [Research And Reports](trd/research.md) |
-| `research.maxPages`                                                                  | config.yml   | 8                                         | [Research And Reports](trd/research.md) |
-| `research.deadlineMs`                                                                | config.yml   | 120000                                    | [Research And Reports](trd/research.md) |
-| `research.offerMinutes`                                                              | config.yml   | 30                                        | [Research And Reports](trd/research.md) |
-| `render.report.pageSize`                                                             | config.yml   | A4                                        | [Research And Reports](trd/research.md) |
-| `render.report.accent`                                                               | config.yml   | `#2f6fde`                                 | [Research And Reports](trd/research.md) |
-| `render.report.fontSize`                                                             | config.yml   | 10.5                                      | [Research And Reports](trd/research.md) |
-| `render.report.cover`                                                                | config.yml   | true                                      | [Research And Reports](trd/research.md) |
-| `render.report.sourcesAppendix`                                                      | config.yml   | true                                      | [Research And Reports](trd/research.md) |
-| `render.report.header`                                                               | config.yml   | empty string                              | [Research And Reports](trd/research.md) |
-| `render.timeoutMs`                                                                   | config.yml   | 20000                                     | [Research And Reports](trd/research.md) |
-| `site.port`                                                                          | config.yml   | 9890                                      | [Owner Site](trd/site.md)               |
-| `site.allowedOrigins`                                                                | config.yml   | empty list                                | [Owner Site](trd/site.md)               |
-| `deploy.checkEveryMin`                                                               | config.yml   | 15; unread, timer rules                   | [Deployment](trd/deployment.md)         |
-| `deploy.waitForIdleMs`                                                               | config.yml   | 120000; unread, fixed in the release      | [Deployment](trd/deployment.md)         |
-| `deploy.healthTimeoutMs`                                                             | config.yml   | 60000; unread, fixed in the release       | [Deployment](trd/deployment.md)         |
-| `gateway.hostDataDir`                                                                | config.yml   | empty; start-up fails                     | [Deployment](trd/deployment.md)         |
-| `character`                                                                          | chat setting | unset; set at install                     | [Data And Settings](trd/data.md)        |
-| `language`                                                                           | chat setting | auto                                      | [Data And Settings](trd/data.md)        |
-| `freeResponse`                                                                       | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `allowedSenders`                                                                     | chat setting | all                                       | [Data And Settings](trd/data.md)        |
-| `model`                                                                              | chat setting | inherit                                   | [Data And Settings](trd/data.md)        |
-| `replyLength`                                                                        | chat setting | auto                                      | [Data And Settings](trd/data.md)        |
-| `expressions`                                                                        | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `quietHours`                                                                         | chat setting | unset                                     | [Data And Settings](trd/data.md)        |
-| `muted`                                                                              | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.proactive`                                                                 | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.memory`                                                                    | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.reminders`                                                                 | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.search`                                                                    | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.social`                                                                    | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.photos`                                                                    | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.media`                                                                     | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.voice`                                                                     | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.lessons`                                                                   | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.research`                                                                  | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.reports`                                                                   | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.toolFooter`                                                                | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.owner`                                                                     | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `report.format`                                                                      | chat setting | unset; renderer defaults                  | [Data And Settings](trd/data.md)        |
-| `nameCall`                                                                           | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `nameCall.names`                                                                     | chat setting | card names and aliases                    | [Data And Settings](trd/data.md)        |
-| `features.contextChaining`                                                           | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `context.chainMessages`                                                              | chat setting | 20                                        | [Data And Settings](trd/data.md)        |
-| `reactions`                                                                          | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `reactions.chance`                                                                   | chat setting | 33                                        | [Data And Settings](trd/data.md)        |
-| `commands.maxPerMessage`                                                             | chat setting | 1; at most 5                              | [Data And Settings](trd/data.md)        |
-| `tools.maxPerMessage`                                                                | chat setting | 3                                         | [Data And Settings](trd/data.md)        |
-| `footerEmoji`                                                                        | chat setting | card icon when unset                      | [Data And Settings](trd/data.md)        |
-| `mcp.<server id>`                                                                    | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.context`                                                                   | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `context.maxMessages`                                                                | chat setting | 40                                        | [Data And Settings](trd/data.md)        |
-| `features.autoEffort`                                                                | chat setting | true                                      | [Data And Settings](trd/data.md)        |
-| `features.autofetch`                                                                 | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.identify`                                                                  | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.feedback`                                                                  | chat setting | false                                     | [Data And Settings](trd/data.md)        |
-| `features.agents`                                                                    | chat setting | false                                     | [Agents MCP](trd/agents.md)             |
-| `report.defaultFormat`                                                               | chat setting | pdf                                       | [Data And Settings](trd/data.md)        |
-| `AIRA_HOST_DATA_DIR`                                                                 | env          | unset; readers empty, schedule needs path | [System Architecture](trd/system.md)    |
-| `HERMES_HOME`                                                                        | env          | unset; schedule and tagger refuse         | [System Architecture](trd/system.md)    |
-| `AIRA_REACTION_CHANCE`                                                               | env          | 0.33 fallback                             | [System Architecture](trd/system.md)    |
-| `AIRA_REACTION_COOLDOWN`                                                             | env          | 180 seconds                               | undocumented                            |
-| `AIRA_REACTIONS`                                                                     | env          | on unless 0, off, no or false             | undocumented                            |
-| `AIRA_BRIDGE_PORT`                                                                   | env          | 3000                                      | undocumented                            |
-| `AIRA_EDIT_MIN`                                                                      | env          | 2.5 seconds                               | undocumented                            |
-| `AIRA_EDIT_MAX`                                                                      | env          | 3.0 seconds                               | undocumented                            |
-| `LLM_API_KEY`, `LLM_FALLBACK_API_KEY`                                                | env          | unset; API role off                       | [System Architecture](trd/system.md)    |
-| `RUNNER_TOKEN`                                                                       | env          | unset; subscription needs it              | [Models](trd/models.md)                 |
-| `TYPESAFE_API_KEY`                                                                   | env          | unset; judge off                          | [System Architecture](trd/system.md)    |
-| `EXA_API_KEY`                                                                        | env          | unset; search off                         | [System Architecture](trd/system.md)    |
-| `MEDIA_WATCHER_API_KEY`                                                              | env          | unset; media watcher off                  | [Models](trd/models.md)                 |
-| `YOUTUBE_API_KEY`                                                                    | env          | unset; replies not configured             | undocumented                            |
-| `APIFY_API_TOKEN` (`APIFY_API_KEY` alias)                                            | env          | unset; Apify mirrors/fallback off         | [Tools And Commands](trd/tools.md)      |
-| `PATH`                                                                               | env          | empty string when unset                   | undocumented                            |
-| `process.env.*`                                                                      | env          | under 6 chars skipped for masking         | [Records](trd/records.md)               |
-| `AIRA_SITE_BIND`                                                                     | env          | `127.0.0.1`                               | [Deployment](trd/deployment.md)         |
-| `AIRA_SITE_PORT`                                                                     | env          | 9890                                      | [Deployment](trd/deployment.md)         |
-| `AIRA_PORT`                                                                          | env          | 9881                                      | [Deployment](trd/deployment.md)         |
-| `AIRA_DATA_DIR`                                                                      | env          | `./data`                                  | [Deployment](trd/deployment.md)         |
-| `AIRA_IMAGE`                                                                         | env          | `ghcr.io/tolonglabs/aira`                 | [Deployment](trd/deployment.md)         |
-| `AIRA_VERSION`                                                                       | env          | stable                                    | [Deployment](trd/deployment.md)         |
-| `AIRA_CORE_URL`                                                                      | env          | `http://127.0.0.1:9881`                   | [Deployment](trd/deployment.md)         |
-| `AIRA_DEPLOY_LOG`                                                                    | env          | `deploys.jsonl` in the install folder     | undocumented                            |
-| `RUNNER_PORT`                                                                        | env          | 9882                                      | undocumented                            |
-| `RUNNER_PROGRAM`                                                                     | env          | `claude`                                  | undocumented                            |
+| Key                                                                          | Kind         | Default                                   | Owns It                                   |
+| ---------------------------------------------------------------------------- | ------------ | ----------------------------------------- | ----------------------------------------- |
+| `turn.batchMs`                                                               | config.yml   | 1500                                      | [Reliability](trd/reliability.md)         |
+| `llm.turnDeadlineMs`                                                         | config.yml   | 45000                                     | [Reliability](trd/reliability.md)         |
+| `alerts.minGapMs`                                                            | config.yml   | 900000                                    | [Reliability](trd/reliability.md)         |
+| `shutdown.graceMs`                                                           | config.yml   | 20000                                     | [Reliability](trd/reliability.md)         |
+| `prompt.maxSystemTokens`                                                     | config.yml   | 8000, at least 800                        | [Prompt Engine](trd/prompt-engine.md)     |
+| `judge.mood`                                                                 | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)     |
+| `judge.situational`                                                          | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)     |
+| `judge.moodMinProbability`                                                   | config.yml   | 0.3                                       | [Prompt Engine](trd/prompt-engine.md)     |
+| `judge.timeoutMs`                                                            | config.yml   | 1500                                      | [Memory](trd/memory.md)                   |
+| `format.timeZone`                                                            | config.yml   | Asia/Kuala_Lumpur                         | [Prompt Engine](trd/prompt-engine.md)     |
+| `format.bubbleMaxChars`                                                      | config.yml   | 3800                                      | [Prompt Engine](trd/prompt-engine.md)     |
+| `format.maxBubbles`                                                          | config.yml   | 1                                         | [Prompt Engine](trd/prompt-engine.md)     |
+| `format.leakCheck`                                                           | config.yml   | on                                        | [Prompt Engine](trd/prompt-engine.md)     |
+| `tools.defaultTimeoutMs`                                                     | config.yml   | 15000                                     | [Tools And Commands](trd/tools.md)        |
+| `tools.maxCallsPerTurn`                                                      | config.yml   | ceiling 8                                 | undocumented                              |
+| `tools.timeBudgetMs`                                                         | config.yml   | set in config                             | [System Architecture](trd/system.md)      |
+| `search.provider`                                                            | config.yml   | set in config                             | [System Architecture](trd/system.md)      |
+| `social.*`                                                                   | config.yml   | set in config                             | [System Architecture](trd/system.md)      |
+| `social.mirrors.tiktok`, `social.mirrors.reddit`                             | config.yml   | off; TikTok also has Apify fallback       | [Tools And Commands](trd/tools.md)        |
+| `social.mirrors.rednote`, `social.mirrors.douyin`, `social.mirrors.linkedin` | config.yml   | off; Apify mirrors                        | [Tools And Commands](trd/tools.md)        |
+| `owner.timeoutMs`                                                            | config.yml   | 15000                                     | [Tools And Commands](trd/tools.md)        |
+| `owner.marketsConfig`                                                        | config.yml   | empty; watch tools stay off               | [Tools And Commands](trd/tools.md)        |
+| `memory.episodeIdleMs`                                                       | config.yml   | 180000                                    | [Memory](trd/memory.md)                   |
+| `memory.episodeMaxMessages`                                                  | config.yml   | 25                                        | [Memory](trd/memory.md)                   |
+| `judge.memoryAdmit`                                                          | config.yml   | 0.5                                       | [Memory](trd/memory.md)                   |
+| `judge.memoryVerify`                                                         | config.yml   | 0.5                                       | [Memory](trd/memory.md)                   |
+| `judge.model`                                                                | config.yml   | empty; memory admits nothing              | undocumented                              |
+| `llm.transport`                                                              | config.yml   | api                                       | [Models](trd/models.md)                   |
+| `llm.fallbackTransport`                                                      | config.yml   | api                                       | [Models](trd/models.md)                   |
+| `llm.maxRetries`                                                             | config.yml   | 2                                         | [Models](trd/models.md)                   |
+| `llm.breakerMs`                                                              | config.yml   | 600000                                    | [Models](trd/models.md)                   |
+| `llm.monthlyBudgetUsd`                                                       | config.yml   | 50                                        | [Models](trd/models.md)                   |
+| `llm.<role>.provider`                                                        | config.yml   | set per role                              | [Models](trd/models.md)                   |
+| `llm.<role>.model`                                                           | config.yml   | set per role                              | [Models](trd/models.md)                   |
+| `llm.<role>.baseUrl`                                                         | config.yml   | set per role                              | [Models](trd/models.md)                   |
+| `llm.<role>.effort`                                                          | config.yml   | medium main, high fallback                | [Models](trd/models.md)                   |
+| `llm.<role>.deepEffort`                                                      | config.yml   | high main, max fallback                   | [Models](trd/models.md)                   |
+| `llm.<role>.usdPerMTokIn, usdPerMTokOut, usdPerMTokCached`                   | config.yml   | set in config                             | [Models](trd/models.md)                   |
+| `llm.subscription.runnerUrl`                                                 | config.yml   | `http://127.0.0.1:9882`                   | [Models](trd/models.md)                   |
+| `llm.subscription.toolServerPort`, `llm.subscription.toolServerUrl`          | config.yml   | 9883                                      | [Models](trd/models.md)                   |
+| `media.watcher.model`                                                        | config.yml   | gemini-3.5-flash-lite                     | [Models](trd/models.md)                   |
+| `media.gatewayDirs`                                                          | config.yml   | empty                                     | [Models](trd/models.md)                   |
+| `media.timeoutMs`                                                            | config.yml   | 30000                                     | [Models](trd/models.md)                   |
+| `media.maxVideoSeconds`                                                      | config.yml   | 300                                       | [Models](trd/models.md)                   |
+| `media.maxLinkVideoSeconds`                                                  | config.yml   | 600                                       | [Models](trd/models.md)                   |
+| `media.maxBytes`                                                             | config.yml   | 20000000                                  | undocumented                              |
+| `media.maxAudioSeconds`                                                      | config.yml   | 600                                       | undocumented                              |
+| `social.timeoutMs, maxTextChars, cacheTtlMs, maxCacheEntries, ytDlpPath`     | config.yml   | 12000, 1500, 900000, 256, yt-dlp          | [Media Pipelines](trd/media-pipelines.md) |
+| `social.maxReplies, maxReplyChars`                                           | config.yml   | 5 (1 to 50), 280                          | [Media Pipelines](trd/media-pipelines.md) |
+| `gateway.selfIds`, `gateway.jobs`                                            | config.yml   | empty; no ids or jobs                     | [System Architecture](trd/system.md)      |
+| `gateway.requireToken`                                                       | config.yml   | warn                                      | [Agents MCP](trd/agents.md)               |
+| `agents.enabled`                                                             | config.yml   | off                                       | [Agents MCP](trd/agents.md)               |
+| `storage.path`                                                               | config.yml   | `/data`                                   | [Persistence](trd/storage.md)             |
+| `storage.minFreeMb`, `storage.criticalFreeMb`, `storage.checkEveryMin`       | config.yml   | 2048, 512, 5                              | [Persistence](trd/storage.md)             |
+| `storage.cacheMaxMb`                                                         | config.yml   | 512                                       | [Persistence](trd/storage.md)             |
+| `backup.everyMin`, `backup.keepDays`, `backup.offsite`                       | config.yml   | 15, 14, off                               | [Persistence](trd/storage.md)             |
+| `archive.enabled`                                                            | config.yml   | on                                        | [Persistence](trd/storage.md)             |
+| `records.retentionDays`                                                      | config.yml   | 90                                        | [Records](trd/records.md)                 |
+| `records.diagnosticsHours`                                                   | config.yml   | 72                                        | [Records](trd/records.md)                 |
+| `records.windowDays`                                                         | config.yml   | 7                                         | [Records](trd/records.md)                 |
+| `log.level`                                                                  | config.yml   | info                                      | [Records](trd/records.md)                 |
+| `research.maxSearches`                                                       | config.yml   | 6                                         | [Research And Reports](trd/research.md)   |
+| `research.maxPages`                                                          | config.yml   | 8                                         | [Research And Reports](trd/research.md)   |
+| `research.deadlineMs`                                                        | config.yml   | 120000                                    | [Research And Reports](trd/research.md)   |
+| `research.offerMinutes`                                                      | config.yml   | 30                                        | [Research And Reports](trd/research.md)   |
+| `render.report.pageSize`                                                     | config.yml   | A4                                        | [Research And Reports](trd/research.md)   |
+| `render.report.accent`                                                       | config.yml   | `#2f6fde`                                 | [Research And Reports](trd/research.md)   |
+| `render.report.fontSize`                                                     | config.yml   | 10.5                                      | [Research And Reports](trd/research.md)   |
+| `render.report.cover`                                                        | config.yml   | true                                      | [Research And Reports](trd/research.md)   |
+| `render.report.sourcesAppendix`                                              | config.yml   | true                                      | [Research And Reports](trd/research.md)   |
+| `render.report.header`                                                       | config.yml   | empty string                              | [Research And Reports](trd/research.md)   |
+| `render.timeoutMs`                                                           | config.yml   | 20000                                     | [Research And Reports](trd/research.md)   |
+| `site.port`                                                                  | config.yml   | 9890                                      | [Owner Site](trd/site.md)                 |
+| `site.allowedOrigins`                                                        | config.yml   | empty list                                | [Owner Site](trd/site.md)                 |
+| `deploy.checkEveryMin`                                                       | config.yml   | 15; unread, timer rules                   | [Deployment](trd/deployment.md)           |
+| `deploy.waitForIdleMs`                                                       | config.yml   | 120000; unread, fixed in the release      | [Deployment](trd/deployment.md)           |
+| `deploy.healthTimeoutMs`                                                     | config.yml   | 60000; unread, fixed in the release       | [Deployment](trd/deployment.md)           |
+| `gateway.hostDataDir`                                                        | config.yml   | empty; start-up fails                     | [Deployment](trd/deployment.md)           |
+| `character`                                                                  | chat setting | unset; set at install                     | [Data And Settings](trd/data.md)          |
+| `language`                                                                   | chat setting | auto                                      | [Data And Settings](trd/data.md)          |
+| `freeResponse`                                                               | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `allowedSenders`                                                             | chat setting | all                                       | [Data And Settings](trd/data.md)          |
+| `model`                                                                      | chat setting | inherit                                   | [Data And Settings](trd/data.md)          |
+| `replyLength`                                                                | chat setting | auto                                      | [Data And Settings](trd/data.md)          |
+| `expressions`                                                                | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `quietHours`                                                                 | chat setting | unset                                     | [Data And Settings](trd/data.md)          |
+| `muted`                                                                      | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.proactive`                                                         | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.memory`                                                            | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.reminders`                                                         | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.search`                                                            | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.social`                                                            | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.photos`                                                            | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.media`                                                             | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.voice`                                                             | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.lessons`                                                           | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.research`                                                          | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.reports`                                                           | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.toolFooter`                                                        | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.owner`                                                             | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `report.format`                                                              | chat setting | unset; renderer defaults                  | [Data And Settings](trd/data.md)          |
+| `nameCall`                                                                   | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `nameCall.names`                                                             | chat setting | card names and aliases                    | [Data And Settings](trd/data.md)          |
+| `features.contextChaining`                                                   | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `context.chainMessages`                                                      | chat setting | 20                                        | [Data And Settings](trd/data.md)          |
+| `reactions`                                                                  | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `reactions.chance`                                                           | chat setting | 33                                        | [Data And Settings](trd/data.md)          |
+| `commands.maxPerMessage`                                                     | chat setting | 1; at most 5                              | [Data And Settings](trd/data.md)          |
+| `tools.maxPerMessage`                                                        | chat setting | 3                                         | [Data And Settings](trd/data.md)          |
+| `footerEmoji`                                                                | chat setting | card icon when unset                      | [Data And Settings](trd/data.md)          |
+| `mcp.<server id>`                                                            | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.context`                                                           | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `context.maxMessages`                                                        | chat setting | 40                                        | [Data And Settings](trd/data.md)          |
+| `features.autoEffort`                                                        | chat setting | true                                      | [Data And Settings](trd/data.md)          |
+| `features.autofetch`                                                         | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.identify`                                                          | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.feedback`                                                          | chat setting | false                                     | [Data And Settings](trd/data.md)          |
+| `features.agents`                                                            | chat setting | false                                     | [Agents MCP](trd/agents.md)               |
+| `report.defaultFormat`                                                       | chat setting | pdf                                       | [Data And Settings](trd/data.md)          |
+| `AIRA_HOST_DATA_DIR`                                                         | env          | unset; readers empty, schedule needs path | [System Architecture](trd/system.md)      |
+| `HERMES_HOME`                                                                | env          | unset; schedule and tagger refuse         | [System Architecture](trd/system.md)      |
+| `AIRA_REACTION_CHANCE`                                                       | env          | 0.33 fallback                             | [System Architecture](trd/system.md)      |
+| `AIRA_REACTION_COOLDOWN`                                                     | env          | 180 seconds                               | undocumented                              |
+| `AIRA_REACTIONS`                                                             | env          | on unless 0, off, no or false             | undocumented                              |
+| `AIRA_BRIDGE_PORT`                                                           | env          | 3000                                      | undocumented                              |
+| `AIRA_EDIT_MIN`                                                              | env          | 2.5 seconds                               | undocumented                              |
+| `AIRA_EDIT_MAX`                                                              | env          | 3.0 seconds                               | undocumented                              |
+| `LLM_API_KEY`, `LLM_FALLBACK_API_KEY`                                        | env          | unset; API role off                       | [System Architecture](trd/system.md)      |
+| `RUNNER_TOKEN`                                                               | env          | unset; subscription needs it              | [Models](trd/models.md)                   |
+| `TYPESAFE_API_KEY`                                                           | env          | unset; judge off                          | [System Architecture](trd/system.md)      |
+| `EXA_API_KEY`                                                                | env          | unset; search off                         | [System Architecture](trd/system.md)      |
+| `MEDIA_WATCHER_API_KEY`                                                      | env          | unset; media watcher off                  | [Models](trd/models.md)                   |
+| `YOUTUBE_API_KEY`                                                            | env          | unset; replies not configured             | undocumented                              |
+| `APIFY_API_TOKEN` (`APIFY_API_KEY` alias)                                    | env          | unset; Apify mirrors/fallback off         | [Tools And Commands](trd/tools.md)        |
+| `PATH`                                                                       | env          | empty string when unset                   | undocumented                              |
+| `process.env.*`                                                              | env          | under 6 chars skipped for masking         | [Records](trd/records.md)                 |
+| `AIRA_SITE_BIND`                                                             | env          | `127.0.0.1`                               | [Deployment](trd/deployment.md)           |
+| `AIRA_SITE_PORT`                                                             | env          | 9890                                      | [Deployment](trd/deployment.md)           |
+| `AIRA_PORT`                                                                  | env          | 9881                                      | [Deployment](trd/deployment.md)           |
+| `AIRA_DATA_DIR`                                                              | env          | `./data`                                  | [Deployment](trd/deployment.md)           |
+| `AIRA_IMAGE`                                                                 | env          | `ghcr.io/tolonglabs/aira`                 | [Deployment](trd/deployment.md)           |
+| `AIRA_VERSION`                                                               | env          | stable                                    | [Deployment](trd/deployment.md)           |
+| `AIRA_CORE_URL`                                                              | env          | `http://127.0.0.1:9881`                   | [Deployment](trd/deployment.md)           |
+| `AIRA_DEPLOY_LOG`                                                            | env          | `deploys.jsonl` in the install folder     | undocumented                              |
+| `RUNNER_PORT`                                                                | env          | 9882                                      | undocumented                              |
+| `RUNNER_PROGRAM`                                                             | env          | `claude`                                  | undocumented                              |
 
 ## Connected Agents
 
