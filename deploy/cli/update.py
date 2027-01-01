@@ -21,10 +21,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 
-from . import compose, install, operations
+from . import backup, compose, install, operations
 from .result import (
     CommandError,
     blank_state,
@@ -42,6 +43,10 @@ IDLE_TIMEOUT_S = 120
 IDLE_POLL_S = 2
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 HEX32_RE = re.compile(r"^[0-9a-f]{32}$")
+# The installer of a standalone updater: docs/trd/deployment.md#standalone-installer.
+OUTCOME_NAME = "deploy-outcome.json"
+NOT_MOVED = ": the WhatsApp runtime was not moved; run aira whatsapp prepare --apply."
+DEFERRED = ("turns_busy", "image_changed", "low_disk", "capability_revocation_required", "journal_open")
 
 _JOURNAL_KEYS = frozenset({
     "schemaVersion", "operationId", "project", "sitePort", "corePort",
@@ -104,6 +109,32 @@ def _remove_journal(home: Path) -> None:
         install.fsync_dir(home)
     except OSError:
         pass
+
+
+def _read_outcome(home: Path) -> dict:
+    try:
+        value = json.loads(install.read_owned_text(home / OUTCOME_NAME, 8192))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _write_outcome(home: Path, action: str, reason: str | None, made: dict | None) -> None:
+    value = {"schemaVersion": 1, "action": action, "reason": reason, **({"made": made} if made else {})}
+    install.atomic_write_text(home / OUTCOME_NAME, json.dumps(value, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def _require_space(home: Path) -> None:
+    """Room for one more copy of what the backup copies, and the space that setup asks for."""
+    data = home / "data"
+    need = install.MIN_DISK_BYTES
+    for name in (backup.DATABASE_NAME, backup.DATABASE_NAME + "-wal", *backup.INCLUDED_TREES):
+        path = data / name
+        files = (Path(at) / file for at, _, names in os.walk(path) for file in names) if path.is_dir() else [path]
+        need += sum(file.lstat().st_size for file in files if os.path.lexists(file))
+    if shutil.disk_usage(data).free < need:
+        raise conflict_error("low_disk", "There is too little free space for the backup.", stage="plan",
+                             recovery="Free disk space; the updater tries again.")
 
 
 def _require_delivery_revoked(home: Path, stage: str) -> None:
@@ -180,6 +211,15 @@ def _ensure_pin(image_id: str, pin: str) -> None:
     if code != 0:
         raise operational_error("image_tag_failed", "The image could not be pinned locally.", "plan",
                                 "Run aira doctor, then retry the update.")
+
+
+def _pin(home: Path, image_id: str, pin: str, run: dict | None) -> None:
+    """Pin an image, and record a pin that this installer makes: only those does the updater delete. It is on disk
+    before the pin, so that a kill cannot leave one that nothing names. The marker stays what the updater wrote."""
+    if run is not None and _docker_image_id(pin) is None:
+        run["made"]["pins"].append(pin)
+        _write_outcome(home, "failed", "interrupted", run["made"])
+    _ensure_pin(image_id, pin)
 
 
 def _prior_ref(home: Path) -> str:
@@ -316,11 +356,17 @@ def _fail(op: str, err: CommandError, home, manifest, checks: list, warnings: li
 
 def _recover_and_report(op: str, err: CommandError, home: Path, manifest, journal: dict,
                         checks: list, warnings: list, timer: operations.Timer,
-                        old_id: str | None, candidate_id: str | None) -> dict:
+                        old_id: str | None, candidate_id: str | None, run: dict | None = None) -> dict:
     """Restore the previous pin after a post-stop failure; journal is retained."""
     backup_id = journal.get("backupId", op)
     try:
         _recover_previous(home, manifest, journal)
+        if run:
+            # Only a switch rejects a release; a failed backup, say, is worth another try.
+            interrupted = run["stopped"] and err.code == "operation_interrupted"
+            action = "rolled_back" if run["switched"] else "interrupted" if interrupted else "failed"
+            run["action"] = action, err.code
+            _write_outcome(home, action, err.code, run["made"])
         _remove_journal(home)
     except (CommandError, OSError, ValueError, compose.RunError, KeyboardInterrupt) as exc:
         recovery = "Recover manually from the retained backup reference; data was not restored automatically."
@@ -367,8 +413,7 @@ def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
     """Follow a committed update (docs/trd/whatsapp-runtime.md#host-commands). Never fails the update.
 
     One command can try twice, so a new attempt takes back the warning of the earlier one."""
-    not_moved = ": the WhatsApp runtime was not moved; run aira whatsapp prepare --apply."
-    warnings[:] = [w for w in warnings if not w.endswith(not_moved)]
+    warnings[:] = [w for w in warnings if not w.endswith(NOT_MOVED)]
     try:
         from . import whatsapp  # whatsapp imports this module
 
@@ -377,16 +422,130 @@ def _move_whatsapp_runtime(args, home: Path, manifest, warnings: list) -> None:
         whatsapp.apply(home, manifest, whatsapp.plan(args, home, manifest))
     except (Exception, KeyboardInterrupt) as exc:  # The update is committed, so nothing here may fail it.
         code = exc.code if isinstance(exc, CommandError) else "whatsapp_move_failed"
-        warnings.append(code + not_moved)
+        warnings.append(code + NOT_MOVED)
 
 
-def update_command(args, home, manifest, op) -> dict:
+def _resume(args, op, home, manifest, pending, checks, warnings, timer, move=True) -> dict | None:
+    """Recover the journalled update. None when its candidate was completed, else the report of the restore."""
+    progress("Recovering the unfinished update.")
+    if (pending["project"] != manifest.project or pending["sitePort"] != manifest.sitePort
+            or pending["corePort"] != manifest.corePort
+            or manifest.imageId not in (pending["candidateImageId"], pending["previousImageId"])
+            or pending["previousTag"] != _pin_ref(manifest.installId, pending["previousImageId"], "prev")
+            or pending["candidateTag"] != _pin_ref(manifest.installId, pending["candidateImageId"], "next")):
+        raise rollback_error("rollback_failed", "The update journal does not match this install.", "recover",
+                             "Inspect the retained journal and backups; no new candidate was started.")
+    current_id = compose.container_image_id(home, pending["project"])
+    if current_id == manifest.imageId == pending["candidateImageId"]:
+        bindings = compose.published_bindings(home, pending["project"])
+        if (bindings.get(9881, (None, None))[1] == pending["corePort"]
+                and bindings.get(9890, (None, None))[1] == pending["sitePort"]):
+            try:
+                install._verify(home, manifest, "standalone", pending["project"], [], [], timeout=60)
+                if not _probe_candidate(home, pending["project"]):
+                    raise operational_error("synthetic_turn_failed", "Candidate readback failed.", "recover")
+            except CommandError:
+                pass
+            else:
+                manifest.imageId = pending["candidateImageId"]
+                manifest.release = compose.split_image_ref(pending["candidateRef"])[1]
+                manifest.management = "stable"
+                manifest.corePort = pending["corePort"]
+                manifest.sitePort = pending["sitePort"]
+                install.write_manifest(home, manifest)
+                _remove_journal(home)
+                warnings.append("Completed the journalled update before starting.")
+                if move:
+                    _move_whatsapp_runtime(args, home, install.read_manifest(home), warnings)
+                return None
+    interrupted = operational_error("operation_interrupted", "An earlier update was interrupted.", "recover")
+    return _recover_and_report(op, interrupted, home, manifest, pending, checks, warnings, timer,
+                               pending["previousImageId"], pending["candidateImageId"])
+
+
+def run_installer(args, home, op) -> dict:
+    """`aira update install`, which only the updater runs. Returns the action and reason of its result line, and records
+    them for the run that finds this one gone."""
+    if args.finish:
+        try:
+            return _finish(args, home, op)
+        except CommandError as err:
+            if err.code == "rollback_failed":
+                return {"action": err.code, "reason": err.code}
+            return {"action": "failed", "reason": "locked" if err.code == "deploy_locked" else err.code}
+        except compose.RunError:
+            return {"action": "failed", "reason": "docker_unreachable"}
+        except ValueError:  # A journal that is not JSON.
+            return {"action": "failed", "reason": "config_invalid"}
+        except (OSError, RuntimeError):
+            return {"action": "failed", "reason": "path_unwritable"}
+    try:
+        if not args.image_id or not args.from_image:
+            raise ValueError("An option is missing")
+        record = json.loads(install.read_owned_text(Path(args.release), 128 * 1024))
+        run = {"version": record["tag"], "imageId": args.image_id, "from": args.from_image, "switched": False,
+               "stopped": False, "action": None, "made": {"backupId": op, "pins": []}}
+    except (CommandError, OSError, ValueError, KeyError, TypeError):
+        return {"action": "failed", "reason": "invalid_release"}
+    try:
+        envelope = update_command(args, home, install.read_manifest(home), op, run)
+    except CommandError as err:
+        envelope = {"outcome": "error", "error": {"code": err.code}}
+    reason = None
+    if envelope["outcome"] == "ok":
+        action = "committed" if any(w.endswith(NOT_MOVED) for w in envelope["warnings"]) else "deployed"
+    else:
+        reason = envelope["error"]["code"]
+        if run["action"]:  # Recorded by the recovery, before its journal went.
+            action, reason = run["action"]
+        elif reason == "rollback_failed":
+            action = reason
+        elif reason == "deploy_locked":
+            action, reason = "failed", "locked"
+        elif reason in DEFERRED:
+            action = "deferred"
+        else:
+            action = "interrupted" if run["stopped"] and reason == "operation_interrupted" else "failed"
+    _write_outcome(home, action, reason, run["made"])
+    return {"action": action, "reason": reason}
+
+
+def _finish(args, home, op) -> dict:
+    """`--finish`: recover the journal, then move the runtime of a committed update. Never pulls or switches forward."""
+    checks: list = []
+    warnings: list = []
+    with install.DeployLock(home):
+        manifest = install.read_manifest(home)
+        prior = _read_outcome(home)
+        pending = _read_journal(home)
+        if pending is not None:
+            _require_delivery_revoked(home, "recover")
+            failed = _resume(args, op, home, manifest, pending, checks, warnings, operations.Timer(), move=False)
+            if failed:
+                lost = failed["error"]["code"] == "rollback_failed"
+                return {"action": "rollback_failed" if lost else "recovered", "reason": None}
+            manifest = install.read_manifest(home)
+        # Only a commit of this attempt has work left: what an earlier marker says stays for the updater to read.
+        committed = pending is not None or prior.get("action") in ("committed", "deployed")
+        if not committed or compose.container_image_id(home, manifest.project) != manifest.imageId:
+            return {"action": "recovered", "reason": None}
+        action = "committed"
+        if not args.settle:
+            _write_outcome(home, action, None, prior.get("made"))
+            _move_whatsapp_runtime(args, home, manifest, warnings)
+            action = "committed" if any(w.endswith(NOT_MOVED) for w in warnings) else "deployed"
+        _write_outcome(home, action, None, prior.get("made"))
+        return {"action": action, "reason": None}
+
+
+def update_command(args, home, manifest, op, run: dict | None = None) -> dict:
     """Run the standalone stable update; return the result envelope.
 
     ``args.image`` is an optional explicit fixture local image (otherwise the
     public ``stable`` tag). ``home`` selects the install, ``manifest`` is the
     pre-lock manifest (re-read under the lock), and ``op`` is the operation
-    ID. The orchestrator wires ``main.py`` and the argument parser.
+    ID. The orchestrator wires ``main.py`` and the argument parser. ``run`` is the
+    installer's context: the release and image the updater checked.
     """
     home = Path(home)
     checks: list = []
@@ -406,6 +565,9 @@ def update_command(args, home, manifest, op) -> dict:
         return _fail(op, operational_error("not_installed", "No installation was selected.", "discover",
                                            "Run aira setup."), home, None, checks, warnings, timer)
     if current.mode != "standalone" or current.management != "stable":
+        if run:
+            return _fail(op, conflict_error("ci_managed", "This installation is not updated here."), home, current,
+                         checks, warnings, timer)
         return _managed_report(op, home, current, timer)
 
     try:
@@ -439,38 +601,13 @@ def update_command(args, home, manifest, op) -> dict:
             _require_delivery_revoked(home, "recover" if pending is not None else "plan")
             if pending is not None:
                 stage = "recover"
-                progress("Recovering the unfinished update.")
-                if (pending["project"] != manifest.project or pending["sitePort"] != manifest.sitePort or
-                    pending["corePort"] != manifest.corePort or manifest.imageId not in (pending["candidateImageId"], pending["previousImageId"]) or
-                    pending["previousTag"] != _pin_ref(manifest.installId, pending["previousImageId"], "prev") or
-                    pending["candidateTag"] != _pin_ref(manifest.installId, pending["candidateImageId"], "next")):
-                    raise rollback_error("rollback_failed", "The update journal does not match this install.", "recover", "Inspect the retained journal and backups; no new candidate was started.")
-                current_id = compose.container_image_id(home, pending["project"])
-                if current_id == manifest.imageId == pending["candidateImageId"]:
-                    bindings = compose.published_bindings(home, pending["project"])
-                    if (bindings.get(9881, (None, None))[1] == pending["corePort"]
-                            and bindings.get(9890, (None, None))[1] == pending["sitePort"]):
-                        try:
-                            install._verify(home, manifest, "standalone", pending["project"], [], [], timeout=60)
-                            if not _probe_candidate(home, pending["project"]):
-                                raise operational_error("synthetic_turn_failed", "Candidate readback failed.", "recover")
-                        except CommandError:
-                            pass
-                        else:
-                            manifest.imageId = pending["candidateImageId"]
-                            manifest.release = compose.split_image_ref(pending["candidateRef"])[1]
-                            manifest.management = "stable"
-                            manifest.corePort = pending["corePort"]
-                            manifest.sitePort = pending["sitePort"]
-                            install.write_manifest(home, manifest)
-                            _remove_journal(home)
-                            warnings.append("Completed the journalled update before starting.")
-                            manifest = install.read_manifest(home)
-                            _move_whatsapp_runtime(args, home, manifest, warnings)
-                            pending = None
-                if pending is not None:
-                    return _recover_and_report(op, operational_error("operation_interrupted", "An earlier update was interrupted.", "recover"),
-                                               home, manifest, pending, checks, warnings, timer, pending["previousImageId"], pending["candidateImageId"])
+                if run:  # The updater recovers first, with `--finish`; this attempt waits.
+                    raise conflict_error("journal_open", "An unfinished update needs recovery.", stage="recover")
+                failed = _resume(args, op, home, manifest, pending, checks, warnings, timer)
+                if failed:
+                    return failed
+                manifest = install.read_manifest(home)
+                pending = None
 
             stage = "discover"
             try:
@@ -491,6 +628,8 @@ def update_command(args, home, manifest, op) -> dict:
             if not old_id or set(bindings) != {9881, 9890}:
                 raise operational_error("health_timeout", "Actual service mapping or image ID is missing.",
                                         "discover", "Inspect the chosen Compose project and rerun.")
+            if run and old_id != run["from"]:
+                raise conflict_error("image_changed", "Another image runs than the updater saw.", stage="discover")
             if old_id != manifest.imageId:
                 raise conflict_error("repair_required", "The running image differs from the committed image.")
             if bindings[9881][1] != manifest.corePort or bindings[9890][1] != manifest.sitePort:
@@ -502,9 +641,11 @@ def update_command(args, home, manifest, op) -> dict:
 
             stage = "plan"
             prev_pin = _pin_ref(manifest.installId, old_id, "prev")
-            _ensure_pin(old_id, prev_pin)
+            _pin(home, old_id, prev_pin, run)
             requested = getattr(args, "image", None)
-            if requested:
+            if run:  # The updater pulled and checked it. The reference is only the name of the release.
+                candidate_ref = f"{compose.DEFAULT_IMAGE_REPOSITORY}:{run['version']}"
+            elif requested:
                 candidate_ref = requested
                 compose.split_image_ref(candidate_ref)
                 if not compose.local_image_present(candidate_ref):
@@ -515,7 +656,7 @@ def update_command(args, home, manifest, op) -> dict:
                 candidate_ref = compose.default_image_ref()
                 progress("Pulling the candidate image.")
                 compose.pull_image(candidate_ref)
-            candidate_id = _docker_image_id(candidate_ref)
+            candidate_id = run["imageId"] if run else _docker_image_id(candidate_ref)
             if not candidate_id:
                 raise operational_error("image_pull_failed", "The candidate image ID could not be read.", "pull",
                                         "Check Docker and registry access, then retry the update.", retryable=True)
@@ -536,7 +677,7 @@ def update_command(args, home, manifest, op) -> dict:
                 return result
 
             next_pin = _pin_ref(manifest.installId, candidate_id, "next")
-            _ensure_pin(candidate_id, next_pin)
+            _pin(home, candidate_id, next_pin, run)
             prior_ref = _prior_ref(home)
 
             stage = "drain"
@@ -546,6 +687,8 @@ def update_command(args, home, manifest, op) -> dict:
                                         "Retry when no turn is active.", retryable=True)
 
             stage = "prepare"
+            if run:
+                _require_space(home)
             _require_delivery_revoked(home, stage)
             planned_journal = {"schemaVersion": 1, "operationId": op, "project": project,
                        "sitePort": bindings[9890][1], "corePort": bindings[9881][1],
@@ -557,6 +700,9 @@ def update_command(args, home, manifest, op) -> dict:
             journal = planned_journal
 
             stage = "stop"
+            if run:  # From here a kill is read as one during the switch.
+                _write_outcome(home, "interrupted", None, run["made"])
+                run["stopped"] = True
             progress("Stopping the previous container.")
             compose.compose_stop(home, project)
 
@@ -570,6 +716,8 @@ def update_command(args, home, manifest, op) -> dict:
                                         retryable=True) from exc
 
             stage = "switch"
+            if run:
+                run["switched"] = True
             _require_delivery_revoked(home, stage)
             repo, tag = compose.split_image_ref(next_pin)
             _rewrite_env_image(home, repo, tag)
@@ -605,12 +753,16 @@ def update_command(args, home, manifest, op) -> dict:
             manifest.stage = "installed"
             install.write_manifest(home, manifest)
             journal = None
+            if run:
+                _write_outcome(home, "committed", None, run["made"])
             try:
                 _remove_journal(home)
             except OSError:
                 # Committed; the candidate-match branch of the next run completes this safely.
                 warnings.append("Journal cleanup failed; the next update completes it safely.")
             _move_whatsapp_runtime(args, home, manifest, warnings)
+            if run and not any(w.endswith(NOT_MOVED) for w in warnings):
+                _write_outcome(home, "deployed", None, run["made"])
 
             report = install.observe(home, manifest)
             result = ok_envelope("update", op, report["state"], checks + report["checks"],
@@ -626,25 +778,25 @@ def update_command(args, home, manifest, op) -> dict:
             recovery_journal = journal
             if recovery_journal is not None:
                 return _recover_and_report(op, err, home, manifest, recovery_journal, checks,
-                                           warnings, timer, old_id, candidate_id)
+                                           warnings, timer, old_id, candidate_id, run)
             raise operational_error("operation_interrupted", "Update was interrupted.", stage,
                                     "Retry the update.") from exc
         except CommandError as err:
             if journal is not None:
                 return _recover_and_report(op, err, home, manifest, journal, checks, warnings,
-                                           timer, old_id, candidate_id)
+                                           timer, old_id, candidate_id, run)
             return _fail(op, err, home, manifest, checks, warnings, timer, candidate_ref)
         except compose.RunError as exc:
             err = operational_error("docker_unreachable", "Docker state could not be verified.", stage,
                                     "Run aira doctor and retry the update.")
             if journal is not None:
                 return _recover_and_report(op, err, home, manifest, journal, checks, warnings,
-                                           timer, old_id, candidate_id)
+                                           timer, old_id, candidate_id, run)
             return _fail(op, err, home, manifest, checks, warnings, timer, candidate_ref)
         except (OSError, ValueError, RuntimeError) as exc:
             err = operational_error("path_unwritable", "Update could not read or write a required file.",
                                     stage, "Check permissions and disk space, then retry.")
             if journal is not None:
                 return _recover_and_report(op, err, home, manifest, journal, checks, warnings,
-                                           timer, old_id, candidate_id)
+                                           timer, old_id, candidate_id, run)
             return _fail(op, err, home, manifest, checks, warnings, timer, candidate_ref)

@@ -1,8 +1,9 @@
-"""Host-managed updates (docs/trd/deployment.md#host-updater), host stdlib only.
+"""Automatic updates (docs/trd/deployment.md#host-updater), host stdlib only.
 
 One user timer runs ``aira update run``: recover first, then find the next release, check it and run the installer
-that its image carries. The state, every hold and its reason are in ``<install>/updater/auto.json``. Nothing is sent
-to anyone.
+that its image carries. A standalone installation differs only as
+docs/trd/deployment.md#standalone-automatic-updates lists. The state, every hold and its reason are in
+``<install>/updater/auto.json``. Nothing is sent to anyone.
 """
 
 from __future__ import annotations
@@ -20,12 +21,16 @@ import time
 import uuid
 from pathlib import Path
 
-from . import compose, install, notices
+from . import compose, install, notices, update
 from .result import CommandError, conflict_error, error_envelope, ok_envelope, operational_error
 
 COMMANDS = ("run", "status", "on", "off", "apply", "bootstrap")
 IMAGE = "ghcr.io/tolonglabs/aira"
 HOST_LABEL = "io.tolonglabs.aira.host"
+STANDALONE_LABEL = "io.tolonglabs.aira.standalone-updater"
+RELEASE_FILE = "/app/host/package.json"
+# The state's own version: a launcher that knows only an older one refuses to act on it.
+SCHEMA = 1
 FIND = "dist/scripts/updater/find.js"
 UNIT_PREFIX = "aira-update-"
 VERIFIER_TAG = "aira-updater:verifier-"
@@ -49,6 +54,11 @@ ENV_KEYS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "X
 
 def _refuse(code, message, recovery=""):
     return conflict_error(code, message, stage="update", recovery=recovery)
+
+
+def _standalone(home):
+    manifest = install.read_manifest(home)
+    return bool(manifest) and manifest.mode == "standalone"
 
 
 def _env():
@@ -115,7 +125,11 @@ def _write(path, value):
 
 def load(home):
     state = _private(folder(home) / "auto.json")
-    return {"schemaVersion": 1, "installId": uuid.uuid4().hex, "verifier": None, "attempt": None, "finish": None,
+    if state and state.get("schemaVersion") != SCHEMA:
+        current = folder(home) / "current" / "aira"
+        raise _refuse("updater_newer", f"This aira is older than the updater. Run {current} instead.",
+                      f"{shlex.quote(str(current))} update status --home {shlex.quote(str(home))}")
+    return {"schemaVersion": SCHEMA, "installId": uuid.uuid4().hex, "verifier": None, "attempt": None, "finish": None,
             "tries": {}, "rejected": {}, "held": {}, "records": {}, "hold": None, "notBefore": None, "last": None,
             "lastCheck": None, "afterwards": None, "adopting": None, **(state or {})}
 
@@ -136,7 +150,7 @@ def save(home, state):
 
 
 def _journal(home):
-    return os.path.lexists(home / "deploy-journal.json")
+    return os.path.lexists(home / (update.JOURNAL_NAME if _standalone(home) else "deploy-journal.json"))
 
 
 def _outcome(home):
@@ -193,10 +207,25 @@ def _running(home):
             "mounts": [item["Source"] for item in mounts if item.get("Type") == "bind"]}
 
 
-def _installed(core):
+def _image_version(image_id):
+    """The release that an image says it is, without `v`. A standalone `.env` names a channel or a local pin."""
+    code, out = _docker([*CONTAINER, "--network", "none", "--entrypoint", "cat", image_id, RELEASE_FILE], FIND_S)
+    try:
+        version = json.loads(out)["version"] if code == 0 else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return version if isinstance(version, str) and VERSION_RE.fullmatch("v" + version) else None
+
+
+def _labelled(image_id, label):
+    return _docker(["image", "inspect", "--format", '{{index .Config.Labels "%s"}}' % label, image_id]) == (0, "1")
+
+
+def _installed(home, core):
     tag = core["ref"].rpartition(":")[2]
     digests = json.loads(_out(["image", "inspect", "--format", "{{json .RepoDigests}}", core["imageId"]])) or []
-    return {"version": tag[1:] if VERSION_RE.fullmatch(tag) else None,
+    tagged = tag[1:] if VERSION_RE.fullmatch(tag) else None
+    return {"version": _image_version(core["imageId"]) if _standalone(home) else tagged,
             "digests": [d.partition("@")[2] for d in digests if d.startswith(IMAGE + "@")]}
 
 
@@ -376,6 +405,13 @@ def installer_command(tree):
     return [str(tree / "node"), str(tree / "scripts" / "deploy-host.js")]
 
 
+def _installer(home, tree):
+    """A standalone installation installs with the release's own CLI, and needs no Node."""
+    if _standalone(home):
+        return [sys.executable, "-I", "-B", str(tree / "aira"), "update", "install"]
+    return installer_command(tree)
+
+
 def _install(home, tree, args, lock_fd):
     """Run the tree's installer under a limit that outlives this process. Its result line, or None."""
     log = folder(home) / "installer.log"
@@ -383,7 +419,7 @@ def _install(home, tree, args, lock_fd):
     handle, fresh = tempfile.mkstemp(prefix=".installer-", dir=folder(home))
     os.replace(fresh, log)
     command = ["python3", "-I", "-S", str(tree / "scripts" / "updater" / "limit.py"), str(INSTALLER_S),
-               *installer_command(tree), *args, "--install", str(home)]
+               *_installer(home, tree), *args, "--install", str(home)]
     with os.fdopen(handle, "wb") as output:
         try:
             subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=_env(),
@@ -551,6 +587,14 @@ def _remember(state, answer):
         state["held"][digest] = _bounded(lines)
 
 
+def _photos_active(home):
+    try:
+        update._require_delivery_revoked(home, "plan")
+    except CommandError:
+        return True
+    return False
+
+
 def _discover(home, state, lock_fd, request):
     asked = request["id"] if request else None
 
@@ -572,7 +616,8 @@ def _discover(home, state, lock_fd, request):
     verifier = state["verifier"]
     if not verifier or _docker(["image", "inspect", "--format", "{{.Id}}", verifier["imageId"]])[0] != 0:
         return held("verifier_missing", None)
-    question = {"installed": _installed(core), "records": state["records"], "container": _container(home),
+    standalone = _standalone(home)
+    question = {"installed": _installed(home, core), "records": state["records"], "container": _container(home),
                 **({"target": request["version"]} if request else {})}
 
     def ask():
@@ -614,7 +659,11 @@ def _discover(home, state, lock_fd, request):
     elif state["held"].get(digest) or answer.get("manual"):
         return held("manual", version, state["held"].get(digest) or answer["manual"])
 
+    if standalone and _photos_active(home):
+        return held("web_photos_active", version)
     image_id, refusal = _checked_image(digest, answer["commit"])
+    if not refusal and standalone and not _labelled(image_id, STANDALONE_LABEL):
+        refusal = "label"
     if refusal:
         return held(refusal, version)
     # From here the release's code may run, so the answer must still be the same, to the byte.
@@ -623,7 +672,10 @@ def _discover(home, state, lock_fd, request):
     tree = _tree(home, version, image_id)
     record = tree / "release.json"
     install.atomic_write_text(record, answer["record"])
-    (home / "deploy-outcome.json").unlink(missing_ok=True)
+    if standalone:  # What an installer that dies before its stop leaves: a try, not a rejected release.
+        _write(home / "deploy-outcome.json", {"schemaVersion": 1, "action": "failed", "reason": "interrupted"})
+    else:
+        (home / "deploy-outcome.json").unlink(missing_ok=True)
     leaving = question["installed"]["version"]
     older = leaving and [int(n) for n in answer["version"].split(".")] < [int(n) for n in leaving.split(".")]
     state["tries"][version] = state["tries"].get(version, 0) + 1
@@ -819,7 +871,7 @@ def bootstrap(home, version, digest):
         if refusal:
             raise _refuse(refusal, "This image cannot be installed by this updater.")
         _docker(["rm", "-f", _container(home)])
-        answer = find(image_id, {"installed": _installed(core), "target": version, "records": {},
+        answer = find(image_id, {"installed": _installed(home, core), "target": version, "records": {},
                                  "container": _container(home)})
         # What it saw holds the request below, also when the text is gone by then.
         _remember(state, answer)
@@ -841,10 +893,50 @@ def bootstrap(home, version, digest):
     return _follow(home, state, request)
 
 
+def enrol(home):
+    """A standalone installation has no bootstrap: the running image, trusted as setup trusts it, is the first
+    verifier."""
+    _require_lingering()
+    if not _systemctl("show-environment")[0]:
+        raise _refuse("user_manager_unavailable", "No systemd user manager is reachable.",
+                      "Check the systemd user manager of this account.")
+    lock = _Lock(home)
+    lock.acquire()
+    try:
+        state = load(home)
+        core = _running(home)
+        if not core or not core["running"]:
+            raise _refuse("service_stopped", "The service is not running.", "Run aira setup, then retry.")
+        if _overlaps(home, core):
+            raise _refuse("unsafe_storage", "Data of this install lies inside its updater folder.",
+                          "Move it out of the updater folder.")
+        image_id = core["imageId"]
+        if not (_labelled(image_id, HOST_LABEL) and _labelled(image_id, STANDALONE_LABEL)):
+            raise _refuse("label", "The running release has no standalone updater.", "Run aira update, then retry.")
+        installed = _installed(home, core)
+        if not installed["version"] or not installed["digests"]:
+            raise _refuse("registry_digest_missing", "The running image is not a published release.",
+                          "Run aira update, then retry.")
+        version = "v" + installed["version"]
+        tree = _tree(home, version, image_id)
+        state.update(verifier={"imageId": image_id, "digest": installed["digests"][0], "version": version},
+                     adopting=None, hold=None)
+        save(home, state)
+        _point(home, tree)
+        _docker(["image", "tag", image_id, VERIFIER_TAG + state["installId"]])
+        _write_units(home, state)
+        (folder(home) / "auto.off").unlink(missing_ok=True)
+        _enable(state)
+    finally:
+        lock.release()
+
+
 def on(home):
     _require_lingering()
     state = load(home)
     if not _current(home):
+        if _standalone(home):
+            return enrol(home)
         raise _refuse("not_enrolled", "This installation has no updater yet.", "Run aira update bootstrap.")
     _write_units(home, state)
     _enable(state)
@@ -853,6 +945,7 @@ def on(home):
 
 def off(home):
     """Pause. Recovery keeps running. Returns whether an update is under way."""
+    load(home)  # A newer state is left to the launcher that understands it.
     install.ensure_private_dir(folder(home))
     _write(folder(home) / "auto.off", {})
     lock = _Lock(home)
@@ -884,6 +977,9 @@ def status(home):
     try:
         core = _running(home)
         installed = core["ref"].rpartition(":")[2] if core else None
+        if core and _standalone(home):
+            version = _image_version(core["imageId"])
+            installed = "v" + version if version else None
     except CommandError:
         installed = None
     attempt, adopting = state["attempt"], state["adopting"]
@@ -914,8 +1010,9 @@ def on_status(home, warnings):
         return
     try:
         state = load(home)
-    except (CommandError, OSError, ValueError):
-        warnings.append("The updater state cannot be read; see aira update status.")
+    except (CommandError, OSError, ValueError) as exc:
+        newer = isinstance(exc, CommandError) and exc.code == "updater_newer"
+        warnings.append(exc.message if newer else "The updater state cannot be read; see aira update status.")
         return
     if _journal(home):
         warnings.append("An update is not settled; see aira update status.")
@@ -943,14 +1040,16 @@ def add_parsers(actions, globals_):
             parser.add_argument("--digest", required=True, help="The digest verified on another machine.")
 
 
-def _host(args):
-    """The folder of a host-managed install. Standalone installs keep `aira update`."""
+def _home(args):
+    """The folder of an installation that this updater serves."""
     home, _ = install.resolve_home(args.home)
     manifest = install.read_manifest(home)
     if manifest and manifest.mode == "standalone":
-        raise _refuse("capability_unavailable", "This is a standalone installation; it has its own update.",
-                      "Run aira update.")
-    if not manifest and not install.looks_like_install(home):
+        if manifest.management != "stable":
+            raise _refuse("ci_managed", "CI manages this standalone installation.")
+        if manifest.stage != "installed":
+            raise _refuse("install_incomplete", "The standalone installation is not complete.", "Run aira setup.")
+    elif not manifest and not install.looks_like_install(home):
         raise operational_error("not_installed", "No installation was selected.", "discover", "Select it with --home.")
     install._mode(home, manifest)
     install.check_owned(home, "installation")
@@ -958,8 +1057,13 @@ def _host(args):
 
 
 def run(args, op):
-    home = _host(args)
+    home = _home(args)
     command = args.update_command
+    if _standalone(home):
+        if command == "bootstrap":
+            raise _refuse("capability_unavailable", "A standalone installation has no bootstrap; run aira update on.")
+        if command == "apply" and args.accept_photo_loss:
+            raise _refuse("invalid_args", "A standalone installation takes no --accept-photo-loss.")
     warnings, last = [], None
     if command == "run":
         last = run_once(home)
