@@ -1467,6 +1467,16 @@ describe('transient failures and download reasons (ADR-0212)', () => {
     })
   })
 
+  it('records a repost as its own empty post reason', async () => {
+    const env = setup({
+      posts: { 'x:1': { repost: true, photoUrls: ['https://img.example/a.jpg'], attachments: [] } }
+    })
+    await env.autofetch.fetch({ chat: env.waId, text: xUrl })
+    expect(env.storage.read((db) => db.prepare('SELECT reason FROM social_lookup').get())).toEqual({
+      reason: 'repost'
+    })
+  })
+
   it('records a bot check as a refusal', async () => {
     const env = setup()
     env.viewer.lookup.mockResolvedValueOnce({ status: 'failed', platform: 'x', reason: 'bot_check' })

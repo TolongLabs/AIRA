@@ -211,7 +211,7 @@ function redditPost(document: unknown, target: SocialPostTarget, maxChars: numbe
     return { ok: false, reason: 'identity_mismatch' }
   const body = capped(row.selftext, maxChars)
   const removed = /^\[(?:removed|deleted)\]$/i.test(body) || Boolean(row.removed_by_category)
-  if (removed) return { ok: false, reason: 'no_post_data' }
+  if (removed) return { ok: false, reason: 'missing_post' }
 
   const post = base(target)
   post.text = body

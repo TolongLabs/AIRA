@@ -29,6 +29,8 @@ export type PostAttachment =
 
 export interface SocialPost {
   attachments?: PostAttachment[]
+  /** The linked post repeats another post, so its media is not its own. */
+  repost?: true
   platform: SocialPlatform
   id: string
   canonicalUrl: string

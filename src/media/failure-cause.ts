@@ -30,6 +30,7 @@ const SLOW = 'The platform did not answer in time. Sharing it again in a minute 
 const LONG = 'The video runs longer than 5 minutes.'
 const LARGE = 'The video is too big to send on WhatsApp.'
 const PREVIEW = 'Only a preview was visible, not the post’s own photos or video.'
+const REPOST = 'The post is a repost, so its photos or video belong to the original post.'
 const UNOPENED = 'The post could not be opened.'
 
 const CAUSES: Readonly<Record<string, string>> = {
@@ -49,6 +50,7 @@ const CAUSES: Readonly<Record<string, string>> = {
   compression_failed: LARGE,
   too_large: LARGE,
   preview_only: PREVIEW,
+  repost: REPOST,
   owner_mismatch: PREVIEW
 }
 

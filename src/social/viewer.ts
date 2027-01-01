@@ -94,12 +94,18 @@ function isReportableFailure(attempt: ChainAttempt): boolean {
   return !SILENT_FALLBACK_READERS.has(attempt.readerId)
 }
 
-/** What a silent page reader learned from the page itself. It outranks the next reader's failure. */
+/** Readers whose answer that a post is gone outranks an earlier failure, with the answers that say so. */
+const GONE_ANSWERS: Readonly<Record<string, readonly string[]>> = {
+  'instagram.page': ['missing_post'],
+  'reddit.arctic_shift': ['missing_post'],
+  'x.vxtwitter': ['http_404', 'http_410']
+}
+
+/** What a reader learned about the post itself. It outranks another reader's failure. */
 function pageFinding(outcome: Extract<ChainOutcome, { status: 'failed' }>): string | undefined {
   return outcome.attempts.find(
     (attempt) =>
-      attempt.reason === 'unrecognised_layout' ||
-      (attempt.readerId === 'instagram.page' && attempt.reason === 'missing_post')
+      attempt.reason === 'unrecognised_layout' || GONE_ANSWERS[attempt.readerId]?.includes(attempt.reason ?? '')
   )?.reason
 }
 

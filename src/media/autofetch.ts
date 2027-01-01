@@ -204,7 +204,7 @@ function positiveSeconds(seconds: number | null | undefined): number | undefined
 }
 
 type PostMediaItem = ReturnType<typeof postMedia>['items'][number]
-type EmptyPostReason = 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'no_media'
+type EmptyPostReason = 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'repost' | 'no_media'
 
 type DurationBand = 'le_60' | 'le_120' | 'le_180' | 'gt_180' | 'unknown'
 
@@ -290,7 +290,7 @@ function postMedia(
       post.video !== null ||
       post.photoCount > 0 ||
       post.videoCount > 0
-    return { items: [], emptyReason: hasPreview ? 'preview_only' : 'no_media' }
+    return { items: [], emptyReason: !hasPreview ? 'no_media' : post.repost ? 'repost' : 'preview_only' }
   }
   const video = attachments.find((item) => item.kind === 'video')
   const photos = attachments.flatMap((item) => (item.kind === 'image' ? [{ kind: item.kind, url: item.url }] : []))

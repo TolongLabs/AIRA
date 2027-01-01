@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { causeFor } from '../../src/media/failure-cause.js'
 import { parseFacebookPage } from '../../src/social/facebook.js'
+import { parseVxTwitterResponse } from '../../src/social/parsers.js'
 import { resolveShareLink } from '../../src/social/share.js'
 import { parseSocialPostUrl } from '../../src/social/urls.js'
 import { SocialPostViewer, type SocialPostViewerDependencies } from '../../src/social/viewer.js'
@@ -110,5 +112,74 @@ describe('Facebook photo lists (#734)', () => {
     'https://www.facebook.com/examplepage/photos/456'
   ])('still reads %s as a photo', (url) => {
     expect(parseSocialPostUrl(url)?.lookupKey).toBe('facebook:photo:456')
+  })
+})
+
+describe('X answers (#739)', () => {
+  const target = parseSocialPostUrl('https://x.com/fixture/status/739')!
+
+  it.each([
+    [404, 'http_404'],
+    [410, 'http_410'],
+    [500, 'timeout'],
+    [200, 'timeout']
+  ])('after an FxTwitter timeout, a vxTwitter %i ends as %s', async (status, reason) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    const fetcher = (async (input: unknown, init?: RequestInit) => {
+      if (String(input).includes('vxtwitter')) return new Response('<html>Failed to scan your link!</html>', { status })
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('x'))))
+    }) as typeof fetch
+    const lookup = viewer(fetcher).lookup(target)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(await lookup).toMatchObject({ status: 'failed', reason })
+  })
+
+  const vx = (extra: Record<string, unknown>) =>
+    parseVxTwitterResponse({ tweetID: '739', user_screen_name: 'fixture', text: 'Read this', ...extra }, target, 1500)
+
+  it('reads an article title and preview as labelled text, and its cover never as media', () => {
+    const post = vx({
+      article: { title: 'A long story', preview_text: 'It starts here', image: 'https://pbs.twimg.com/media/a.jpg' }
+    })
+    expect(post.text).toBe('Read this Article: A long story — It starts here')
+    expect(post).toMatchObject({ imageUrl: null, photoUrls: [], attachments: [] })
+  })
+
+  it('marks a repost and gives it its own cause', () => {
+    expect(vx({ retweetURL: 'https://x.com/other/status/1' })).toMatchObject({ repost: true })
+    expect(vx({}).repost).toBeUndefined()
+    expect(causeFor('repost', 'x')).toBe('The post is a repost, so its photos or video belong to the original post.')
+  })
+})
+
+describe('a removed Reddit post (#739)', () => {
+  const target = parseSocialPostUrl('https://www.reddit.com/r/example/comments/abc123/slug/')!
+  const row = { id: 'abc123', permalink: '/r/example/comments/abc123/slug/', title: 'Gone title', author: 'someone' }
+
+  it.each([
+    ['removed', { selftext: '[removed]' }],
+    ['deleted', { selftext: '[deleted]' }],
+    ['removed by a moderator', { selftext: '', removed_by_category: 'moderator' }]
+  ])('a post %s ends as missing after a 429 and shows nothing', async (_name, change) => {
+    const fetcher = (async (input: unknown) =>
+      String(input).includes('arctic-shift')
+        ? Response.json({ data: [{ ...row, ...change }] })
+        : new Response('', { status: 429 })) as typeof fetch
+    const runExtractor = vi.fn()
+    const lookup = await viewer(fetcher, { runExtractor }, { reddit: 'read' }).lookup(target)
+    expect(lookup).toEqual({ status: 'failed', platform: 'reddit', reason: 'missing_post' })
+    expect(runExtractor).not.toHaveBeenCalled()
+    expect(causeFor('missing_post', 'reddit')).not.toContain('again')
+  })
+
+  it('does not ask yt-dlp for a removed post after an unhelpful feed', async () => {
+    const fetcher = (async (input: unknown) =>
+      String(input).includes('arctic-shift')
+        ? Response.json({ data: [{ ...row, selftext: '[removed]' }] })
+        : new Response('', { status: 404 })) as typeof fetch
+    const runExtractor = vi.fn(async () => ({ metadata: { title: 'Gone title' } }))
+    const lookup = await viewer(fetcher, { runExtractor }, { reddit: 'read' }).lookup(target)
+    expect(lookup).toMatchObject({ status: 'failed', reason: 'missing_post' })
+    expect(runExtractor).not.toHaveBeenCalled()
   })
 })

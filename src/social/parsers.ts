@@ -199,7 +199,10 @@ export function parseVxTwitterResponse(payload: unknown, target: SocialPostTarge
   post.authorHandle = string(tweet.user_screen_name)
   post.authorName = string(tweet.user_name)
   post.createdAt = date(tweet.date)
-  post.text = capped(tweet.text, maxTextChars)
+  // An article's title and preview are text. Its cover is never read as media.
+  const article = object(tweet.article)
+  const about = [article.title, article.preview_text].map(string).filter(Boolean).join(' — ')
+  post.text = capped([string(tweet.text), about && `Article: ${about}`].filter(Boolean).join(' '), maxTextChars)
   post.quotedText = capped(quote.text, maxTextChars)
   post.quotedAuthorHandle = string(quote.user_screen_name)
   post.photoCount = photos.length
@@ -223,6 +226,7 @@ export function parseVxTwitterResponse(payload: unknown, target: SocialPostTarge
   // A repost carries its own id and the original post's media.
   const repost = Boolean(tweet.retweetURL || tweet.retweet)
   if (tweet.tweetID === target.id) {
+    if (repost) post.repost = true
     post.attachments = repost ? [] : nativePhotos(target.lookupKey, post.photoUrls)
     if (!repost && firstVideo?.type === 'video' && post.video) {
       post.attachments.push({

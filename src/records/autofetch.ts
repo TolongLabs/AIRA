@@ -47,6 +47,7 @@ const REASONS = new Set([
   'owner_mismatch',
   'operation_excluded',
   'preview_only',
+  'repost',
   'no_media',
   'unrecognised_link',
   'link_limit',
@@ -108,7 +109,7 @@ export function recordSocialLookup(
     videoDurationBand?: 'le_60' | 'le_120' | 'le_180' | 'gt_180' | 'unknown'
     videoSkip?: MediaSkipReason
     downloadSkip?: MediaSkipReason
-    emptyReason?: 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'no_media'
+    emptyReason?: 'owner_mismatch' | 'operation_excluded' | 'preview_only' | 'repost' | 'no_media'
   } & ({ target: SocialPostTarget; platform?: undefined } | { target?: undefined; platform: SocialPlatform })
 ): string | undefined {
   const {
