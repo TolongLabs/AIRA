@@ -722,6 +722,10 @@ class SecondReviewTests(unittest.TestCase):
                 self.assertIn('env -i HOME="$HOME" PATH="$PATH" docker compose', line)
         self.assertNotIn("up -d aira", runbook)
         self.assertIn("create --pull never aira", runbook)
+        # The replacement image comes from what the updater verified, not from a page or a tag.
+        missing = runbook.split("With no container at all")[1].split("## Health Check")[0]
+        self.assertIn("`verifier` in `~/aira/updater/auto.json`", missing)
+        self.assertIn("docker pull ghcr.io/tolonglabs/aira@<digest>", missing)
         self.assertIn("docker start <id>", runbook)
         self.assertNotIn("compose.yml stop aira", (ROOT / "docs" / "trd" / "deployment.md").read_text())
 
