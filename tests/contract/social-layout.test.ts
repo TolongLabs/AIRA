@@ -53,6 +53,51 @@ describe('pageHoldsPost', () => {
   })
 })
 
+describe('a Threads page', () => {
+  // A real post page (1 Jan 2027): one object in the route's parameters, one media object.
+  const route = { routePath: '/{vanity}/post/{shortcode}/', params: { shortcode: 'wanted' } }
+  it.each([
+    ['the media object alone', [{ code: 'wanted' }], true],
+    ['the route and the media object', [route, { code: 'wanted' }], true],
+    ['the route alone', [route], false],
+    ['two routes and no media object', [route, route], false]
+  ])('%s: %s', (_name, data, holds) => {
+    expect(pageHoldsPost(page(data), 'wanted', 'threads')).toBe(holds)
+  })
+})
+
+describe('the layout alert when a later reader opens the post', () => {
+  async function opened(metadata: Record<string, unknown>) {
+    const onUnrecognisedLayout = vi.fn()
+    const viewer = createSocialPostViewer(settings, {
+      fetcher: vi.fn(async () => new Response(brokenPhoto)),
+      runExtractor: vi.fn(async () => ({ metadata })),
+      lookup: async () => ['8.8.8.8'],
+      warn: vi.fn(),
+      onUnrecognisedLayout
+    })
+    let attempts: readonly { readerId: string; reason?: string }[] = []
+    const lookup = await viewer.lookup(parseSocialPostUrl(PHOTO)!, undefined, (trace) => {
+      attempts = trace.attempts
+    })
+    return { lookup, attempts, onUnrecognisedLayout }
+  }
+
+  it('stays quiet when the whole post was read, and keeps the finding in the attempts', async () => {
+    const { lookup, attempts, onUnrecognisedLayout } = await opened({ uploader: 'Museum', description: 'Opening day' })
+    expect(lookup).toMatchObject({ status: 'found' })
+    expect(lookup).not.toHaveProperty('missing')
+    expect(attempts[0]).toMatchObject({ readerId: 'facebook.page', reason: 'unrecognised_layout' })
+    expect(onUnrecognisedLayout).not.toHaveBeenCalled()
+  })
+
+  it('alerts when the post stays partly filled', async () => {
+    const { lookup, onUnrecognisedLayout } = await opened({ description: 'Opening day' })
+    expect(lookup).toMatchObject({ status: 'found', missing: ['author', 'media'] })
+    expect(onUnrecognisedLayout).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a post page AIRA cannot read', () => {
   it.each([
     ['facebook', 'photo', 'facebook.page', PHOTO, brokenPhoto],

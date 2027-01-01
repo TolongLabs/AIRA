@@ -498,7 +498,7 @@ function blueskyApiReader(env: ReaderEnv): SocialReader {
 
 /** Why a page gave no post: a page that holds the post is one AIRA could not read. */
 function noPostReason(html: string, page: SocialPostTarget): string {
-  return pageHoldsPost(html, page.id) ? 'unrecognised_layout' : 'no_post_data'
+  return pageHoldsPost(html, page.id, page.platform) ? 'unrecognised_layout' : 'no_post_data'
 }
 
 /** Instagram's logged-out page, which carries the photo posts yt-dlp refuses. */

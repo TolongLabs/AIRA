@@ -84,13 +84,19 @@ const POST_ID_KEYS = ['id', 'code', 'shortcode', 'video_id']
 
 /**
  * True when the page data holds the post: two or more objects carry its id. A page for a made-up id can hold one.
+ * A real Threads page holds just two, one of them the parameters of its route. Those repeat the link, so they do not
+ * count there, and one other object is enough.
  */
-export function pageHoldsPost(html: string, id: string): boolean {
+export function pageHoldsPost(html: string, id: string, platform?: string): boolean {
+  const threads = platform === 'threads'
+  const routeParams = new Set<unknown>()
   let count = 0
   walkPageData(html, (value) => {
-    if (POST_ID_KEYS.some((key) => value[key] === id)) count += 1
+    // A route is visited before its parameters.
+    if (threads && typeof value.routePath === 'string') routeParams.add(value.params)
+    if (!routeParams.has(value) && POST_ID_KEYS.some((key) => value[key] === id)) count += 1
   })
-  return count >= 2
+  return count >= (threads ? 1 : 2)
 }
 
 export function firstCandidate(media: JsonObject): string | null {
