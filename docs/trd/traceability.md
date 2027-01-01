@@ -86,14 +86,14 @@ still require the operator, real phones and the installed gateway.
 
 ## Memory
 
-| ID    | Status  | Main Code Paths                                             | Test Paths                                           | TRD Module | Gap                                                       |
-| ----- | ------- | ----------------------------------------------------------- | ---------------------------------------------------- | ---------- | --------------------------------------------------------- |
-| FR-26 | Shipped | src/memory/store.ts, src/storage/migrations/0005_memory.sql | tests/contract/memory-store.test.ts, tests/simulator | memory.md  | None.                                                     |
-| FR-27 | Shipped | src/memory/worker.ts, src/storage/leases.ts                 | tests/simulator                                      | memory.md  | None.                                                     |
-| FR-28 | Shipped | src/memory/worker.ts, src/judge/systemone.ts                | tests/simulator                                      | memory.md  | None.                                                     |
-| FR-29 | Shipped | src/memory/store.ts, src/memory/recall.ts                   | tests/simulator                                      | memory.md  | None.                                                     |
-| FR-30 | Shipped | src/memory/recall.ts, src/memory/port.ts                    | tests/simulator                                      | memory.md  | None.                                                     |
-| FR-31 | Partial | src/migration/memory-import.ts, src/migration/readers.ts    | tests/migration                                      | memory.md  | Backup covers the export folder, not every original file. |
+| ID    | Status  | Main Code Paths                                             | Test Paths                                           | TRD Module | Gap                                                                                                                          |
+| ----- | ------- | ----------------------------------------------------------- | ---------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| FR-26 | Partial | src/memory/store.ts, src/storage/migrations/0005_memory.sql | tests/contract/memory-store.test.ts, tests/simulator | memory.md  | Nothing writes `media` rows, and standalone installs learn no facts ([#768](https://github.com/TolongLabs/AIRA/issues/768)). |
+| FR-27 | Shipped | src/memory/worker.ts, src/storage/leases.ts                 | tests/simulator                                      | memory.md  | None.                                                                                                                        |
+| FR-28 | Shipped | src/memory/worker.ts, src/judge/systemone.ts                | tests/simulator                                      | memory.md  | None.                                                                                                                        |
+| FR-29 | Shipped | src/memory/store.ts, src/memory/recall.ts                   | tests/simulator                                      | memory.md  | None.                                                                                                                        |
+| FR-30 | Shipped | src/memory/recall.ts, src/memory/port.ts                    | tests/simulator                                      | memory.md  | None.                                                                                                                        |
+| FR-31 | Partial | src/migration/memory-import.ts, src/migration/readers.ts    | tests/migration                                      | memory.md  | Backup covers the export folder, not every original file.                                                                    |
 
 ## Owner Site
 
