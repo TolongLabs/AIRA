@@ -561,8 +561,8 @@ search results must respect host exclusions before retrieving or passing content
   ([ADR-0274](../decisions/0274-read-the-reddit-archive-after-a-rate-limit.md)). When the archive marks the linked post
   removed or deleted, its content is not read, yt-dlp does not run, and a failed lookup records `missing_post` instead
   of the feed's refusal. A row is removed when it has `removed_by_category`, `_meta.was_deleted_later: true`, or a
-  `[removed]`, `[deleted]` or `[ Removed by Reddit ... ]` placeholder as its text or title. One exception is read: the
-  automatic filter held the post (`automod_filtered`), `_meta.was_initially_deleted` is true, the row has its text again
+  `[removed]`, `[deleted]`, `[deleted by user]` or `[ Removed by ... ]` placeholder as its text or title. One exception
+  is read: the automatic filter held the post (`automod_filtered`), `_meta.was_initially_deleted` is true, the row has its text again
   and it was not deleted later. Any doubt counts as removed. `removal_type` alone decides nothing
   ([ADR-0296](../decisions/0296-give-the-plain-reason-a-post-sends-nothing.md)). A Facebook post link is read from its
   logged-out page: the post's text, author, date and photos (`all_subattachments`, each photo's `viewer_image`); when
