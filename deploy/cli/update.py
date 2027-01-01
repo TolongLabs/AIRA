@@ -291,13 +291,63 @@ def _probe_candidate(home: Path, project: str) -> bool:
     return bool(lines) and lines[-1] == "deploy-turn-ok"
 
 
+def _selected(home: Path) -> str:
+    """The image reference that `.env` selects."""
+    known = compose.parse_env_file(home / ".env")
+    return f"{known.get('AIRA_IMAGE')}:{known.get('AIRA_VERSION')}"
+
+
+def _unswitched(home: Path, journal: dict) -> bool:
+    """`.env` and the container are still the previous image, so starting it again switches nothing."""
+    try:
+        return (_selected(home) in (journal["priorRef"], journal["previousTag"])
+                and compose.container_image_id(home, journal["project"]) == journal["previousImageId"])
+    except CommandError:
+        return False
+
+
+def _reconcile(home: Path, manifest, journal: dict) -> None:
+    """A replacement that was cut short leaves two containers. Keep the one of the image that recovery goes to, and
+    remove only containers of this project and folder that run a journalled image."""
+    filters = [word for label in (f"project={journal['project']}", "service=aira", "oneoff=False")
+               for word in ("--filter", f"label=com.docker.compose.{label}")]
+    code, out, _ = compose.run(["docker", "ps", "-a", "-q", "--no-trunc", *filters], timeout_s=30)
+    if code != 0:
+        raise compose.RunError("unreachable")
+    found = {}
+    for container in out.split():
+        code, answer, _ = compose.run(
+            ["docker", "inspect", "--format",
+             '{{json .Image}}\n{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}', container],
+            timeout_s=30)
+        if code != 0:
+            raise compose.RunError("unreachable")
+        found[container] = tuple(json.loads(line) for line in answer.strip().split("\n"))
+    if len(found) < 2:
+        return
+    journalled = (journal["previousImageId"], journal["candidateImageId"])
+    if any(image not in journalled or folder != str(home) for image, folder in found.values()):
+        raise rollback_error("rollback_failed", "A container of this project cannot be proven to be AIRA's.", "recover",
+                             "Inspect the containers of the Compose project; the journal is kept.")
+    keep = next((name for name, (image, _) in found.items() if image == manifest.imageId), None)
+    for container in found:
+        if container != keep and compose.run(["docker", "rm", "-f", container], timeout_s=60)[0] != 0:
+            raise compose.RunError("unreachable")
+
+
 def _recover_previous(home: Path, manifest, journal: dict) -> None:
     """Rewrite .env to the previous pin, start it, and verify ID, ports, health."""
-    _require_delivery_revoked(home, "recovery")
+    unswitched = _unswitched(home, journal)
+    if not unswitched:
+        _require_delivery_revoked(home, "recovery")
+    if _docker_image_id(journal["previousTag"]) != journal["previousImageId"]:
+        raise rollback_error("rollback_failed", "The previous image's pin names another image.", stage="recovery",
+                             recovery="Nothing was started. Inspect the journal and the local images.")
     repo, tag = compose.split_image_ref(journal["previousTag"])
     _rewrite_env_image(home, repo, tag)
     try:
-        compose.compose_up(home, journal["project"])
+        # The same container again where nothing was switched, so that the photo capability can stay active.
+        (compose.compose_start if unswitched else compose.compose_up)(home, journal["project"])
     except compose.PortInUseError as exc:
         raise conflict_error("port_conflict", "The previous ports are occupied.", stage="recovery",
                              recovery="Free the previous ports, then retry the update.") from exc
@@ -359,12 +409,16 @@ def _recover_and_report(op: str, err: CommandError, home: Path, manifest, journa
                         old_id: str | None, candidate_id: str | None, run: dict | None = None) -> dict:
     """Restore the previous pin after a post-stop failure; journal is retained."""
     backup_id = journal.get("backupId", op)
+    # Only a selection that names the candidate is a switch. Asked before the recovery rewrites it.
+    switched = _selected(home) == journal["candidateTag"]
     try:
         _recover_previous(home, manifest, journal)
         if run:
             # Only a switch rejects a release; a failed backup, say, is worth another try.
             interrupted = run["stopped"] and err.code == "operation_interrupted"
-            action = "rolled_back" if run["switched"] else "interrupted" if interrupted else "failed"
+            deferred = not switched and err.code in DEFERRED
+            action = ("rolled_back" if switched else "deferred" if deferred
+                      else "interrupted" if interrupted else "failed")
             run["action"] = action, err.code
             _write_outcome(home, action, err.code, run["made"])
         _remove_journal(home)
@@ -435,8 +489,14 @@ def _resume(args, op, home, manifest, pending, checks, warnings, timer, move=Tru
             or pending["candidateTag"] != _pin_ref(manifest.installId, pending["candidateImageId"], "next")):
         raise rollback_error("rollback_failed", "The update journal does not match this install.", "recover",
                              "Inspect the retained journal and backups; no new candidate was started.")
+    # A copied installation carries the original's project name: prove it before anything changes.
+    if install._foreign_project(home, manifest):
+        raise rollback_error("rollback_failed", "The Compose project runs another folder's file.", "recover",
+                             "Nothing was changed. The journal is kept.")
+    _reconcile(home, manifest, pending)
     current_id = compose.container_image_id(home, pending["project"])
-    if current_id == manifest.imageId == pending["candidateImageId"]:
+    if (current_id == manifest.imageId == pending["candidateImageId"] and _selected(home) == pending["candidateTag"]
+            and _docker_image_id(pending["candidateTag"]) == pending["candidateImageId"]):
         bindings = compose.published_bindings(home, pending["project"])
         if (bindings.get(9881, (None, None))[1] == pending["corePort"]
                 and bindings.get(9890, (None, None))[1] == pending["sitePort"]):
@@ -453,6 +513,7 @@ def _resume(args, op, home, manifest, pending, checks, warnings, timer, move=Tru
                 manifest.corePort = pending["corePort"]
                 manifest.sitePort = pending["sitePort"]
                 install.write_manifest(home, manifest)
+                _write_outcome(home, "committed", None, _read_outcome(home).get("made"))
                 _remove_journal(home)
                 warnings.append("Completed the journalled update before starting.")
                 if move:
@@ -483,8 +544,7 @@ def run_installer(args, home, op) -> dict:
         if not args.image_id or not args.from_image:
             raise ValueError("An option is missing")
         record = json.loads(install.read_owned_text(Path(args.release), 128 * 1024))
-        run = {"version": record["tag"], "imageId": args.image_id, "from": args.from_image, "switched": False,
-               "stopped": False, "action": None, "made": {"backupId": op, "pins": []}}
+        run = {"version": record["tag"], "imageId": args.image_id, "from": args.from_image, "stopped": False, "action": None, "made": {"backupId": op, "pins": []}}
     except (CommandError, OSError, ValueError, KeyError, TypeError):
         return {"action": "failed", "reason": "invalid_release"}
     try:
@@ -519,7 +579,8 @@ def _finish(args, home, op) -> dict:
         prior = _read_outcome(home)
         pending = _read_journal(home)
         if pending is not None:
-            _require_delivery_revoked(home, "recover")
+            if not _unswitched(home, pending):
+                _require_delivery_revoked(home, "recover")
             failed = _resume(args, op, home, manifest, pending, checks, warnings, operations.Timer(), move=False)
             if failed:
                 lost = failed["error"]["code"] == "rollback_failed"
@@ -598,7 +659,8 @@ def update_command(args, home, manifest, op, run: dict | None = None) -> dict:
             install.check_owned(home, "installation")
 
             pending = _read_journal(home)
-            _require_delivery_revoked(home, "recover" if pending is not None else "plan")
+            if pending is None or not _unswitched(home, pending):
+                _require_delivery_revoked(home, "recover" if pending is not None else "plan")
             if pending is not None:
                 stage = "recover"
                 if run:  # The updater recovers first, with `--finish`; this attempt waits.
@@ -681,14 +743,14 @@ def update_command(args, home, manifest, op, run: dict | None = None) -> dict:
             prior_ref = _prior_ref(home)
 
             stage = "drain"
+            if run:  # Before the wait: a turn can start while the data is measured.
+                _require_space(home)
             progress("Waiting for idle turns.")
             if not _wait_for_idle(bindings[9881][1], IDLE_TIMEOUT_S):
                 raise operational_error("turns_busy", "Turns were still in flight after 120 seconds.", "drain",
                                         "Retry when no turn is active.", retryable=True)
 
             stage = "prepare"
-            if run:
-                _require_space(home)
             _require_delivery_revoked(home, stage)
             planned_journal = {"schemaVersion": 1, "operationId": op, "project": project,
                        "sitePort": bindings[9890][1], "corePort": bindings[9881][1],
@@ -716,9 +778,11 @@ def update_command(args, home, manifest, op, run: dict | None = None) -> dict:
                                         retryable=True) from exc
 
             stage = "switch"
-            if run:
-                run["switched"] = True
             _require_delivery_revoked(home, stage)
+            # Both: the candidate is about to start, and the previous one must still be there to go back to.
+            if _docker_image_id(prev_pin) != old_id or _docker_image_id(next_pin) != candidate_id:
+                raise conflict_error("pin_changed", "A local update tag names another image.", stage="switch",
+                                     recovery="Nothing was switched. Inspect the local images.")
             repo, tag = compose.split_image_ref(next_pin)
             _rewrite_env_image(home, repo, tag)
 
