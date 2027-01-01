@@ -13,7 +13,7 @@ Status: draft, last updated 2 Jan 2027. Not yet approved by the owner.
 | Surfaces | WhatsApp DMs and small groups: mention, reply, free-response chats, and text slash commands |
 | Host     | One Linux machine on a private network, behind the Hermes Agent WhatsApp gateway            |
 | Scope    | The chatbot only. The owner's operations tools on the same machine are out of scope         |
-| Status   | 54 requirements: 35 Shipped, 19 Partial, 0 Planned, 0 Exists (faulty)                       |
+| Status   | 54 requirements: 34 Shipped, 20 Partial, 0 Planned, 0 Exists (faulty)                       |
 
 ## Problem
 
@@ -161,7 +161,7 @@ at this commit).
 
 | ID    | Requirement                                                                                                                                                                                                                                        | Status  |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| FR-26 | Store memory as typed records (facts, episodes, media) in one database with constraints and unique keys. No free-text memory file.                                                                                                                 | Shipped |
+| FR-26 | Store memory as typed records (facts, episodes, media) in one database with constraints and unique keys. No free-text memory file.                                                                                                                 | Partial |
 | FR-27 | Write through one queue and one transaction per change. Failed jobs retry on a schedule and are never dropped silently.                                                                                                                            | Shipped |
 | FR-28 | Extract in two roles: a hosted small judge model decides whether an episode is worth extracting and confirms each proposed change; the main model proposes the changes. The judge fails closed.                                                    | Shipped |
 | FR-29 | Scope every record to its chat instance (one group or one DM) and to the person it is about. Facts may be used freely inside the chat they came from, including about other members of that chat. A fact never crosses into another chat instance. | Shipped |
