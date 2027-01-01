@@ -1,5 +1,47 @@
 # Changelog
 
+## [1.12.0](https://github.com/TolongLabs/AIRA/compare/v1.11.0...v1.12.0) (2027-01-01)
+
+
+### Features
+
+* **cli:** enrol, remove and prune the updater ([39713bb](https://github.com/TolongLabs/AIRA/commit/39713bb0e405902d92688fd12efa0ded4c24c410))
+* **cli:** update standalone installs unattended ([97d8aaf](https://github.com/TolongLabs/AIRA/commit/97d8aaf07c4649449728006ab826919a23178bea))
+
+
+### Bug Fixes
+
+* **access:** run a lost message on its repeat ([d3e3234](https://github.com/TolongLabs/AIRA/commit/d3e3234ab861aa5a3460b72d930d23d0355d0f09))
+* **agents:** keep a confirmation answered ([9a05506](https://github.com/TolongLabs/AIRA/commit/9a05506342bd0f4e5b1bf0ca2601899630ebaaec))
+* **cli:** count only a full cleanup ([e4a32d3](https://github.com/TolongLabs/AIRA/commit/e4a32d32790a62720175a20236c273a89e6043cc))
+* **cli:** delete only what is certainly owned ([e48c8c5](https://github.com/TolongLabs/AIRA/commit/e48c8c5ca0880fc9064e78e30f6ba78347543cb2))
+* **cli:** enrol and remove only what is proved ([d286cf3](https://github.com/TolongLabs/AIRA/commit/d286cf3d99a5ca91e66232752e0b615939b66e77))
+* **cli:** keep opt-out and give true advice ([0466067](https://github.com/TolongLabs/AIRA/commit/0466067b634d9006033b56edd8a357db4261e3c5))
+* **cli:** leave owner files in updater folders ([cf353de](https://github.com/TolongLabs/AIRA/commit/cf353de789fc918c72df3c331af38a179bd44a81))
+* **cli:** name the installation in next commands ([dc39915](https://github.com/TolongLabs/AIRA/commit/dc3991547ee3f995346f9c44a97038270d365d33))
+* **cli:** prove ownership before delete or claim ([9facf63](https://github.com/TolongLabs/AIRA/commit/9facf630cd024bd79cfe12f4a77d8ea9e381a753))
+* **cli:** prove state before recovery changes it ([20018fe](https://github.com/TolongLabs/AIRA/commit/20018fe6f3b0830f52e4fc177d7ae57eb8650c83))
+* **cli:** settle open work and show why it waits ([f16d252](https://github.com/TolongLabs/AIRA/commit/f16d252377bee766dc239599f779a06f258cc54c))
+* **records:** prune old jobs before old turns ([2b38945](https://github.com/TolongLabs/AIRA/commit/2b389453f0f81c8056506a9ad1e9baffd0f8c496))
+* **social:** alert only for an unread page ([c65837d](https://github.com/TolongLabs/AIRA/commit/c65837da32ed34b00bc71f3d44adf02c0f7ceb39))
+* **social:** check whole text for removal marks ([7c2b792](https://github.com/TolongLabs/AIRA/commit/7c2b792aebcbf8af65485596ed8de5458e6fbb3b))
+* **social:** close the reader review faults ([276e01f](https://github.com/TolongLabs/AIRA/commit/276e01fc2c96eb3bc1640ea4803b293ba67abac2))
+* **social:** harden the live link check ([5ac4374](https://github.com/TolongLabs/AIRA/commit/5ac43744cff77ffe6b375877521623a17550af4f))
+* **social:** know every removal placeholder ([d6b651c](https://github.com/TolongLabs/AIRA/commit/d6b651ce768dd44b1127378e5b2a48ed7a345d84))
+* **social:** match only the threads home redirect ([3c6da18](https://github.com/TolongLabs/AIRA/commit/3c6da18c6f6ea9946e7949bf4a68efee304a9adc))
+* **social:** open pfbid, b23 and name bot checks ([ae9fa7a](https://github.com/TolongLabs/AIRA/commit/ae9fa7a37e8266a389599011e7b882a28c48021a))
+* **social:** read a gone instagram post as gone ([81d19a9](https://github.com/TolongLabs/AIRA/commit/81d19a98954ce59d530edef791b052685b5c49d5))
+* **social:** read a gone threads post as gone ([f1d7821](https://github.com/TolongLabs/AIRA/commit/f1d78211d07ca9f86fffe9bae6fef61e8b17e06d))
+* **social:** say why a post sends nothing ([5e2a580](https://github.com/TolongLabs/AIRA/commit/5e2a58071528afd6a2052e6f1a7dd02402ccbf98))
+* **social:** skip facebook photo lists ([4a395fc](https://github.com/TolongLabs/AIRA/commit/4a395fccdaa917afd951123da9ee8dee1a719e9a))
+* **tools:** replay a committed command ([ee396af](https://github.com/TolongLabs/AIRA/commit/ee396af8c43149811c74d49a2cb8a407316fefe4))
+* **turn:** keep a crashed command for repeat ([237bd00](https://github.com/TolongLabs/AIRA/commit/237bd001df237641d57a99cd042fe07b243702b9))
+* **turn:** keep old text open at identity line ([68f6ea2](https://github.com/TolongLabs/AIRA/commit/68f6ea203579d2928481cb7118a491bd352bf3da))
+* **turn:** reclaim a repeated media notice ([448e8bd](https://github.com/TolongLabs/AIRA/commit/448e8bdba1bd553d4bfeee0f60677b7e581aff69))
+* **turn:** run only what a lost turn left undone ([1856800](https://github.com/TolongLabs/AIRA/commit/1856800b983ee36b705d78671a634f71bf9fb00d))
+* **turn:** settle waiters when cancel cannot write ([18ec08c](https://github.com/TolongLabs/AIRA/commit/18ec08ca617ad92301482d8ffb64733f97278644))
+* **updater:** name the successor as a gap ([0c3fb43](https://github.com/TolongLabs/AIRA/commit/0c3fb43613bb781c382e286e4f8a139c160f536f))
+
 ## [1.11.0](https://github.com/TolongLabs/AIRA/compare/v1.10.0...v1.11.0) (2027-01-01)
 
 
