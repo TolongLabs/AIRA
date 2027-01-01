@@ -846,12 +846,15 @@ class CommandTests(unittest.TestCase):
         auto.on_status(self.host.home, warnings)
         self.assertIn("manual", warnings[0])
 
-    def test_standalone_installs_refuse_with_a_reason(self):
-        manifest = install.Manifest(installId="0" * 32, mode="standalone", project="aira", uid=os.geteuid())
-        with mock.patch.object(install, "read_manifest", lambda home: manifest):
-            for command in auto.COMMANDS:
-                with self.assertRaisesRegex(CommandError, "standalone"):
-                    auto.run(self.args(command), "op")
+    def test_a_complete_standalone_install_is_refused_only_what_belongs_to_a_host(self):
+        install.write_manifest(self.host.home, install.Manifest(
+            installId="0" * 32, mode="standalone", project="aira", imageId=OLD_IMAGE, sitePort=9890, corePort=9881,
+            uid=os.geteuid(), gid=os.getegid(), stage="installed"))
+        with self.assertRaisesRegex(CommandError, "no bootstrap"):
+            auto.run(self.args("bootstrap", version="v1.10.0", digest=NEW_DIGEST), "op")
+        with self.assertRaisesRegex(CommandError, "no --accept-photo-loss"):
+            auto.run(self.args("apply", version="v1.10.0", accept_gap=False, accept_photo_loss=True), "op")
+        self.assertEqual(auto.run(self.args("status"), "op")["outcome"], "ok")
 
     def test_systemd_calls_reach_the_user_manager(self):
         with mock.patch.dict(os.environ, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x", "AIRA_DATA_DIR": "/x"}):
@@ -907,6 +910,31 @@ class LockHandOverTests(unittest.TestCase):
         process.wait(timeout=10)
         os.kill(child, 0)  # The child lives on, without the lock.
         self.assertFalse(held())
+
+
+class LockedFinishTests(unittest.TestCase):
+    def test_a_locked_finish_costs_no_try(self):
+        """With the installer of a standalone installation, whose own report the run reads."""
+        from cli import update
+        host = Host(self).enrolled()
+        install.write_manifest(host.home, install.Manifest(
+            installId="5" * 32, mode="standalone", project="aira", imageId=NEW_IMAGE, sitePort=9890, corePort=9881,
+            uid=os.geteuid(), gid=os.getegid(), stage="installed"))
+        state = host.state()
+        state["finish"] = {"version": "v1.10.0", "digest": NEW_DIGEST, "imageId": NEW_IMAGE, "tries": 1,
+                           "requestId": None, "afterwards": [], "leaving": None}
+        auto.save(host.home, state)
+        host.core["imageId"] = NEW_IMAGE
+
+        def installer(home, tree, args, lock_fd):
+            options = Namespace(finish=True, settle=False, release=None, image_id=None, from_image=None)
+            return update.run_installer(options, home, "6" * 32)
+
+        with mock.patch.object(auto, "_install", installer), install.DeployLock(host.home), \
+                mock.patch.object(install.DeployLock.acquire, "__defaults__", (0,)), \
+                mock.patch.object(auto._Lock, "acquire", lambda self, timeout_s=0: None):
+            last = auto.run_once(host.home)
+        self.assertEqual((last["reason"], host.state()["finish"]["tries"]), ("locked", 1))
 
 
 if __name__ == "__main__":

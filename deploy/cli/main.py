@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -143,6 +144,14 @@ def build_parser():
     update_parser.add_argument("--image", help="Explicit loaded compatible fixture image.")
     actions = notices.add_parser(update_parser, _globals)
     auto.add_parsers(actions, _globals)
+    # The updater's installer (docs/trd/deployment.md#standalone-installer): not for a person, so it has no help line.
+    installer = actions.add_parser("install")
+    _globals(installer, True)
+    for name in ("--release", "--image-id", "--record-url", "--install"):
+        installer.add_argument(name)
+    installer.add_argument("--from", dest="from_image")
+    for name in ("--finish", "--settle"):
+        installer.add_argument(name, action="store_true")
     restore = sub.add_parser("restore", help="Verify and copy a backup to a new private directory.")
     _globals(restore, True)
     restore.add_argument("--backup-id", required=True)
@@ -324,6 +333,11 @@ def main(argv=None, repo_root=None):
         # Also for an abbreviated flag, which only the parser knows.
         prompt.force_plain(use_json or args.non_interactive)
         args.repo_root = repo_root or launcher.repo_root_for(Path(__file__).resolve())
+        if command == "update" and args.update_command == "install":
+            home, _ = install.resolve_home(args.install)
+            line = update.run_installer(args, home, op)
+            sys.stdout.write(json.dumps(line) + "\n")  # The updater reads the line that starts with `{"action"`.
+            return 0
         if command == "setup":
             result = cmd_setup(args)
         elif command == "dashboard":
