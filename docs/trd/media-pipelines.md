@@ -33,12 +33,13 @@ This module owns the contracts of the intake read, the social post readers and a
 
 ## Standalone Inbound Media Evaluation
 
-The released standalone transport still accepts admitted text only. Its explicitly negotiated document capability
-delivers a core-generated report; it does not admit inbound media. Synthetic stock Hermes v0.23.2, v0.23.3 and
+A standalone attachment accepts admitted text only by default. Inbound media needs the explicit `receive-*`
+capabilities in [Standalone Direct Media](#standalone-direct-media). The document capability delivers a
+core-generated report; it does not admit inbound media. Synthetic stock Hermes v0.23.2, v0.23.3 and
 v0.23.4 tests in `tests/install/hermes_capabilities_fixture.py` exercise the actual event builder and installed
-v1, v2 text and v2 document routes. All three routes refuse the normalized image, audio, voice, video, PDF, sticker,
-location, remote-cache failure, quoted-media and inlined-text document events without a core POST, native send
-or Hermes model fallback. An admitted text event is the positive control.
+v1, v2 text and v2 document routes. Without those capabilities, all three routes refuse the normalized image, audio,
+voice, video, PDF, sticker, location, remote-cache failure, quoted-media and inlined-text document events without a core
+POST, native send or Hermes model fallback. An admitted text event is the positive control.
 
 Stock reaction, poll creation/update and contact events are different: Hermes exposes their formatted summaries
 as `MessageType.TEXT` while retaining distinct native metadata. All three released routes currently forward
@@ -49,10 +50,9 @@ ordinary-text-only policy; do not mistake this existing behavior for feature sup
 Stock normalization is not a portable media authorization. It folds quoted content into the same attachment
 arrays even when the quoted message ID is missing, can retain an image URL after caching fails, clears a
 captionless voice placeholder and may prepend document contents to the text. Native file-send methods
-do not prove a safe inbound path or sticker/reaction delivery. The next candidate must separately negotiate
-direct, bounded, owned profile-cache content and an explicitly applied media role; it must not infer authority
-from a path, URL, quoted array, file extension or inlined text. No additional capability or public support
-is enabled by this evaluation.
+do not prove a safe inbound path or sticker/reaction delivery. So direct media is negotiated separately, as
+bounded, owned profile-cache content with an explicitly applied media role. It does not infer authority from a
+path, URL, quoted array, file extension or inlined text.
 
 ## Standalone Direct Media
 
@@ -969,17 +969,17 @@ The [model configuration](models.md#configuration) owns the overall turn deadlin
 | `media.maxLinkSegments`         | 4                       | Maximum segments per link                                          |
 | `media.linkFps`                 | 0.25                    | Frames per second requested for a linked YouTube video             |
 
-| Key                          | Default  | Effect                                                    |
-| ---------------------------- | -------- | --------------------------------------------------------- |
-| `social.timeoutMs`           | 12000    | Hard deadline per lookup                                  |
-| `social.httpReaderTimeoutMs` | 2500     | Base HTTP limit, with [reader exceptions](#reader-chains) |
-| `social.ytDlpTimeoutMs`      | 9000     | Limit per extractor, clipped to the lookup deadline       |
-| `social.cacheTtlMs`          | 900000   | Successful lookup cache lifetime; 0 disables caching      |
-| `social.maxCacheEntries`     | 256      | Maximum entries per LRU cache                             |
-| `social.maxTextChars`        | 1500     | Post text limit                                           |
-| `social.maxReplies`          | 5        | Replies returned, at most 50                              |
-| `social.maxReplyChars`       | 280      | Reply text limit, in Unicode code points                  |
-| `social.ytDlpPath`           | `yt-dlp` | Metadata extractor binary                                 |
+| Key                          | Default  | Effect                                                                                                  |
+| ---------------------------- | -------- | ------------------------------------------------------------------------------------------------------- |
+| `social.timeoutMs`           | 12000    | Hard deadline per lookup; at least 20,000 for Rednote, Douyin, LinkedIn, and TikTok with an Apify token |
+| `social.httpReaderTimeoutMs` | 2500     | Base HTTP limit, with [reader exceptions](#reader-chains)                                               |
+| `social.ytDlpTimeoutMs`      | 9000     | Limit per extractor, clipped to the lookup deadline                                                     |
+| `social.cacheTtlMs`          | 900000   | Successful lookup cache lifetime; 0 disables caching                                                    |
+| `social.maxCacheEntries`     | 256      | Maximum entries per LRU cache                                                                           |
+| `social.maxTextChars`        | 1500     | Post text limit                                                                                         |
+| `social.maxReplies`          | 5        | Replies returned, at most 50                                                                            |
+| `social.maxReplyChars`       | 280      | Reply text limit, in Unicode code points                                                                |
+| `social.ytDlpPath`           | `yt-dlp` | Metadata extractor binary                                                                               |
 
 ## Implementation And Tests
 
