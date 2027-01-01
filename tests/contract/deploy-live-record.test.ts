@@ -127,6 +127,26 @@ describe('a core that answered while its save failed', () => {
     expect(fake.world.cores).toMatchObject([{ id, status: 'running' }])
   })
 
+  it('is named before a first provisioning gives up', async () => {
+    const fake = createFake({ state: 'absent', dbBytes: 0, newReadyMs: 21_000 })
+    vi.mocked(process.stdout.write).mockImplementation((line) => {
+      // Too late for the start step, in time for the look before the removal, whose save fails.
+      if (String(line).startsWith('deploy: start done')) {
+        fake.advance(5000)
+        disk.failures = 1
+      }
+      return true
+    })
+    expect(await fake.run()).toMatchObject({ action: 'rollback_failed' })
+    const [core] = fake.world.cores
+    expect(await live(fake)).toBe(core!.id)
+    core!.status = 'exited'
+    vi.mocked(process.stdout.write).mockImplementation(() => true)
+    fake.controls.newReadyMs = 1000
+    expect(await fake.run()).toMatchObject({ action: 'recovered' })
+    expect(fake.world.cores).toMatchObject([{ id: core!.id, status: 'running' }])
+  })
+
   // Four faults (issue 653): the journal names a gone container, the save fails once, the core exits before another
   // answer, and Docker cannot create.
   it.each(['switch', 'provision'] as const)('is restarted, never removed, in a %s', async (kind) => {
