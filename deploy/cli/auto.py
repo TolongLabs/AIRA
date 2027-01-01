@@ -653,7 +653,7 @@ def _recovery(home, state, entry):
         if _have(image_id):
             return _tree(home, "recovery", image_id), ["--finish", *([] if image_id == own else ["--settle"])]
     raise _refuse("repair_required", "A deploy journal exists and no verified image does.",
-                  "Run aira update bootstrap.")
+                  "Run aira update." if _standalone(home) else "Run aira update bootstrap.")
 
 
 def _recover(home, state, lock_fd, request):
@@ -954,7 +954,8 @@ def _require_lingering():
 def _require_updater(home, state):
     service = notices._unit_dir() / (_unit(state) + ".service")
     if not _current(home) or not service.is_file():
-        raise _refuse("not_enrolled", "This installation has no updater yet.", "Run aira update bootstrap.")
+        command = "on" if _standalone(home) else "bootstrap"
+        raise _refuse("not_enrolled", "This installation has no updater yet.", f"Run aira update {command}.")
 
 
 def _follow(home, state, request):
@@ -1183,7 +1184,13 @@ def manual(home, call):
     try:
         state = load(home)
         if state["attempt"]:  # Settle it first, or the new release would be read as its failure.
-            _recover(home, state, lock.fd, None)
+            try:
+                _recover(home, state, lock.fd, None)
+            except CommandError as err:
+                if err.code != "repair_required":
+                    raise
+                state["attempt"] = None  # No image is left to settle with: the owner's update takes over.
+                save(home, state)
             if load(home)["attempt"]:
                 raise _refuse("update_open", "An update is not settled.", "Run aira update run, then retry.")
         result = call()
