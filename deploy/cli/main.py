@@ -39,6 +39,11 @@ def _browser_flags(parser):
     group.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser.")
 
 
+def _auto_flag(parser):
+    parser.add_argument("--no-auto-update", dest="auto_update", action="store_false",
+                        help="Leave automatic updates of a new installation off.")
+
+
 def version_text():
     release, bundle = launcher.identity(Path(__file__).resolve().parents[1])
     return f"{release} (bundle {bundle})" if bundle else f"{release} (checkout)"
@@ -55,6 +60,7 @@ def build_parser():
     setup.add_argument("--core-port", type=int)
     setup.add_argument("--image", help="Explicit compatible image reference (local candidate allowed).")
     _browser_flags(setup)
+    _auto_flag(setup)
     dashboard = sub.add_parser("dashboard", help="Discover the dashboard without starting it.")
     _globals(dashboard, True)
     _browser_flags(dashboard)
@@ -66,6 +72,7 @@ def build_parser():
     start_parser = sub.add_parser("start", help="Guide a new owner to a verified WhatsApp reply.")
     _globals(start_parser, True)
     _browser_flags(start_parser)
+    _auto_flag(start_parser)
     # What `setup` and `whatsapp prepare` read; the guided start offers none of them.
     start_parser.set_defaults(site_port=None, core_port=None, image=None, yes=False)
     status = sub.add_parser("status", help="Read-only installation and runtime state.")
@@ -374,7 +381,7 @@ def main(argv=None, repo_root=None):
             result = agents_cli.run_agents(args, op)
         elif command == "update":
             home, _ = install.resolve_home(args.home)
-            result = update.update_command(args, home, install.read_manifest(home), op)
+            result = auto.manual(home, lambda: update.update_command(args, home, install.read_manifest(home), op))
         elif command == "restore":
             result = cmd_restore(args, op)
         elif command == "pack":

@@ -17,7 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import EXIT_PREREQ, compose, configure, install, login, prompt, whatsapp
+from . import EXIT_PREREQ, auto, compose, configure, install, login, prompt, whatsapp
 from .result import (
     START_TITLES, CommandError, conflict_error, error_envelope, ok_envelope, operational_error,
 )
@@ -34,7 +34,8 @@ UNSENT_HELP_S = 120
 # A model apply can restart the core. Longer than that, it cannot be read.
 UNREADABLE_S = 60
 # The commands that a text of this module can name.
-COMMANDS = re.compile(r"\baira (?:start|setup|doctor|dashboard|update|login(?: --new)?|logs(?: --component \w+)?|"
+COMMANDS = re.compile(r"\baira (?:start|setup|doctor|dashboard|update(?: off)?|"
+                      r"login(?: --new)?|logs(?: --component \w+)?|"
                       r"whatsapp (?:prepare|remove|status)(?: --apply)?)\b")
 NEXT = {
     "computer": "aira start", "install": "aira setup", "model": "System > Host Settings",
@@ -42,6 +43,7 @@ NEXT = {
 }
 # The states of a way to WhatsApp that can receive. None: not read.
 RECEIVES = (None, "ready", "hermes_attached")
+MANUAL = "AIRA does not update itself."
 HEALTH_PAGE = "System > Service Health"
 # Any other state is repaired by preparing the runtime.
 RUNTIME_NEXT = {
@@ -187,7 +189,8 @@ class Guide:
         path, so a copied command cannot take any with it."""
         if not self.option:
             return text
-        return re.sub(f"({COMMANDS.pattern})[.,;]?", lambda found: found[1] + self.option, text)
+        # A command that already names its installation keeps it.
+        return re.sub(f"({COMMANDS.pattern})[.,;]?(?!(?: off)? --home)", lambda found: found[1] + self.option, text)
 
     # What is observed
 
@@ -493,6 +496,14 @@ class Guide:
 
     # The steps
 
+    def _updates(self, manifest):
+        """The sentence of a plan about updates. Starting asks no question about them."""
+        if manifest and manifest.stage == "installed":
+            on = auto.updating(self.home)
+        else:
+            on = self.args.auto_update and auto.possible()
+        return self._hint(auto.sentence() if on else MANUAL + " Run aira update when you want a new release.")
+
     def _install_plan(self):
         """Show the plan and return it: what was shown is what the setup applies."""
         manifest = install.read_manifest(self.home)
@@ -504,7 +515,7 @@ class Guide:
             ("Image", image[:19] if manifest and manifest.stage == "installed" else image),
             ("Ports", f"dashboard {site}, gateway {core}, on this computer only"),
             ("Disk", f"at least {install.MIN_DISK_BYTES // 1024 ** 3} GiB free"),
-        ], (self._hint("AIRA does not update itself. Run aira update when you want a new release."),))
+        ], (self._updates(manifest),))
         # Under the lock only a successful listing answers: its failure ends the setup with its own error.
         return install.Reviewed(self.home, manifest.installId if manifest else None, image, site, core,
                                 lambda home, current: whatsapp._own_core(home, current) is False, self.proposed)
@@ -544,6 +555,9 @@ class Guide:
         self.warnings.extend(w for w in result["warnings"] if "launcher" in w)
         if not prompt.styled():
             prompt.say("AIRA is installed and running.")
+        for warning in result["warnings"]:
+            if warning.startswith((auto.SENTENCE, auto.STAYS_MANUAL)):
+                prompt.say(self._hint(warning))
 
     def _model(self):
         prompt.say("AIRA needs a model to write replies. Recommended: Anthropic. The other choice is a service with "
@@ -573,7 +587,8 @@ class Guide:
                 current = install.read_manifest(self.home)
                 planned = whatsapp.plan(self.args, self.home, current)
                 detail = whatsapp._detail(self.home, current, planned, False)
-                prompt.show_plan(whatsapp.plan_rows(detail), ("AIRA does not update itself.",))
+                prompt.show_plan(whatsapp.plan_rows(detail),
+                                 (self._hint(auto.sentence()) if auto.updating(self.home) else MANUAL,))
                 return detail, planned["identity"]
 
             prompt.say(BEFORE_PLAN.get(self.runtime, "AIRA needs its WhatsApp runtime before you can link a phone."))
