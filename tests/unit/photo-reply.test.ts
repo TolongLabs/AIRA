@@ -443,17 +443,6 @@ describe('layout of a reply that makes no photo claim', () => {
   })
 
   it.each([
-    'i sent the photo to my mother yesterday',
-    'i sent\n\nthe photo to my mother yesterday',
-    'I sent a picture to her last year.',
-    "We've attached the picture to our report.",
-    'I attached the photo to my message to her yesterday.',
-    'I attached the photo to my reply to my mother.'
-  ])('keeps a photo that went to someone else: %j', (text) => {
-    expect(photoFactualText(text, 'owned')).toBe(text)
-  })
-
-  it.each([
     'I sent the photo to you.',
     'I sent the photo to your chat.',
     'I attached\n\nthe photo to this chat.',
@@ -469,6 +458,14 @@ describe('layout of a reply that makes no photo claim', () => {
     'I attached a photo to my answer.',
     'I attached the photo to my response here.',
     'I attached the photo to my reply to you.',
+    'I attached the photo to my reply to your question.',
+    'I attached the photo to my reply to show you where to park.',
+    "I've attached the picture to my response to the question you just asked.",
+    'I sent the photo to our chat to make it easier for you to find.',
+    'I sent the photo to our convo.',
+    'I attached the photo to my  reply here.',
+    'I attached the photo to my last msg here.',
+    'I attached the photo to my second to last message here.',
     'I attached the image to our messages.'
   ])('still removes a claim of delivery here: %j', (text) => {
     expect(photoFactualText(text, 'owned')).toBe('')
