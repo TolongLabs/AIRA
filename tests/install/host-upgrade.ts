@@ -831,12 +831,12 @@ await app.close()
         await sleep(400 * (0.5 + Math.random()))
       }
     })()
-    /** Sends for a while longer, then asserts that nothing was lost, repeated or answered twice. */
-    return async (more = 1000) => {
+    /** Sends for a while longer, then asserts that nothing was lost, repeated or answered twice. `also` joins the count. */
+    return async (more = 1000, also: Promise<Sent>[] = []) => {
       await sleep(more)
       on = false
       await loop
-      const sent = await Promise.all(all)
+      const sent = await Promise.all([...all, ...also])
       const closed = await stopWatching()
       const summary = `${await lossless(sent)}; port unanswered ${closed.silent} ms, of it refused ${closed.refused} ms`
       return { summary, ...closed }
@@ -1534,11 +1534,11 @@ await app.close()
       const result = await deploy(good.version, good.image)
       clearInterval(arrive)
       current = good.version
-      const sent = await stop()
+      // Traffic uses chat 7 too. The core may answer both messages in one turn, so they are counted together.
+      const sent = await stop(1000, slow ? [slow] : [])
       outcome(result, 'deployed')
       const pauses = result.out.split('deploy: pause done').length - 1
       expect(slow && pauses > 1, `the core was paused ${pauses} times`)
-      expect((await slow!).replied, 'the late message got no answer')
       expect(runsCurrent(), running())
       return `paused ${pauses} times: thawed for the late turn, then deployed; ${sent.summary}`
     },
