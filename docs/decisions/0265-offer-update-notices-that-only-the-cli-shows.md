@@ -1,7 +1,7 @@
 # ADR-0265: Offer Update Notices That Only the CLI Shows
 
 - **Date:** 2026-12-30
-- **Status:** Accepted
+- **Status:** Amended by [ADR-0300](0300-standalone-installs-update-themselves.md)
 - **Group:** [Deployment](README.md#deployment)
 
 ## Decision

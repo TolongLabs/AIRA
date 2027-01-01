@@ -1,7 +1,7 @@
 # ADR-0292: Hosts Install Public Releases by Themselves
 
 - **Date:** 2027-01-01
-- **Status:** Accepted
+- **Status:** Amended by [ADR-0300](0300-standalone-installs-update-themselves.md)
 - **Group:** [Deployment](README.md#deployment)
 - **Supersedes:** [ADR-0164](0164-deploy-every-merge-to-main-through-a-self-hosted-runner.md) and
   [ADR-0171](0171-deploy-every-merge-to-main-through-a-self-hosted-runner.md)
