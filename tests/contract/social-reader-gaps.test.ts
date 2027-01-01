@@ -219,13 +219,23 @@ describe('an archive row of a Reddit post that is no longer up', () => {
     url: 'https://i.redd.it/abc123.jpg'
   }
   const restored = { removed_by_category: 'automod_filtered', _meta: { was_initially_deleted: true } }
-  const read = (change: Record<string, unknown>) => {
+  const read = (change: Record<string, unknown>, limit = {}) => {
     const fetcher = (async (input: unknown) =>
       String(input).includes('arctic-shift')
         ? Response.json({ data: [{ ...row, ...change }] })
         : new Response('', { status: 429 })) as typeof fetch
-    return viewer(fetcher, {}, { reddit: 'read_and_group' }).lookup(target)
+    return new SocialPostViewer(
+      { ...settings, ...limit, mirrors: { reddit: 'read_and_group' } },
+      { fetcher, lookup: async () => ['8.8.8.8'], warn: vi.fn() }
+    ).lookup(target)
   }
+
+  it.each([
+    ['title', { title: '[deleted by user]', selftext: '' }],
+    ['body', { selftext: '[ Removed by Reddit ]' }]
+  ])('is missing when the text limit cuts the placeholder in its %s', async (_name, change) => {
+    expect(await read(change, { maxTextChars: 16 })).toMatchObject({ status: 'failed', reason: 'missing_post' })
+  })
 
   it.each([
     ['deleted after it was archived', { _meta: { was_deleted_later: true, removal_type: 'deleted' } }],
