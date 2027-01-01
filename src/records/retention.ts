@@ -87,6 +87,14 @@ export function pruneRecords(
     )`
     const oldTurnSubquery = `turn_id IN (SELECT turn_id FROM turn WHERE ${oldTurnsWhere})`
 
+    // Jobs go before turns: deleting a turn clears `job_run.turn_id`, and the archive must keep it. A job's notice turn
+    // opens after the job starts, so an old turn's job is old too.
+    const oldJob = 'job_run_id IN (SELECT id FROM job_run WHERE started_at < ?)'
+    db.prepare(`DELETE FROM autofetch_delivery_key WHERE ${oldJob}`).run(retentionCutoff)
+    counts.social_lookup += deleteRows(db, 'social_lookup', oldJob, [retentionCutoff], beforeDelete)
+    counts.autofetch_delivery += deleteRows(db, 'autofetch_delivery', oldJob, [retentionCutoff], beforeDelete)
+    counts.job_run += deleteRows(db, 'job_run', 'started_at < ?', [retentionCutoff], beforeDelete)
+
     counts.failure_diagnostics += db
       .prepare(`DELETE FROM failure_diagnostics WHERE ${oldTurnSubquery}`)
       .run(retentionCutoff).changes
@@ -122,11 +130,6 @@ export function pruneRecords(
     )
     db.prepare('DELETE FROM autofetch_delivery_key WHERE expires_at <= ?').run(nowIso)
     db.prepare('DELETE FROM autofetch_repeat WHERE expires_at <= ?').run(nowIso)
-    const oldJob = 'job_run_id IN (SELECT id FROM job_run WHERE started_at < ?)'
-    db.prepare(`DELETE FROM autofetch_delivery_key WHERE ${oldJob}`).run(retentionCutoff)
-    counts.social_lookup += deleteRows(db, 'social_lookup', oldJob, [retentionCutoff], beforeDelete)
-    counts.autofetch_delivery += deleteRows(db, 'autofetch_delivery', oldJob, [retentionCutoff], beforeDelete)
-    counts.job_run += deleteRows(db, 'job_run', 'started_at < ?', [retentionCutoff], beforeDelete)
     counts.inbound_message += deleteRows(
       db,
       'inbound_message',
