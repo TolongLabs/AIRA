@@ -52,8 +52,8 @@ function threadPosts(results: JsonObject[], media: JsonObject, maxTextChars: num
 export function isInvalidPostRedirect(response: Response, requested: string): boolean {
   const location = response.headers.get('location')
   if (response.status < 300 || response.status >= 400 || !location || !URL.canParse(location, requested)) return false
-  const { hostname, search } = new URL(location, requested)
-  return platformOwnsHost(hostname, 'threads') && search === '?error=invalid_post'
+  const { hostname, pathname, search } = new URL(location, requested)
+  return platformOwnsHost(hostname, 'threads') && pathname === '/' && search === '?error=invalid_post'
 }
 
 /** The page of a Threads post; a short or share link has no profile until its redirect names the post. */
