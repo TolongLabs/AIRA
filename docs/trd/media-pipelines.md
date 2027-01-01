@@ -534,10 +534,10 @@ search results must respect host exclusions before retrieving or passing content
   post in the same Meta shape as Threads (`xig_polaris_media`); when the page holds no post (removed or refused), yt-dlp
   reads it. A gated post (`if_not_gated_logged_out` is null for the linked code) still shows its author and caption in
   the page's metadata. The reader takes only those two, never the cover, so the lookup is partial with media missing.
-  For a Reel, first read Instagram's error route in the page data: `pageID` `httpErrorPage`, `page_type` `MEDIA` and
-  a route `url` that names the requested Reel. A numeric `restricted_age` there is an age restriction. With
-  `restricted_age` and `failure_reason` both `null`, the Reel is unavailable and records `missing_post`; yt-dlp still
-  runs, and its failure does not replace the reason. Then check the page's active error view, even when the wrapper is
+  First read Instagram's error route in the page data: `pageID` `httpErrorPage`, `page_type` `MEDIA` and
+  a route `url` that names the requested post. With `restricted_age` and `failure_reason` both `null`, a Reel or a
+  `/p/` post is unavailable and records `missing_post`; yt-dlp still runs, and its failure does not replace the reason.
+  A numeric `restricted_age` on a Reel route is an age restriction. Then, for a Reel, check the page's active error view, even when the wrapper is
   missing. Accept only an explicit age restriction for the requested post, including one in the data used to render its
   error screen.
   Inspect at most 4 MiB and 64 levels of the public error view. Read active, route-bound rendering data
@@ -551,10 +551,15 @@ search results must respect host exclusions before retrieving or passing content
   ([ADR-0213](../decisions/0213-fill-post-reading-gaps-from-first-party-pages.md)). A Threads, Instagram or
   Facebook page reader that gets no post from a page whose data has two or more objects with the post's id records
   `unrecognised_layout`, not `no_post_data`: AIRA could not read a post the page holds. The id is matched on `id`,
-  `code`, `shortcode` or `video_id`. A gate or an age restriction wins over it, and so does a Facebook video post,
-  which the page reader leaves to yt-dlp. A later reader that fails does not replace the reason. It raises the
-  [`social_layout` alert](reliability.md#operator-alerts)
-  ([ADR-0272](../decisions/0272-tell-an-unreadable-post-page-from-a-missing-post.md)). Reddit is read
+  `code`, `shortcode` or `video_id`. A Threads page needs only one such object, and the parameters of its route (an
+  object with a `routePath`) do not count: they repeat the link, also on a page without the post. A gate or an age restriction wins over it, and so does a Facebook video post,
+  which the page reader leaves to yt-dlp. A later reader that fails or times out does not replace the reason, nor does
+  the lookup deadline. The same holds for an Instagram `missing_post`. So a yt-dlp timeout after such a finding is not
+  a `timeout`: autofetch keeps the link's 10-minute repeat window instead of releasing it, and the
+  [failure notice](#failure-notice) does not suggest sharing it again. It raises the
+  [`social_layout` alert](reliability.md#operator-alerts) when the post stays partly filled or unread
+  ([ADR-0272](../decisions/0272-tell-an-unreadable-post-page-from-a-missing-post.md),
+  [ADR-0297](../decisions/0297-alert-only-when-an-unreadable-page-costs-the-member.md)). Reddit is read
   through its RSS feed first. A feed with no video is returned without calling yt-dlp. A 403 stops every later reader,
   because the post can be private. A 429 stops yt-dlp, which would ask Reddit again, but still allows the archive when
   its [mirror](#platform-mirrors-and-readers) is on

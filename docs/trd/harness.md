@@ -179,7 +179,8 @@ platform outage would block every merge. Platforms treat addresses differently, 
 
 - `live/social.yml` is a list of 1 to 100 cases. A case has `platform`, `type`, `url`, `expect` and optional
   `paid: true`. `expect` is `unavailable`, `not-found`, or a list from `text`, `author`, `photos`, `video`, `duration`
-  and `attachment`. The loader rejects other keys, a repeated URL, and a URL that is not a link of its platform.
+  and `attachment`. `type` is one of the words in `SOCIAL_CASE_TYPES`, because alerts repeat it. The loader rejects
+  other keys and types, a repeated URL, and a URL that is not a link of its platform.
 - Every case is a public post of an official or institutional account. It never holds a private person's post or a
   link from a chat. An `unavailable` or `not-found` case names a post that does not exist.
 - `runSocialCheck` reads each case with `SocialPostViewer` with its cache off. It uses no database, so it writes no
@@ -187,14 +188,17 @@ platform outage would block every merge. Platforms treat addresses differently, 
 - A `paid` case is never run, and the check never passes a paid reader's key to the viewer.
 - `attachment` asks for what autofetch needs: an attachment the post owns, of a kind the platform may send. A YouTube
   Short needs none.
-- A result is `pass`, `fail`, `gone` or `skipped`. `gone` means a reader answered that the post is not there
+- A result is `pass`, `fail`, `gone`, `inconclusive` or `skipped`. `gone` means a reader answered that the post is not there
   (`missing_post`, HTTP 404 or 410). The case needs a new link; the reader is not broken. Other empty pages are
   `fail`, because a broken parser looks the same.
-- An `unavailable` case passes when the lookup fails with an answer, not with a timeout or a network error.
+- An `unavailable` case passes only when a reader answered that the post is not there. A timeout, a network error or a
+  missing extractor fails it. A refusal, a bot check, a redirect or a broken extractor is `inconclusive`: it proves
+  nothing and is not a pass
+  ([ADR-0298](../decisions/0298-count-only-a-real-not-there-answer-for-a-made-up-post.md)).
 - A `not-found` case passes only when a reader answered that the post is not there. Use it where a platform may answer a
   challenge page: `unavailable` would pass on that page for a real post too.
 - The script prints one row for each case: platform, type, reader, result, reason and time. It exits 1 on a `fail`
-  or a `gone`. It reads `social` from `config.yml` and needs no key.
+  or a `gone`, not on an `inconclusive`. It reads `social` from `config.yml` and needs no key.
 - The code lives in `src/live/social.ts` and `scripts/live-social.ts`.
 
 ## Manual Tools

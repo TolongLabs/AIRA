@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 189 records, in ID order.
+social readers. 191 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -273,6 +273,8 @@ social readers. 189 records, in ID order.
 | ADR-0274 | 2027-01-01 | [Read the Reddit Archive After a Rate Limit][ADR-0274]                                  | Accepted                                                      |
 | ADR-0295 | 2027-01-01 | [Read Named-Page Pfbid Links and Record a Bot Check][ADR-0295]                          | Accepted                                                      |
 | ADR-0296 | 2027-01-01 | [Give the Plain Reason a Post Sends Nothing][ADR-0296]                                  | Accepted                                                      |
+| ADR-0297 | 2027-01-01 | [Alert Only When an Unreadable Page Costs the Member][ADR-0297]                         | Accepted                                                      |
+| ADR-0298 | 2027-01-01 | [Count Only a Real Not-There Answer for a Made-Up Post][ADR-0298]                       | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -463,6 +465,8 @@ social readers. 189 records, in ID order.
 [ADR-0274]: 0274-read-the-reddit-archive-after-a-rate-limit.md
 [ADR-0295]: 0295-read-named-page-pfbid-links-and-record-a-bot-check.md
 [ADR-0296]: 0296-give-the-plain-reason-a-post-sends-nothing.md
+[ADR-0297]: 0297-alert-only-when-an-unreadable-page-costs-the-member.md
+[ADR-0298]: 0298-count-only-a-real-not-there-answer-for-a-made-up-post.md
 
 ## Data
 

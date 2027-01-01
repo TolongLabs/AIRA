@@ -157,26 +157,33 @@ core does not run it. It starts after the service is ready and never delays a re
 - It skips paid cases. It reads a missed case once more after 10 minutes.
 - A type is a platform and a case `type`. It fails when one of its cases ends `fail` twice.
 - It raises one `social_check` alert when a type that passed in the last finished run now fails. The alert's log line
-  names each platform and type. `alerts.jsonl` holds the kind and time only.
+  and its `alerts.jsonl` line name each platform and type, from the
+  [fixed word lists](harness.md#social-link-check) only.
+- An `inconclusive` case raises no alert. It logs `social.check_inconclusive`, and the type keeps its last result.
 - A `gone` case raises no alert. It logs `social.check_needs_link`, and the type keeps its last result.
   When every real post of a platform with two or more is `gone`, the reader is the likely cause, so each type fails.
 - The next run starts 7 days after the last one that ended `ok` or `failed`, or at once when that run is dated in the
   future. A stop ends a run as `interrupted`, and
   the next start runs it again.
+- A run that never ended, as after a crash, counts as started. The next run starts at least 1 day after it.
+- A missing or invalid case list ends a run as `no_cases`, which does not count. The core tries again at the next
+  start, or 1 day later while it keeps running.
 
 ## Operator Alerts
 
 An alert is a durable JSON line appended to `alerts.jsonl` on the data volume, plus a failure record.
-The operator reads this file; direct delivery to the owner's chat is not configured. Each line contains only the
-alert kind and timestamp, never message text or identity. Alerts are rate limited per kind. `social_layout` differs
-in both, as below.
+The operator reads this file; direct delivery to the owner's chat is not configured. Each line contains the alert
+kind and timestamp, never message text or identity. A `social_check` line also names its `types`, each a platform and
+a case type. Alerts are rate limited per kind. `social_layout` differs in both, as below.
 Spend alerts are raised when a recorded call crosses 80% or 100% of the monthly budget. Unmarked gateway requests raise
 a binding alert. Start-up faults raise a deploy health alert when storage is available. Kinds: invalid pack or binding,
 auth failure on a model role, breaker open, memory job failed after its last retry, feedback sync failure, a social link
 type that stopped working, spend at 80% and 100%, migration or deploy health failure.
 
 `social_layout` reports a post page that holds the post and that AIRA could not read. It is raised from the first case,
-also when a later reader opens the post, with the failure kind `media_unreadable`. Its line also names the `platform`,
+with the failure kind `media_unreadable`. A later reader that fills the whole post stops the alert, because the member
+lost nothing. A post that stays partly filled or unread raises it
+([ADR-0297](../decisions/0297-alert-only-when-an-unreadable-page-costs-the-member.md)). Its line also names the `platform`,
 `linkType` and `reader`, and never a URL, post ID, chat ID or text. Its rate limit is per platform and link type.
 
 ## Configuration
