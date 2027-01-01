@@ -1441,10 +1441,11 @@ attempts included. It deletes nothing while an attempt, a journal or unfinished 
   adoption, finish entry, journal, hold or one of the two kept updates.
 
 Docker answers that a name is there, that it is not, or nothing certain. On an uncertain answer, or an `.env` that
-cannot be read, a run deletes nothing: everything is read before the first deletion. A run cleans up at most once. A
-name that is confirmed gone leaves the record. Backups include the staging folder of a backup that was cut short: a real
-folder named `.<backupId>.<8 characters>.staging`, as the backup makes it. An attempt that ends without a deployment has
-only its staging folders removed, without waiting for one. A deletion that did not happen is tried again on later runs.
+cannot be read, a run deletes nothing: everything is read before the first deletion. A run makes at most one such
+cleanup. A name that is confirmed gone leaves the record. Backups include the staging folder of a backup that was cut
+short: a real folder named `.<backupId>.<8 characters>.staging`, as the backup makes it. An attempt that ends without a
+deployment has only its staging folders removed, without waiting for one. A deletion that did not happen is tried again
+on later runs.
 
 A pin alone does not free a pulled image, because its registry reference still holds it; the removal of that reference
 does. Removal is plain `docker image rm`, never forced. What a manual update made stays, and nothing is pruned by
