@@ -10,8 +10,9 @@ import { loadSocialCases, runSocialCheck, type SocialCase, type SocialCheckResul
 
 // The weekly social link check (docs/trd/reliability.md#social-link-check).
 
-const WEEK_MS = 7 * 86_400_000
 const RETRY_MS = 10 * 60_000
+const DAY_MS = 86_400_000
+const WEEK_MS = 7 * DAY_MS
 const TICK_MS = 3_600_000
 
 export interface SocialScheduleOptions {
@@ -28,7 +29,8 @@ export interface SocialScheduleOptions {
 }
 
 /**
- * One type's result: 0 when a case failed, 1 when one passed, else the last result (one missing post says nothing).
+ * One type's result: 0 when a case failed, 1 when one passed, else the last result (an inconclusive case or one
+ * missing post says nothing).
  * When every real post of a platform is missing at once, the reader is the likely cause and each type is 0.
  */
 function typeResults(results: SocialCheckResult[], last: Record<string, number>): Record<string, number> {
@@ -40,6 +42,7 @@ function typeResults(results: SocialCheckResult[], last: Record<string, number>)
   }
   for (const { platform, type, result } of results) {
     const key = `${platform}:${type}`
+    if (result === 'inconclusive' && out[key] === undefined && last[key] !== undefined) out[key] = last[key]
     if (result !== 'gone' || out[key] !== undefined) continue
     const real = results.filter((row) => row.platform === platform && Array.isArray(row.case.expect))
     const read = real.filter((row) => row.result !== 'skipped')
@@ -55,6 +58,8 @@ export function createSocialSchedule(options: SocialScheduleOptions) {
   const sleep = options.sleep ?? ((ms: number) => delay(ms, undefined, { signal: abort.signal }))
   let running: Promise<void> | undefined
   let timer: NodeJS.Timeout | undefined
+  // Held in memory only, so the next start reads a fixed case list at once.
+  let unlistedAt: number | undefined
 
   // Its own viewer: no cache, so nothing reaches the chats' cache, and no mirror key, so no paid reader.
   let viewer = options.viewer
@@ -67,26 +72,30 @@ export function createSocialSchedule(options: SocialScheduleOptions) {
     viewer = own
   }
 
-  const lastRun = (column: 'started_at' | 'counts', outcomes: string): string | undefined =>
+  const lastCounts = (): string | undefined =>
     storage.read((db) =>
       db
-        .prepare(
-          `SELECT ${column} FROM job_run WHERE kind = 'social_check' AND outcome IN (${outcomes})
-           ORDER BY id DESC LIMIT 1`
-        )
+        .prepare("SELECT counts FROM job_run WHERE kind = 'social_check' AND outcome = 'ok' ORDER BY id DESC LIMIT 1")
         .pluck()
         .get()
     ) as string | undefined
 
   const run = async (): Promise<void> => {
     const jobId = randomUUID()
-    const last = JSON.parse(lastRun('counts', "'ok'") ?? '{}') as Record<string, number>
+    const last = JSON.parse(lastCounts() ?? '{}') as Record<string, number>
     const runId = storage.tx((db) => startJobRun(db, { kind: 'social_check', jobId }, now))
     let outcome = 'failed'
     let counts: Record<string, number> | undefined
     try {
       const check = { mirrors: settings?.mirrors, signal: abort.signal, sleep }
-      const cases = (options.cases ?? (() => loadSocialCases('live/social.yml')))()
+      let cases: SocialCase[]
+      try {
+        cases = (options.cases ?? (() => loadSocialCases('live/social.yml')))()
+      } catch (error) {
+        outcome = 'no_cases'
+        unlistedAt = now().getTime()
+        throw error
+      }
       let results = await runSocialCheck(cases, viewer!, check)
       const misses = results.filter((row) => row.result === 'fail').map((row) => row.case)
       if (misses.length) {
@@ -98,6 +107,7 @@ export function createSocialSchedule(options: SocialScheduleOptions) {
       abort.signal.throwIfAborted()
       for (const { platform, type, result } of results) {
         if (result === 'gone') logger.warn('social.check_needs_link', { jobId, platform, type })
+        if (result === 'inconclusive') logger.warn('social.check_inconclusive', { jobId, platform, type })
       }
       counts = typeResults(results, last)
       const broken = Object.keys(counts).filter((key) => counts![key] === 0 && last[key] === 1)
@@ -120,12 +130,29 @@ export function createSocialSchedule(options: SocialScheduleOptions) {
     storage.tx((db) => endJobRun(db, runId, { outcome, ...(counts ? { counts } : {}) }, now))
   }
 
+  // A time in the future was recorded by a clock that was ahead. It must not hold the check back.
+  const within = (since: number, gap: number): boolean => {
+    const age = now().getTime() - since
+    return age >= 0 && age < gap
+  }
+
+  /** A run that never ended, as after a crash, counts as started: it must not repeat the list at every start. */
+  const ranRecently = (): boolean => {
+    const row = storage.read((db) =>
+      db
+        .prepare(
+          `SELECT started_at, outcome FROM job_run WHERE kind = 'social_check'
+           AND (outcome IS NULL OR outcome IN ('ok','failed')) ORDER BY id DESC LIMIT 1`
+        )
+        .get()
+    ) as { started_at: string; outcome: string | null } | undefined
+    return row !== undefined && within(Date.parse(row.started_at), row.outcome === null ? DAY_MS : WEEK_MS)
+  }
+
   const checkIfDue = (): Promise<void> => {
     if (running) return running
-    const started = lastRun('started_at', "'ok','failed'")
-    // A run dated in the future was recorded by a clock that was ahead. It must not hold the check back.
-    const age = started ? now().getTime() - Date.parse(started) : WEEK_MS
-    if (abort.signal.aborted || (age >= 0 && age < WEEK_MS)) return Promise.resolve()
+    const unlisted = unlistedAt !== undefined && within(unlistedAt, DAY_MS)
+    if (abort.signal.aborted || unlisted || ranRecently()) return Promise.resolve()
     running = run()
       .catch((error: unknown) => logger.error('social.check_failed', { error }))
       .finally(() => {

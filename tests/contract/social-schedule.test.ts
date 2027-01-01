@@ -1,13 +1,16 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { loadConfig } from '../../src/config/loader.js'
 import type { SocialCase } from '../../src/live/social.js'
 import { createSocialSchedule } from '../../src/live/social-schedule.js'
 import { createLogger } from '../../src/records/logger.js'
 import { createRedactor } from '../../src/records/redact.js'
+import { startJobRun } from '../../src/records/turn-record.js'
 import type { SocialPost } from '../../src/social/types.js'
 import type { SocialPostTarget } from '../../src/social/urls.js'
 import { createAlerter } from '../../src/turn/alerts.js'
-import { tmpStorage } from '../support/tmp.js'
+import { tmpDir, tmpStorage } from '../support/tmp.js'
 
 const WEEK = 7 * 86_400_000
 const cases: SocialCase[] = [
@@ -15,8 +18,8 @@ const cases: SocialCase[] = [
   { platform: 'bluesky', type: 'text', url: 'https://bsky.app/profile/agency.example/post/abc', expect: ['text'] }
 ]
 
-function setup(list = cases) {
-  const storage = tmpStorage()
+function setup(list: SocialCase[] | (() => SocialCase[]) = cases, storage = tmpStorage()) {
+  const file = join(tmpDir(), 'alerts.jsonl')
   const logs: string[] = []
   const logger = createLogger({ level: 'debug', module: 'test', sink: (line) => logs.push(line) })
   const state = { time: Date.parse('2027-01-04T00:00:00Z'), answers: {} as Record<string, string>, asked: 0 }
@@ -24,7 +27,7 @@ function setup(list = cases) {
   const now = () => new Date(state.time)
   const schedule = createSocialSchedule({
     storage,
-    cases: () => list,
+    cases: typeof list === 'function' ? list : () => list,
     viewer: {
       async lookup(target: SocialPostTarget, _signal, observe) {
         state.asked++
@@ -45,7 +48,7 @@ function setup(list = cases) {
         }
       }
     },
-    alerter: createAlerter({ storage, logger, minGapMs: 0, now }),
+    alerter: createAlerter({ storage, logger, minGapMs: 0, now, deliveryFile: file }),
     logger,
     redactor: createRedactor({ secrets: {} }),
     now,
@@ -56,7 +59,8 @@ function setup(list = cases) {
       db.prepare("SELECT outcome, counts FROM job_run WHERE kind = 'social_check' ORDER BY id").all()
     ) as { outcome: string; counts: string }[]
   const alerts = () => logs.filter((line) => line.includes('"social_check"') && line.includes('"alert"'))
-  return { state, waits, schedule, runs, alerts }
+  const delivered = () => readFileSync(file, 'utf8').trim().split('\n')
+  return { state, waits, schedule, runs, alerts, delivered, storage, logs }
 }
 
 it('is off by default', () => {
@@ -135,4 +139,72 @@ it('ends a stopped run as interrupted', async () => {
   await schedule.stop()
   await run
   expect(runs().map((row) => row.outcome)).toEqual(['interrupted'])
+})
+
+const DAY = WEEK / 7
+
+it('reads a broken case list again at the next start, or a day later', async () => {
+  let broken = true
+  const load = () => {
+    if (broken) throw new Error('social case list is invalid')
+    return cases
+  }
+  const { state, schedule, runs, storage } = setup(load)
+  await schedule.checkIfDue()
+  await schedule.checkIfDue()
+  state.time += DAY - 1
+  await schedule.checkIfDue()
+  expect(runs().map((row) => row.outcome)).toEqual(['no_cases'])
+  state.time += 1
+  await schedule.checkIfDue()
+  expect(runs()).toHaveLength(2)
+
+  broken = false
+  const restarted = setup(load, storage)
+  restarted.state.time = state.time
+  await restarted.schedule.checkIfDue()
+  expect(runs().map((row) => row.outcome)).toEqual(['no_cases', 'no_cases', 'ok'])
+})
+
+it('waits a day after a run that never ended', async () => {
+  const { state, schedule, runs, storage } = setup()
+  storage.tx((db) => startJobRun(db, { kind: 'social_check', jobId: 'crashed' }, () => new Date(state.time)))
+  await schedule.checkIfDue()
+  state.time += DAY - 1
+  await schedule.checkIfDue()
+  expect(state.asked).toBe(0)
+  state.time += 1
+  await schedule.checkIfDue()
+  expect(runs().map((row) => row.outcome)).toEqual([null, 'ok'])
+})
+
+it('does not wait for an unfinished run dated in the future', async () => {
+  const { state, schedule, storage } = setup()
+  storage.tx((db) => startJobRun(db, { kind: 'social_check', jobId: 'ahead' }, () => new Date(state.time + WEEK)))
+  await schedule.checkIfDue()
+  expect(state.asked).toBe(2)
+})
+
+it('names only the platform and type in the delivered alert', async () => {
+  const { state, schedule, delivered } = setup()
+  await schedule.checkIfDue()
+  state.answers['x'] = 'http_429'
+  state.time += WEEK
+  await schedule.checkIfDue()
+  expect(delivered().map((line) => JSON.parse(line))).toEqual([
+    { kind: 'social_check', time: expect.any(String), types: ['x text'] }
+  ])
+})
+
+it('keeps the last result of a type whose check is inconclusive', async () => {
+  const made: SocialCase = { platform: 'x', type: 'unavailable', url: cases[0]!.url, expect: 'unavailable' }
+  const { state, schedule, runs, alerts, logs } = setup([made])
+  state.answers['x'] = 'http_404'
+  await schedule.checkIfDue()
+  state.answers['x'] = 'exit_1'
+  state.time += WEEK
+  await schedule.checkIfDue()
+  expect(runs().map((row) => JSON.parse(row.counts))).toEqual([{ 'x:unavailable': 1 }, { 'x:unavailable': 1 }])
+  expect(alerts()).toEqual([])
+  expect(logs.some((line) => line.includes('social.check_inconclusive'))).toBe(true)
 })

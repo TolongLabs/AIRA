@@ -93,7 +93,13 @@ export function createAlerter(options: {
         if (options.deliveryFile)
           appendFileSync(
             options.deliveryFile,
-            JSON.stringify({ kind, time: new Date(at).toISOString(), ...(layout ? detail : {}) }) + '\n',
+            JSON.stringify({
+              kind,
+              time: new Date(at).toISOString(),
+              ...(layout ? detail : {}),
+              // Platform and case type, both fixed words. The job id stays out.
+              ...(kind === 'social_check' ? { types: detail['types'] } : {})
+            }) + '\n',
             { mode: 0o600 }
           )
         options.send?.(kind, detail)
