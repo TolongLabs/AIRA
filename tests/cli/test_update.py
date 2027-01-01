@@ -138,6 +138,9 @@ class UpdateTests(unittest.TestCase):
             (compose, "pull_image", {"side_effect": pull}),
             (compose, "compose_stop", {"side_effect": lambda *_a: self.trace.append(("stop", None))}),
             (compose, "compose_up", {"side_effect": up}),
+            (compose, "compose_start", {"side_effect": lambda *_a: self.trace.append(("start", self.active))}),
+            (compose, "projects", {"return_value": [
+                {"Name": self.manifest.project, "ConfigFiles": str(self.home / "compose.yml")}]}),
             (install, "_verify", {"side_effect": verify}),
             (install, "observe", {"side_effect": observe}),
             (update, "_ensure_pin", {"side_effect": pin}),
@@ -227,20 +230,24 @@ class UpdateTests(unittest.TestCase):
         self.assertNotIn(("stop", None), self.trace)
         self.assertFalse((self.home / "update.json").exists())
 
-    def test_receipt_appearing_at_stop_prevents_image_switch(self):
+    def test_receipt_appearing_at_stop_prevents_image_switch_and_restarts_the_old_core(self):
         before = (self.home / ".env").read_bytes()
 
         def stop(*_args):
             self.capability_receipt({"schemaVersion": 3, "routeId": "fixture-route"})
             self.trace.append(("stop", None))
 
-        with patch.object(compose, "compose_stop", side_effect=stop):
+        started = []
+        with patch.object(compose, "compose_stop", side_effect=stop), \
+                patch.object(compose, "compose_start", side_effect=lambda *_a: started.append(self.active)):
             result = self.run_update()
-        self.assertEqual(result["outcome"], "error")
-        self.assertEqual(result["error"]["code"], "rollback_failed")
+        # Nothing was switched, so the same container starts again: without it the owner cannot revoke.
+        self.assertEqual((result["outcome"], result["error"]["code"]), ("error", "update_rolled_back"))
+        self.assertEqual(started, [self.OLD])
         self.assertNotIn(("start", self.NEW), self.trace)
-        self.assertEqual((self.home / ".env").read_bytes(), before)
-        self.assertTrue((self.home / "update.json").exists())
+        self.assertEqual(compose.parse_env_file(self.home / ".env")["AIRA_VERSION"],
+                         "prev-" + self.OLD[7:19])
+        self.assertFalse((self.home / "update.json").exists())
 
     def test_rollback_refuses_new_active_receipt_and_retains_journal(self):
         def failed_probe(*_args):
@@ -262,6 +269,7 @@ class UpdateTests(unittest.TestCase):
         journal = self.home / "update.json"
         journal_before = journal.read_bytes()
         env_before = (self.home / ".env").read_bytes()
+        self.active = self.NEW  # The failed recovery never replaced the candidate's container.
         self.capability_receipt({"schemaVersion": 3, "routeId": "fixture-route"})
         self.trace.clear()
         self.fail_recovery = False

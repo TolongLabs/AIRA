@@ -7,8 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_update
+from test_update import private
 from deploy.cli import compose, install, update, whatsapp
-from deploy.cli.result import operational_error
+from deploy.cli.result import conflict_error, operational_error
 
 
 class Installer(unittest.TestCase):
@@ -19,6 +20,8 @@ class Installer(unittest.TestCase):
         test_update.UpdateTests.setUp(self)
         self.pins = {}
         self.seen = []
+        self.started = []
+        self.listed = None
         self.record = self.home / "release.json"
         test_update.private(self.record, '{"tag": "v1.12.0", "version": "1.12.0"}')
         for obj, name, kw in [
@@ -26,6 +29,9 @@ class Installer(unittest.TestCase):
             (update, "_ensure_pin", {"side_effect": lambda image, pin: self.pins.setdefault(pin, image)}),
             (compose, "compose_stop", {"side_effect": self.stopping}),
             (compose, "compose_up", {"side_effect": self.up}),
+            (compose, "compose_start", {"side_effect": lambda *_a: self.started.append(self.active)}),
+            (compose, "projects", {"side_effect": lambda *_a: [
+                {"Name": self.manifest.project, "ConfigFiles": self.listed or str(self.home / "compose.yml")}]}),
         ]:
             self.stack.enter_context(patch.object(obj, name, **kw))
 
@@ -220,6 +226,164 @@ class FinishFailureTests(Installer):
             with self.subTest(missing=missing):
                 self.assertEqual(self.run_installer(**missing), {"action": "failed", "reason": "invalid_release"})
         self.assertEqual(self.trace, [])
+
+
+class RecoveryProofTests(Installer):
+    """What recovery proves before it changes anything (docs/trd/deployment.md#standalone-installer)."""
+
+    def killed(self, owner, name):
+        class Killed(BaseException):
+            pass
+
+        with patch.object(owner, name, side_effect=Killed), self.assertRaises(Killed):
+            self.run_installer()
+
+    def finish(self):
+        return self.run_installer(release=None, image_id=None, from_image=None, finish=True)
+
+    def env_version(self):
+        return compose.parse_env_file(self.home / ".env")["AIRA_VERSION"]
+
+    def two_containers(self, workdir=None, images=None):
+        """A replacement that was cut short: Compose made the new container and did not remove the old one."""
+        self.containers = {}
+        self.killed(compose, "compose_up")
+        images = images or (self.OLD, self.NEW)
+        self.containers = {"a" * 12: (images[0], str(self.home)), "b" * 12: (images[1], workdir or str(self.home))}
+        self.removed = []
+
+        def run(argv, timeout_s=30, env=None):
+            if argv[:3] == ["docker", "ps", "-a"]:
+                return 0, "\n".join(self.containers), ""
+            if argv[:2] == ["docker", "inspect"]:
+                image, home = self.containers[argv[-1]]
+                return 0, json.dumps(image) + "\n" + json.dumps(home), ""
+            if argv[:3] == ["docker", "rm", "-f"]:
+                self.removed.append(argv[-1])
+                del self.containers[argv[-1]]
+                return 0, "", ""
+            raise AssertionError(argv)
+
+        def one_image(*_args):
+            if len(self.containers) > 1:
+                raise conflict_error("install_ambiguous", "Expected one AIRA container.", stage="discover")
+            return self.active
+
+        self.stack.enter_context(patch.object(compose, "run", side_effect=run))
+        self.stack.enter_context(patch.object(compose, "container_image_id", side_effect=one_image))
+
+    def test_b1_two_containers_of_a_cut_replacement_are_reconciled_and_restored(self):
+        self.two_containers()
+        self.assertEqual(self.finish(), {"action": "recovered", "reason": None})
+        self.assertEqual(self.removed, ["b" * 12])
+        self.assertFalse((self.home / "update.json").exists())
+        self.assertEqual(self.active, self.OLD)
+
+    def test_b1_a_container_that_is_not_provably_ours_is_never_removed(self):
+        for name, more in (("another folder", {"workdir": "/elsewhere"}),
+                           ("another image", {"images": (self.OLD, "sha256:" + "9" * 64)})):
+            with self.subTest(name=name):
+                self.two_containers(**more)
+                self.assertEqual(self.finish()["action"], "rollback_failed")
+                self.assertEqual(self.removed, [])
+                self.assertTrue((self.home / "update.json").exists())
+                (self.home / "update.json").unlink()
+                self.active = self.OLD
+                private(self.home / ".env", "AIRA_IMAGE='fixture'\nAIRA_VERSION='old'\n")
+
+    def test_b3_a_reassigned_previous_pin_starts_nothing(self):
+        self.killed(compose, "compose_stop")
+        self.pins[update._pin_ref(self.manifest.installId, self.OLD, "prev")] = "sha256:" + "9" * 64
+        with patch.object(compose, "compose_up", side_effect=AssertionError("started")), \
+                patch.object(compose, "compose_start", side_effect=AssertionError("started")):
+            self.assertEqual(self.finish()["action"], "rollback_failed")
+        self.assertTrue((self.home / "update.json").exists())
+
+    def test_b3_a_candidate_pin_reassigned_during_the_backup_is_never_started(self):
+        from deploy.cli import backup
+        real = backup.create_backup
+        candidate = update._pin_ref(self.manifest.installId, self.NEW, "next")
+
+        def reassigning(data, op):
+            self.pins[candidate] = "sha256:" + "9" * 64
+            return real(data, op)
+
+        started = []
+        with patch.object(backup, "create_backup", side_effect=reassigning), \
+                patch.object(compose, "compose_up", side_effect=lambda home, project: (
+                    started.append(compose.parse_env_file(home / ".env")["AIRA_VERSION"]), self.up(home, project))):
+            self.assertEqual(self.run_installer()["action"], "failed")
+        # The candidate never started: the stopped previous container did, as nothing was switched.
+        self.assertEqual((started, self.started), ([], [self.OLD]))
+
+    def test_b4_a_project_that_runs_another_file_is_not_touched(self):
+        self.killed(compose, "compose_stop")
+        self.listed = "/elsewhere/compose.yml"
+        before = (self.home / ".env").read_bytes()
+        with patch.object(compose, "compose_up", side_effect=AssertionError("started")), \
+                patch.object(compose, "compose_start", side_effect=AssertionError("started")):
+            self.assertEqual(self.finish()["action"], "rollback_failed")
+        self.assertEqual((self.home / ".env").read_bytes(), before)
+        self.assertTrue((self.home / "update.json").exists())
+
+    def test_b5_active_photos_with_nothing_switched_restart_the_old_container(self):
+        self.killed(compose, "compose_stop")
+        test_update.private(self.home / "data/standalone/hermes-photo.json", '{"schemaVersion": 3}')
+        self.assertEqual(self.finish(), {"action": "recovered", "reason": None})
+        self.assertEqual(self.started, [self.OLD])
+        self.assertFalse((self.home / "update.json").exists())
+
+    def test_b5_photos_that_appear_before_the_switch_defer(self):
+        def stop(*_args):
+            test_update.private(self.home / "data/standalone/hermes-photo.json", '{"schemaVersion": 3}')
+
+        with patch.object(compose, "compose_stop", side_effect=stop):
+            self.assertEqual(self.run_installer(), {"action": "deferred", "reason": "capability_revocation_required"})
+        self.assertEqual(self.started, [self.OLD])
+
+    def test_i1_a_candidate_that_env_no_longer_names_is_not_completed(self):
+        self.killed(update, "_remove_journal")
+        previous = update._pin_ref(self.manifest.installId, self.OLD, "prev")
+        update._rewrite_env_image(self.home, *compose.split_image_ref(previous))
+        self.assertEqual(self.finish()["action"], "recovered")
+        self.assertEqual((self.active, install.read_manifest(self.home).imageId), (self.OLD, self.OLD))
+
+    def test_i1_a_completed_commit_is_recorded_before_the_journal_goes(self):
+        real, writes = update._write_outcome, []
+
+        class Killed(BaseException):
+            pass
+
+        def die_at_the_commit(home, action, *rest):
+            if action == "committed":
+                raise Killed
+            real(home, action, *rest)
+
+        with patch.object(update, "_write_outcome", side_effect=die_at_the_commit), self.assertRaises(Killed):
+            self.run_installer()
+        with patch.object(update, "_remove_journal",
+                          side_effect=lambda home: writes.append(self.outcome()["action"])):
+            self.finish()
+        self.assertEqual(writes, ["committed"])
+
+    def test_i5_the_space_is_checked_before_the_last_wait_for_idle_turns(self):
+        order = []
+        with patch.object(update, "_require_space", side_effect=lambda *_a: order.append("space")), \
+                patch.object(update, "_wait_for_idle", side_effect=lambda *_a: order.append("idle") or True):
+            self.run_installer()
+        self.assertEqual(order, ["space", "idle"])
+
+    def test_i5_a_selection_that_cannot_be_written_is_not_a_switch(self):
+        real, calls = update._rewrite_env_image, []
+
+        def fails_first(home, repo, tag):
+            calls.append(tag)
+            if len(calls) == 1:
+                raise OSError("full")
+            real(home, repo, tag)
+
+        with patch.object(update, "_rewrite_env_image", side_effect=fails_first):
+            self.assertEqual(self.run_installer()["action"], "failed")
 
 
 if __name__ == "__main__":
