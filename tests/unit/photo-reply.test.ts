@@ -433,6 +433,39 @@ describe('layout of a reply that makes no photo claim', () => {
     expect(photoFactualText(text, 'owned')).toBe(text)
   })
 
+  it.each([
+    "As for the picture\nI can't give you it.",
+    "About that photo,\nI can't give you one.",
+    "There is a photo,\nbut I can't give you that.",
+    'Gambar itu ada\ntapi saya tak boleh kongsi dengan awak.'
+  ])('removes a refusal split by a line break: %j', (text) => {
+    expect(photoFactualText(text, 'owned')).toBe('')
+  })
+
+  it.each([
+    'i sent the photo to my mother yesterday',
+    'i sent\n\nthe photo to my mother yesterday',
+    'I sent a picture to her last year.',
+    "We've attached the picture to our report."
+  ])('keeps a photo that went to someone else: %j', (text) => {
+    expect(photoFactualText(text, 'owned')).toBe(text)
+  })
+
+  it.each([
+    'I sent the photo to you.',
+    'I sent the photo to your chat.',
+    'I attached\n\nthe photo to this chat.',
+    "I've sent the photo to our chat.",
+    'I sent the picture to our DM just now.',
+    "I've attached the photo to our conversation.",
+    'I just sent a photo to our group.',
+    'I sent the photo to our little group chat.',
+    "I've sent the photo to our one-on-one chat.",
+    "I've sent the photo to our WhatsApp."
+  ])('still removes a claim of delivery here: %j', (text) => {
+    expect(photoFactualText(text, 'owned')).toBe('')
+  })
+
   it.each(['owned', 'not_found'] as const)('keeps the lines around a removed claim: %s', (scope) => {
     const denial = 'I cannot send you a photo.'
     for (const [text, kept] of [
