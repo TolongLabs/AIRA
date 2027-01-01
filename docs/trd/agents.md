@@ -667,8 +667,8 @@ With `--non-interactive`, `--address funnel|own` and `--yes` are required, and a
 
 - It is a separate Compose project, `<core project>-agents`, under `<home>/agents`, with no published port.
 - The connector reaches only a forwarder, and the forwarder only port 9884 of the core. So nothing else may ever
-  listen there: a standalone core refuses to start when `site.port` is 9884, whether agents are on or not. Its own port
-  is 9881, and standalone runs no other listener. The connector never joins the
+  listen there: a standalone core refuses to start when `site.port` is 9884, whether agents are on or not. Its gateway
+  listens on 9881 and its site on `site.port` (published as 9890), so neither may be 9884. The connector never joins the
   core's network. Images are pinned by digest, run read-only without capabilities and restart with Docker.
 - The standalone template sets `AIRA_AGENTS_CONTAINER: '1'`, so the core listens inside its container. Port 9884 is not
   published on the host, except on loopback for the **own** choice.
