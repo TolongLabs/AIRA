@@ -213,6 +213,44 @@ describe('private text retention (#762)', () => {
     expect(column(storage, 'SELECT quote FROM session_message ORDER BY id')).toEqual([null, null, 'kept'])
   })
 
+  it('treats a quote of its own reply like any other', () => {
+    // A reply can repeat a reminder, and can be stored without its message id.
+    const { storage, chatId } = setup()
+    const quoting = (mid: string, quoteMid: string | null) =>
+      storage.tx((db) =>
+        db
+          .prepare(
+            `INSERT INTO session_message (chat_id, role, content, created_at, mid, quote, quote_mid, quote_of_aira)
+             VALUES (?, 'user', 'about that', ?, ?, 'your reminders: dentist', ?, 1)`
+          )
+          .run(chatId, daysAgo(1), mid, quoteMid)
+      )
+    message(storage, chatId, 2, 'your reminders: dentist', 'known')
+    openTurn(storage, { turnId: 't', chatId, senderId: 's', kind: 'reply', mids: [] })
+    storage.tx((db) => {
+      const { id } = db.prepare('SELECT id FROM session_message').get() as { id: number }
+      db.prepare(
+        `INSERT INTO standalone_delivery
+           (delivery_id, route_id, chat_id, inbound_mid, turn_id, position, kind, state, created_at, expires_at)
+         VALUES ('d', 'route', ?, 'm-0', 't', 0, 'text', 'pending', ?, ?)`
+      ).run(chatId, daysAgo(2), daysAgo(-1))
+      db.prepare(
+        `INSERT INTO assistant_native_quote
+           (chat_id, native_mid, session_message_id, delivery_id, bubble_index, text_sha256, forget_epoch)
+         VALUES (?, 'bubble-2', ?, 'd', 1, ?, 0)`
+      ).run(chatId, id, 'a'.repeat(64))
+    })
+    quoting('q-1', 'known')
+    quoting('q-2', 'bubble-2')
+    quoting('q-3', 'unknown')
+    quoting('q-4', null)
+    prune(storage)
+    expect(column(storage, 'SELECT mid FROM session_message WHERE quote IS NOT NULL ORDER BY id')).toEqual([
+      'q-1',
+      'q-2'
+    ])
+  })
+
   it('keeps the turn of the newest reply while that reply is in the window', () => {
     const { storage, chatId } = setup()
     const key = { chatId, mid: 'm-1', senderId: 's' }

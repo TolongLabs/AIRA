@@ -198,7 +198,8 @@ When `records.retentionDays` is shorter than the lifetime of a turn's text, the 
 
 A later forget finds a quote only through the message it copies. So the job clears each quote whose message is not
 stored with its text in the window, such as one that a group's row limit removed. A forget clears the quotes of the group messages it deletes.
-A quote of AIRA's own words stays until its message is known to be older than the window.
+A reply of AIRA is found by its message id or its delivery receipts.
+A quote that came without an id has no such link, and goes at the next daily run.
 
 Before the job deletes the archived records, it compares them with the exported rows. If a message changed the set during
 the export, it deletes nothing, removes the files and runs again at the next hourly check.
