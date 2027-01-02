@@ -6,7 +6,7 @@
 # - Rednote, Douyin and LinkedIn posts other than the one below: only a paid reader reads them.
 # - TikTok photo and short links: a photo needs the TikTok mirror, which is off by default.
 # - Facebook permalink.php: the page read ran out of time. fb.watch, share and group links: none found.
-# - Instagram /tv/ and share links, Threads carousel and share links, Bilibili parts, Lemon8 share links: none found.
+# - Instagram /tv/ and share links, Threads carousel and share links, Bilibili parts: none found.
 cases:
   # NASA and NASA Webb
   - platform: x
@@ -164,16 +164,6 @@ cases:
     type: unavailable
     url: 'https://www.facebook.com/NASA/posts/100000000000001'
     expect: unavailable
-  # The Lemon8 US account
-  - platform: lemon8
-    type: post
-    url: 'https://www.lemon8-app.com/@lemon8_us/7437161439125324344'
-    expect: [text, author, photos, attachment]
-  - platform: lemon8
-    type: unavailable
-    # Passes only on a 404. A challenge page, which a real post also gets, does not count.
-    url: 'https://www.lemon8-app.com/@lemon8_us/1000000000000000001?region=us'
-    expect: not-found
   # NASA. LinkedIn is read by a paid reader, so these never run.
   - platform: linkedin
     type: video

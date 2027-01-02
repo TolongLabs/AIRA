@@ -101,17 +101,6 @@ describe('a b23.tv share (#719)', () => {
   })
 })
 
-describe('a Lemon8 bot check (#719)', () => {
-  it('records a refusal, not missing post data', async () => {
-    const target = parseSocialPostUrl('https://www.lemon8-app.com/@sample/7234567890123456789')!
-    const check = '<html><body>Please wait...<p id="wci" class="_wafchallengeid"></p></body></html>'
-    const fetcher = vi.fn(async () => new Response(check))
-    expect(await viewer(fetcher).lookup(target)).toMatchObject({ status: 'failed', reason: 'bot_check' })
-    // One request: the check is not retried or worked around.
-    expect(fetcher).toHaveBeenCalledOnce()
-  })
-})
-
 describe('Facebook photo lists (#734)', () => {
   it.each([
     'https://www.facebook.com/examplepage/photos/albums/1234567890',

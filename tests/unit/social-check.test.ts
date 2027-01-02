@@ -86,7 +86,7 @@ it('wants a made-up post to fail with an answer', async () => {
     expect((await runSocialCheck([made], viewer(failed, gone)))[0]!.result).toBe('pass')
   }
   // A refusal, a bot check or a broken extractor says nothing about the post.
-  for (const unclear of ['http_403', 'http_429', 'exit_1', 'no_post_data', 'gated', 'bot_check']) {
+  for (const unclear of ['http_403', 'http_429', 'exit_1', 'no_post_data', 'gated']) {
     const results = await runSocialCheck([made], viewer(failed, unclear))
     expect(results[0]!.result).toBe('inconclusive')
     expect(formatSocialResults(results)).toContain('0 pass, 0 fail, 0 need a new link, 1 inconclusive')
@@ -155,7 +155,7 @@ it('rejects unknown keys, a wrong platform and a repeated link', () => {
 it('ships a valid case list with a made-up post for each page platform', () => {
   const cases = loadSocialCases('live/social.yml')
   const madeUp = cases.filter((c) => c.expect === 'unavailable' || c.expect === 'not-found').map((c) => c.platform)
-  expect([...new Set(madeUp)].sort()).toEqual(['facebook', 'instagram', 'lemon8', 'threads'])
+  expect([...new Set(madeUp)].sort()).toEqual(['facebook', 'instagram', 'threads'])
   expect(cases.filter((c) => ['rednote', 'douyin', 'linkedin'].includes(c.platform) && !c.paid)).toEqual([])
 })
 

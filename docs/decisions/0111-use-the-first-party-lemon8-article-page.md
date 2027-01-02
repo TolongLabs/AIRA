@@ -1,7 +1,7 @@
 # ADR-0111: Use the First-Party Lemon8 Article Page
 
 - **Date:** 2026-11-22
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0301](0301-stop-reading-lemon8-posts.md)
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision

@@ -41,7 +41,6 @@ const shortLinks = {
   instagram: ['www.instagram.com/share/p/SampleABC/', 'www.instagram.com/share/reel/SampleDEF/'],
   bilibili: ['b23.tv/Example'],
   facebook: ['fb.watch/Example/', 'www.facebook.com/share/p/Example/'],
-  lemon8: ['s.lemon8-app.com/s/Example', 'v.lemon8-app.com/al/Example'],
   rednote: ['xhslink.com/o/Example', 'xhslink.cn/o/Example', 'xhslink.com/Example'],
   douyin: ['v.douyin.com/Example/'],
   linkedin: ['lnkd.in/p/Example', 'lnkd.in/Example']

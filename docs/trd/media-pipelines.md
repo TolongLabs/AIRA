@@ -444,7 +444,9 @@ lookup slots available and creates no repeat reservation. The YouTube watch gate
 ### Shared Lookup
 
 Link intake and the social tools read public posts and their replies through one subsystem in `src/social`. It
-covers thirteen platforms: X, Bluesky, Threads, YouTube, TikTok, Reddit, Instagram, Bilibili, Facebook, Lemon8, Rednote, Douyin and LinkedIn.
+covers twelve platforms: X, Bluesky, Threads, YouTube, TikTok, Reddit, Instagram, Bilibili, Facebook, Rednote, Douyin
+and LinkedIn. Lemon8 is not read, because its host answers with a bot check
+([ADR-0301](../decisions/0301-stop-reading-lemon8-posts.md)). Its links are ordinary web links.
 
 ![How a shared link is normalised, fetched per platform, and cached](../diagrams/social-readers.svg)
 
@@ -585,7 +587,7 @@ search results must respect host exclusions before retrieving or passing content
   keeps the group and post identity after resolving a share. A video with a different ID is deliverable only when the
   matching story lists that native video attachment and the extractor reports the same group permalink. Evidence is
   local to one lookup. Facebook video links, Bilibili and YouTube use yt-dlp. YouTube can fall back to oEmbed for title
-  and author. Lemon8 uses its logged-out article page. See [Platform Mirrors And Readers](#platform-mirrors-and-readers)
+  and author. See [Platform Mirrors And Readers](#platform-mirrors-and-readers)
   for the TikTok, Reddit, Rednote, Douyin and LinkedIn chains.
 - **Photos.** A post keeps every photo of its own, in order, up to `MAX_POST_PHOTOS` (20): X's photos, Bluesky's
   images, the photo items of a Threads or Instagram carousel, and a Facebook post's photos. Its one picture (`imageUrl`) is separate: the first photo, else
@@ -646,25 +648,6 @@ only when the extractor is installed. Live streams and playlists supply no deliv
 For file limits, duration and receipt handling see [Autofetch](#autofetch).
 
 ### Platform Mirrors And Readers
-
-Lemon8 uses its first-party logged-out article page for reading, model processing and native photo or
-video delivery on both hosts. The owner confirmed those uses for this deployment. Parse official
-`www.lemon8-app.com/@handle/{19-digit-id}` links including the encoded at sign and the equivalent apex-domain link. Preserve a valid two-letter region. Resolve alphanumeric
-`s.lemon8-app.com/s/{code}` and `v.lemon8-app.com/al/{code}` shares through the existing bounded
-resolver. Only a matching official post can supply content. Profiles, campaigns and expired shares
-supply none. The page can redirect to the same post with a region parameter. The host can answer with a bot check in
-place of the page. That is a refusal: it records `bot_check`, stored as `access_refused`. AIRA does not solve or evade
-it ([ADR-0295](../decisions/0295-read-named-page-pfbid-links-and-record-a-bot-check.md)).
-
-The single page reader matches the ID and author handle in its own article detail record. Read its
-title and body as plain text. A gallery supplies its own ordered images. A video supplies its own
-playable URL and a cover for preview. Bind each native rendition to the verified target. Omit avatars,
-share cards, recommendations, summaries and comments. The replies operation is unsupported. Only use
-HTTPS media from the verified CDN domain. The TikTok mirror setting does not govern first-party Lemon8 media.
-Keep the shared MIME checks, download limits, receipt cleanup
-and inherited per-chat read and fetch settings. The native video duration can omit a fractional second.
-Measure a reported 300-second video before delivery, applying the shared 300-second limit. Enable photos
-and video for delivery after three successful application checks per host. There is no extractor fallback.
 
 LinkedIn uses an opt-in Apify mirror (`social.mirrors.linkedin`: `off`, `read`, or `read_and_group`,
 default `off`) backed by `APIFY_API_TOKEN` (or `APIFY_API_KEY`) in `.env` and actor
@@ -748,7 +731,7 @@ without one, including when only Last-Modified is sent, the part starts over. A 
 timer fired still stops the batch. An invalid, refused or redirected part stops the batch at once. The watch
 deadline includes the lookup, downloads, compression, and model call. A failed mirror lookup grants no group attachment.
 Facebook photo paths use the HTML post reader before falling back to the extractor. Supported platforms are X, Bluesky, Threads, YouTube, TikTok, Reddit, Instagram, Bilibili,
-Facebook, Lemon8, Rednote, Douyin and LinkedIn. Bluesky and Threads fetch both photos and video.
+Facebook, Rednote, Douyin and LinkedIn. Bluesky and Threads fetch both photos and video.
 `social.ytDlpTimeoutMs` defaults to 9,000 ms so Bilibili extractions complete on slower networks.
 
 ### Reply Readers

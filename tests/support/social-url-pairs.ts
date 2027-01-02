@@ -10,7 +10,6 @@ export const socialUrlPairs = {
   bilibili: ['m.bilibili.com/video/av123/?p=2', 'www.bilibili.com/video/av123?p=2'],
   threads: ['threads.net/%40sample/post/AbC/media', 'www.threads.com/@sample/post/AbC'],
   facebook: ['m.facebook.com/groups/sample/posts/123', 'www.facebook.com/groups/sample/permalink/123/'],
-  lemon8: ['lemon8-app.com/%40sample/1234567890123456789', 'www.lemon8-app.com/@sample/1234567890123456789'],
   rednote: [
     'www.rednote.com/discovery/item/0123456789abcdef01234567',
     'www.xiaohongshu.com/explore/0123456789abcdef01234567'
