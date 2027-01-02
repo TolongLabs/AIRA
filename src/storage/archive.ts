@@ -20,7 +20,10 @@ const VERBATIM_TABLES = new Set([
   'web_photo_ingress',
   'web_photo_clarification',
   'web_photo_checkpoint',
-  'ordinary_text_receipt'
+  'ordinary_text_receipt',
+  'reminder',
+  'research_job',
+  'tool_result'
 ])
 const TABLE_PATTERN = /^[a-z_]+$/
 const MONTH_PATTERN = /^\d{4}-\d{2}$/

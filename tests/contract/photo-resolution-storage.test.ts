@@ -275,7 +275,7 @@ describe('stored photo decisions', () => {
         clock()()
       )
       expect(persistPhotoResolution(db, expired, photo, clock(), fence)).toBe(true)
-      prunePhotoEvidence(db, clock(1)().toISOString(), clock(1)().toISOString(), clock()().toISOString())
+      prunePhotoEvidence(db, clock(1)().toISOString(), clock(1)().toISOString())
       expect(
         db.prepare('SELECT resolution_plan, subject FROM web_photo_ingress WHERE inbound_mid=?').get(expired.mid)
       ).toEqual({ resolution_plan: null, subject: null })

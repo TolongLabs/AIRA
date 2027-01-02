@@ -1,3 +1,4 @@
+import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import { type Db, isoNow, type Storage, StorageError } from './database.js'
 
 // Inbound messages and turn states (docs/trd/storage.md#everything-in-flight-is-a-row).
@@ -70,7 +71,7 @@ export function receiveInbound(
         .get(row.turn_id, input.chatId) as string | undefined
       // The window is pruned after days; a retry arrives within a minute. An answered row with no reply left
       // is past any retry, so nothing is sent again.
-      if (reply === undefined || row.turn_id === null) return { status: 'dropped' }
+      if (reply === undefined || reply === FORGOTTEN_MESSAGE || row.turn_id === null) return { status: 'dropped' }
       return { status: 'answered', turnId: row.turn_id, reply }
     }
     const running = runningTurnOf(db, input, row.turn_id)

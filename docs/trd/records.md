@@ -163,18 +163,18 @@ No external telemetry or automatic diagnostic upload.
 
 Verbatim text is kept in these places:
 
-| Store                 | Holds                                                      | Retention                                                                       |
-| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `session_message`     | The conversation window the bot needs to work              | `records.windowDays`                                                            |
-| `group_context`       | Group messages not sent to AIRA, kept for context chaining | `records.windowDays`, at most 50 a chat                                         |
-| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem  | `records.diagnosticsHours`                                                      |
-| `feedback_report`     | Zod-checked answers submitted through the feedback form    | `records.feedbackDays`                                                          |
-| `web_photo_*`         | Subjects, plans and drafted replies of photo requests      | Scrubbed after `records.windowDays`                                             |
-| `memory_item`         | Facts and summaries                                        | Until forgotten ([Memory](memory.md))                                           |
-| `reminder`            | The text to remind about                                   | `records.windowDays` after it fired for the last time or was cancelled          |
-| `research_job`        | The topic and the findings                                 | `records.windowDays` after delivery; `records.retentionDays` if never delivered |
-| `tool_result`         | What a state-changing tool returned                        | Cleared after `records.windowDays`                                              |
-| `agent_*`             | Agent session content                                      | Owned by [Agents MCP](agents.md#privacy)                                        |
+| Store                 | Holds                                                      | Retention                                                                            |
+| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `session_message`     | The conversation window the bot needs to work              | `records.windowDays`                                                                 |
+| `group_context`       | Group messages not sent to AIRA, kept for context chaining | `records.windowDays`, at most 50 a chat                                              |
+| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem  | `records.diagnosticsHours`                                                           |
+| `feedback_report`     | Zod-checked answers submitted through the feedback form    | `records.feedbackDays`                                                               |
+| `web_photo_*`         | Subjects, plans and drafted replies of photo requests      | Scrubbed after `records.windowDays`                                                  |
+| `memory_item`         | Facts and summaries                                        | Until forgotten ([Memory](memory.md))                                                |
+| `reminder`            | The text to remind about                                   | `records.windowDays` after it fired for the last time or was cancelled               |
+| `research_job`        | The topic and the findings                                 | See [Retention](#retention)                                                          |
+| `tool_result`         | What a state-changing tool returned                        | Cleared after `records.windowDays`; facts found by a `/forget` search are never kept |
+| `agent_*`             | Agent session content                                      | Owned by [Agents MCP](agents.md#privacy)                                             |
 
 A cleared `tool_result` row keeps its call id and its receipt, so a repeated call is refused and does not run again. A
 report file has no expiry of its own.
@@ -191,6 +191,11 @@ The job removes the text of the stores above first, in its own transaction (`pru
 archived. So it still goes on time while the [disk guard](storage.md#disk-guard) pauses the archive, or when an export
 fails. The other records then wait for the archive ([ADR-0302](../decisions/0302-remove-private-text-before-the-archive.md)).
 
+A finished research job goes `records.windowDays` after its delivery, but not while its PDF offer is open. One that was
+never delivered goes `records.retentionDays` after it ended.
+
+When `records.retentionDays` is shorter than the lifetime of a turn's text, the turn record stays as long as that text.
+
 A quote of a message is cleared when that message leaves the window, because a later forget could not find the copy.
 
 Two rows never fall to the cutoff. A turn whose state is `running` is kept, and the newest `session_message` row
@@ -198,7 +203,7 @@ always stays: it is the high-water mark the memory cursors count from, and an em
 same ids again. Its text is replaced with `[removed]` once it is older than the window. `pruneRecords` in `src/records/retention.ts` takes an optional `beforeDelete` callback, called inside
 the same transaction with each table's rows before deletion, so an archive job can export them first.
 
-Feedback answers are the exception to archival. The daily job marks unused references expired after
+Feedback answers also never reach the archive. The daily job marks unused references expired after
 `feedback.refTtlHours` and sets `answers` to null `records.feedbackDays` after receipt. Answers never enter Parquet.
 SQLite `secure_delete` applies when answers are cleared in the live database. Database snapshots
 follow their own retention schedule. The referenced turn metadata follows the turn-record policy. When a turn is

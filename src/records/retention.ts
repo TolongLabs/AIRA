@@ -2,7 +2,7 @@ import { pruneAccess } from '../access/managed.js'
 import { pruneFeedbackAnswers } from '../feedback/store.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import { type Db, type Storage } from '../storage/database.js'
-import { prunePhotoEvidence } from '../storage/web-photo-retention.js'
+import { prunePhotoEvidence, retirePhotoIngress } from '../storage/web-photo-retention.js'
 
 // Retention pruning by table (docs/trd/records.md#retention).
 
@@ -60,22 +60,29 @@ export function prunePrivateText(db: Db, config: RetentionConfig, nowDate: Date)
   db.prepare(
     `UPDATE session_message SET quote = NULL WHERE quote IS NOT NULL AND EXISTS (
        SELECT 1 FROM session_message s WHERE s.chat_id = session_message.chat_id
-         AND s.mid = session_message.quote_mid AND s.created_at < ?)`
-  ).run(windowCutoff)
+         AND s.mid = session_message.quote_mid AND s.created_at < ?
+       UNION ALL
+       SELECT 1 FROM group_context g WHERE g.chat_id = session_message.chat_id
+         AND g.mid = session_message.quote_mid AND g.created_at < ?)`
+  ).run(windowCutoff, windowCutoff)
   // The newest window row always stays. Its id is the high-water mark the memory cursors count from: an empty
   // table would hand out the same ids again, and memory would skip the new messages. Only its text goes.
   counts['session_message'] = remove(
     'DELETE FROM session_message WHERE created_at < ? AND id < (SELECT max(id) FROM session_message)',
     windowCutoff
   )
-  db.prepare('UPDATE session_message SET content = ?, quote = NULL WHERE created_at < ? AND content <> ?').run(
+  db.prepare('UPDATE session_message SET content = ?, quote = NULL WHERE created_at < ?').run(
     FORGOTTEN_MESSAGE,
-    windowCutoff,
-    FORGOTTEN_MESSAGE
+    windowCutoff
   )
   counts['group_context'] = remove('DELETE FROM group_context WHERE created_at < ?', windowCutoff)
-  prunePhotoEvidence(db, nowIso, windowCutoff, retentionCutoff)
+  prunePhotoEvidence(db, nowIso, windowCutoff)
 
+  // Older releases stored what a forget search found. One of those facts may be forgotten by now.
+  db.prepare(
+    `UPDATE tool_result SET result = json_set(result, '$.data.candidates', json('[]'))
+     WHERE tool = 'forget' AND json_array_length(result, '$.data.candidates') > 0`
+  ).run()
   // The row stays: its receipt refers to it, and a repeated call id must not run the tool again.
   counts['tool_result'] = remove(
     `UPDATE tool_result SET result = json_set(result, '$.data', NULL, '$.expired', json('true'))
@@ -89,8 +96,10 @@ export function prunePrivateText(db: Db, config: RetentionConfig, nowDate: Date)
   // `updated_at` also moves when a PDF offer expires, so a delivered job ages from its delivery.
   counts['research_job'] = remove(
     `DELETE FROM research_job WHERE state IN ('done', 'failed') AND (
-       delivered_at < ? OR (delivered_at IS NULL AND coalesce(ended_at, updated_at) < ?))`,
+       (delivered_at < ? AND NOT (offer = 'open' AND coalesce(offer_expires_at, '') > ?))
+       OR (delivered_at IS NULL AND coalesce(ended_at, updated_at) < ?))`,
     windowCutoff,
+    nowIso,
     retentionCutoff
   )
   counts['ordinary_text_receipt'] = receiptsBefore - (ordinaryReceipts.get() as number)
@@ -133,10 +142,13 @@ export function pruneRecords(
       autofetch_delivery: 0
     }
 
-    // The retained user row must stay claimed until the window high-water mark advances.
+    // The retained user row must stay claimed until the window high-water mark advances. Text that is still here is
+    // within its own lifetime, and its turn stays with it. The newest row only loses its link.
     const oldTurnsWhere = `state <> 'running' AND received_at < ? AND turn_id IS NOT (
       SELECT turn_id FROM session_message WHERE id = (SELECT max(id) FROM session_message) AND role = 'user'
-    )`
+    ) AND NOT EXISTS (SELECT 1 FROM failure_diagnostics d WHERE d.turn_id = turn.turn_id)
+      AND NOT EXISTS (SELECT 1 FROM session_message m WHERE m.turn_id = turn.turn_id
+        AND m.created_at >= '${windowCutoff}' AND m.id < (SELECT max(id) FROM session_message))`
     const oldTurnSubquery = `turn_id IN (SELECT turn_id FROM turn WHERE ${oldTurnsWhere})`
 
     // Jobs go before turns: deleting a turn clears `job_run.turn_id`, and the archive must keep it. A job's notice turn
@@ -147,12 +159,6 @@ export function pruneRecords(
     counts.autofetch_delivery += deleteRows(db, 'autofetch_delivery', oldJob, [retentionCutoff], beforeDelete)
     counts.job_run += deleteRows(db, 'job_run', 'started_at < ?', [retentionCutoff], beforeDelete)
 
-    counts.failure_diagnostics += db
-      .prepare(`DELETE FROM failure_diagnostics WHERE ${oldTurnSubquery}`)
-      .run(retentionCutoff).changes
-    counts.session_message += db
-      .prepare(`DELETE FROM session_message WHERE ${oldTurnSubquery} AND id < (SELECT max(id) FROM session_message)`)
-      .run(retentionCutoff).changes
     counts.inbound_message += deleteRows(db, 'inbound_message', oldTurnSubquery, [retentionCutoff], beforeDelete)
     counts.model_call += deleteRows(db, 'model_call', oldTurnSubquery, [retentionCutoff], beforeDelete)
     counts.social_turn_lookup += deleteRows(
@@ -190,7 +196,9 @@ export function pruneRecords(
       beforeDelete
     )
 
-    prunePhotoEvidence(db, nowIso, windowCutoff, retentionCutoff)
+    counts.inbound_message += retirePhotoIngress(db, retentionCutoff, (where, params) =>
+      deleteRows(db, 'inbound_message', where, params, beforeDelete)
+    )
     pruneAccess(db, nowDate)
     // Include receipt rows removed by source cascades as well as the explicit expiry sweep.
     // The key also attests that this pruner understood the new receipt lifetime.
