@@ -101,7 +101,7 @@ export async function archiveAndPrune(
   options: {
     archiveDir: string
     config: RetentionConfig
-    /** False while the disk guard has paused the archive job: nothing is exported and nothing is pruned. */
+    /** False while the disk guard has paused the archive job: nothing is exported, and archived records stay. */
     enabled: boolean
     now?: () => Date
   }

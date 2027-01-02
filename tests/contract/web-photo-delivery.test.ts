@@ -422,8 +422,11 @@ describe('one native photo attempt and immutable reply', () => {
     const ack = claimedText(f)
     f.advance(2 * 86400000)
     pruneRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
-    expect(f.content()).toBe(reply.confirmed) // high-water row survives physical pruning
+    expect(f.content()).toBe('[removed]') // the high-water row survives pruning, its text does not
     expect(f.delivery.ack(ack)).toBe(true)
+    expect(
+      f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
+    ).toBeNull()
     expect(
       f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
     ).toBeUndefined()
@@ -435,7 +438,7 @@ describe('one native photo attempt and immutable reply', () => {
     expect(f.delivery.ack(ack)).toBe(true)
     f.advance(2 * 86400000)
     pruneRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
-    expect(f.content()).toBe(reply.confirmed)
+    expect(f.content()).toBe('[removed]')
     expect(f.delivery.ack(ack)).toBe(true)
     expect(
       f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))

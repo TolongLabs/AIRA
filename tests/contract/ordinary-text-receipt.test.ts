@@ -248,7 +248,7 @@ it.each([
   ['previous', prunePriorRecords]
 ] as const)(
   'expires before maintenance and erases mapping when the %s pruner preserves the last row',
-  async (_label, prune) => {
+  async (label, prune) => {
     const f = await fixture()
     f.pass()
     f.answer()
@@ -260,7 +260,7 @@ it.each([
     expect(f.storage.read((db) => db.prepare('SELECT count(*) FROM ordinary_text_receipt').pluck().get())).toBe(0)
     expect(
       f.storage.read((db) => db.prepare("SELECT content FROM session_message WHERE role='assistant'").pluck().get())
-    ).toBe(source)
+    ).toBe(label === 'current' ? '[removed]' : source)
     expect((await f.post()).status).toBe(409)
     f.storage.check()
   }

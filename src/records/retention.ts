@@ -1,5 +1,6 @@
 import { pruneAccess } from '../access/managed.js'
 import { pruneFeedbackAnswers } from '../feedback/store.js'
+import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import { type Db, type Storage } from '../storage/database.js'
 import { prunePhotoEvidence } from '../storage/web-photo-retention.js'
 
@@ -33,6 +34,69 @@ function deleteRows(
   return db.prepare(`DELETE FROM ${table} WHERE ${whereSql}`).run(...params).changes
 }
 
+const cutoff = (now: Date, ms: number) => new Date(now.getTime() - ms).toISOString()
+
+/**
+ * Removes the text people wrote, by its own lifetime. None of it is ever archived, so this also runs while the archive
+ * is paused or fails.
+ */
+export function prunePrivateText(db: Db, config: RetentionConfig, nowDate: Date): Record<string, number> {
+  const nowIso = nowDate.toISOString()
+  const windowCutoff = cutoff(nowDate, config.windowDays * MS_PER_DAY)
+  const retentionCutoff = cutoff(nowDate, config.retentionDays * MS_PER_DAY)
+  const ordinaryReceipts = db.prepare('SELECT count(*) FROM ordinary_text_receipt').pluck()
+  const receiptsBefore = ordinaryReceipts.get() as number
+  const remove = (sql: string, ...params: string[]) => db.prepare(sql).run(...params).changes
+
+  const counts: Record<string, number> = {
+    feedback_answers: pruneFeedbackAnswers(db, cutoff(nowDate, (config.feedbackDays ?? 90) * MS_PER_DAY)),
+    failure_diagnostics: remove(
+      'DELETE FROM failure_diagnostics WHERE created_at < ?',
+      cutoff(nowDate, config.diagnosticsHours * MS_PER_HOUR)
+    )
+  }
+
+  // A quote is a copy of its message's text. Once the message is gone, a forget could not find the copy.
+  db.prepare(
+    `UPDATE session_message SET quote = NULL WHERE quote IS NOT NULL AND EXISTS (
+       SELECT 1 FROM session_message s WHERE s.chat_id = session_message.chat_id
+         AND s.mid = session_message.quote_mid AND s.created_at < ?)`
+  ).run(windowCutoff)
+  // The newest window row always stays. Its id is the high-water mark the memory cursors count from: an empty
+  // table would hand out the same ids again, and memory would skip the new messages. Only its text goes.
+  counts['session_message'] = remove(
+    'DELETE FROM session_message WHERE created_at < ? AND id < (SELECT max(id) FROM session_message)',
+    windowCutoff
+  )
+  db.prepare('UPDATE session_message SET content = ?, quote = NULL WHERE created_at < ? AND content <> ?').run(
+    FORGOTTEN_MESSAGE,
+    windowCutoff,
+    FORGOTTEN_MESSAGE
+  )
+  counts['group_context'] = remove('DELETE FROM group_context WHERE created_at < ?', windowCutoff)
+  prunePhotoEvidence(db, nowIso, windowCutoff, retentionCutoff)
+
+  // The row stays: its receipt refers to it, and a repeated call id must not run the tool again.
+  counts['tool_result'] = remove(
+    `UPDATE tool_result SET result = json_set(result, '$.data', NULL, '$.expired', json('true'))
+     WHERE created_at < ? AND json_extract(result, '$.expired') IS NULL`,
+    windowCutoff
+  )
+  counts['reminder'] = remove(
+    "DELETE FROM reminder WHERE state IN ('fired', 'cancelled') AND updated_at < ?",
+    windowCutoff
+  )
+  // `updated_at` also moves when a PDF offer expires, so a delivered job ages from its delivery.
+  counts['research_job'] = remove(
+    `DELETE FROM research_job WHERE state IN ('done', 'failed') AND (
+       delivered_at < ? OR (delivered_at IS NULL AND coalesce(ended_at, updated_at) < ?))`,
+    windowCutoff,
+    retentionCutoff
+  )
+  counts['ordinary_text_receipt'] = receiptsBefore - (ordinaryReceipts.get() as number)
+  return counts
+}
+
 /**
  * Prunes by table and writes its own job_run row with the counts. `beforeDelete` is called inside the
  * transaction with each table's rows before they are deleted, so a later archive job can export them.
@@ -44,20 +108,20 @@ export function pruneRecords(
 ): RetentionResult {
   const nowDate = (options?.now ?? (() => new Date()))()
   const nowIso = nowDate.toISOString()
-  const retentionCutoff = new Date(nowDate.getTime() - config.retentionDays * MS_PER_DAY).toISOString()
-  const diagnosticsCutoff = new Date(nowDate.getTime() - config.diagnosticsHours * MS_PER_HOUR).toISOString()
-  const windowCutoff = new Date(nowDate.getTime() - config.windowDays * MS_PER_DAY).toISOString()
-  const feedbackCutoff = new Date(nowDate.getTime() - (config.feedbackDays ?? 90) * MS_PER_DAY).toISOString()
+  const retentionCutoff = cutoff(nowDate, config.retentionDays * MS_PER_DAY)
+  const windowCutoff = cutoff(nowDate, config.windowDays * MS_PER_DAY)
   const beforeDelete = options?.beforeDelete
 
   return storage.tx((db) => {
     const ordinaryReceiptCount = db.prepare('SELECT count(*) FROM ordinary_text_receipt').pluck()
+    const receiptsBefore = ordinaryReceiptCount.get() as number
+    const text = prunePrivateText(db, config, nowDate)
     const counts = {
+      feedback_answers: 0,
       failure_diagnostics: 0,
-      feedback_answers: pruneFeedbackAnswers(db, feedbackCutoff),
       session_message: 0,
-      group_context: 0,
-      ordinary_text_receipt: ordinaryReceiptCount.get() as number,
+      ...text,
+      ordinary_text_receipt: 0,
       inbound_message: 0,
       model_call: 0,
       tool_call: 0,
@@ -68,18 +132,6 @@ export function pruneRecords(
       social_lookup: 0,
       autofetch_delivery: 0
     }
-
-    counts.failure_diagnostics = db
-      .prepare('DELETE FROM failure_diagnostics WHERE created_at < ?')
-      .run(diagnosticsCutoff).changes
-
-    // The newest window row always stays. Its id is the high-water mark the memory cursors count from: an empty
-    // table would hand out the same ids again, and memory would skip the new messages.
-    counts.session_message = db
-      .prepare('DELETE FROM session_message WHERE created_at < ? AND id < (SELECT max(id) FROM session_message)')
-      .run(windowCutoff).changes
-
-    counts.group_context = db.prepare('DELETE FROM group_context WHERE created_at < ?').run(windowCutoff).changes
 
     // The retained user row must stay claimed until the window high-water mark advances.
     const oldTurnsWhere = `state <> 'running' AND received_at < ? AND turn_id IS NOT (
@@ -142,7 +194,7 @@ export function pruneRecords(
     pruneAccess(db, nowDate)
     // Include receipt rows removed by source cascades as well as the explicit expiry sweep.
     // The key also attests that this pruner understood the new receipt lifetime.
-    counts.ordinary_text_receipt -= ordinaryReceiptCount.get() as number
+    counts.ordinary_text_receipt = receiptsBefore - (ordinaryReceiptCount.get() as number)
 
     const inserted = db
       .prepare(

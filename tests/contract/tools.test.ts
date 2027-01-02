@@ -181,6 +181,12 @@ describe('the seven atomic rules', () => {
 
     const wrongTool = await registry.call('other_tool', {}, context, { callId: 'c-repeat', source: 'model' })
     expect(wrongTool).toEqual({ ok: false, kind: 'invalid', reason: 'call id belongs to another call' })
+
+    // Retention cleared the stored result: the call is refused, and still does not run again.
+    storage.tx((db) => db.prepare(`UPDATE tool_result SET result = '{"ok":true,"data":null,"expired":true}'`).run())
+    const expired = await registry.call('save_once', {}, context, { callId: 'c-repeat', source: 'model' })
+    expect(expired).toEqual({ ok: false, kind: 'refused', reason: 'stored tool result has expired' })
+    expect(spy).toHaveBeenCalledTimes(1)
   })
 
   it('No hidden second effect: non-mutating tool cannot commit and one call writes at most one receipt', async () => {

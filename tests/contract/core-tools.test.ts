@@ -274,7 +274,7 @@ describe('core tools', () => {
 
   it('memory tools: note, recall, forget, history_search, lingo_note and chat isolation', async () => {
     const fakes = makeFakePorts()
-    const { registry, makeCtx } = setup({ memory: fakes.memory })
+    const { registry, makeCtx, storage } = setup({ memory: fakes.memory })
     const ctx1 = makeCtx()
     const ctx2 = makeCtx()
 
@@ -313,6 +313,11 @@ describe('core tools', () => {
       data: { forgotten: false, candidates: [{ itemId: 'fact_1', text: 'likes jasmine tea' }] },
       receipt: { kind: 'memory.forget_barrier' }
     })
+    // The caller sees the candidates. The stored result does not hold their text (#762).
+    const stored = storage.read((db) =>
+      db.prepare("SELECT result FROM tool_result WHERE tool = 'forget'").pluck().all()
+    )
+    expect(JSON.stringify(stored)).not.toContain('jasmine')
 
     const forgetRes = await registry.call('forget', { itemId: 'fact_1' }, ctx1, {
       callId: 'c-forget-ok',

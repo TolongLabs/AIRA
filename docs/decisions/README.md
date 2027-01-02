@@ -474,7 +474,7 @@ social readers. 193 records, in ID order.
 
 ## Data
 
-The SQLite store, memory and forgetting, the lessons library, backups and the shape of stored records. 34 records, in ID order.
+The SQLite store, memory and forgetting, the lessons library, backups and the shape of stored records. 35 records, in ID order.
 
 | ID       | Date       | Decision                                                                 | Status   |
 | -------- | ---------- | ------------------------------------------------------------------------ | -------- |
@@ -512,6 +512,7 @@ The SQLite store, memory and forgetting, the lessons library, backups and the sh
 | ADR-0154 | 2026-11-17 | [Import the Old Library's Markdown Folder by Script][ADR-0154]           | Accepted |
 | ADR-0155 | 2026-11-17 | [Use a restic Repository as the Off-Host Copy][ADR-0155]                 | Accepted |
 | ADR-0156 | 2026-11-18 | [Expire Feedback Answers After 90 Days][ADR-0156]                        | Accepted |
+| ADR-0302 | 2027-01-03 | [Remove Private Text Before the Archive][ADR-0302]                       | Accepted |
 
 [ADR-0123]: 0123-keep-one-sqlite-file-as-the-canonical-store.md
 [ADR-0124]: 0124-use-a-character-pack-as-the-only-source-of-persona-text.md
@@ -547,6 +548,7 @@ The SQLite store, memory and forgetting, the lessons library, backups and the sh
 [ADR-0154]: 0154-import-the-old-library-s-markdown-folder-by-script.md
 [ADR-0155]: 0155-use-a-restic-repository-as-the-off-host-copy.md
 [ADR-0156]: 0156-expire-feedback-answers-after-90-days.md
+[ADR-0302]: 0302-remove-private-text-before-the-archive.md
 
 ## Site
 
