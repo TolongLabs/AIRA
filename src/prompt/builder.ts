@@ -134,8 +134,8 @@ export interface PromptBuilderOptions {
   judge?: MoodJudge
   /** The one-call turn judge (mood plus situational questions). When present it replaces `judge` for mood too. */
   turnJudge?: TurnJudge
-  /** False at the 80% spend guard: the situational questions are not asked this turn. */
-  situationalAllowed?: () => boolean
+  /** False at the 80% spend guard: the judge is asked nothing this turn, and the mood comes from the rules. */
+  judgeAllowed?: () => boolean
   /** Recalled memory for this turn, already limited to this chat. Memory supplies it later. */
   recall?: (input: TurnInput) => string[]
   /** Install only when agents are enabled. Resolve the speaker from this turn. */
@@ -377,9 +377,10 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
 
       let moodResult: MoodResult
       let answers: SituationalAnswers = {}
+      const judgeAllowed = options.judgeAllowed?.() !== false
+      const askMood = judgeAllowed && options.config.judge.mood === 'on'
       if (options.turnJudge) {
-        const askMood = options.config.judge.mood === 'on'
-        const askSituational = mode !== 'off' && options.situationalAllowed?.() !== false
+        const askSituational = judgeAllowed && mode !== 'off'
         let judgeAnswer: Awaited<ReturnType<TurnJudge['judge']>> | undefined
         if (askMood || askSituational) {
           const newestIndex = lastPending ? input.window.lastIndexOf(lastPending) : -1
@@ -415,7 +416,7 @@ export function createPromptBuilder(options: PromptBuilderOptions): PromptBuilde
           if (judgeAnswer.reasoning) answers = { ...answers, reasoning: judgeAnswer.reasoning }
         }
       } else {
-        const judge = options.config.judge.mood === 'on' ? options.judge : undefined
+        const judge = askMood ? options.judge : undefined
         moodResult = await detectMood(pack, userTexts, {
           judge,
           minProbability: options.config.judge.moodMinProbability,

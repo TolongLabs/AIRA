@@ -912,6 +912,39 @@ describe('the whole service', () => {
       { job_id: job.job_id, turn_id: null, role: 'main', model: 'main-model', failure_kind: null, cost_usd: 0.03 }
     ])
   })
+
+  it('raises a spend alert when research crosses a budget mark', async () => {
+    const doc = {
+      title: 'A report',
+      question: 'A question?',
+      summary: 'A summary',
+      keyFindings: [1, 2, 3].map((n) => ({ text: `Finding ${n}`, sources: [1] })),
+      sections: [1, 2].map((n) => ({ heading: `Section ${n}`, body: 'Body', sources: [1] })),
+      limitations: [],
+      sources: [{ n: 1, title: 'Source', url: 'https://example.com/' }]
+    }
+    const model = queueModel([
+      { text: JSON.stringify({ queries: ['q1', 'q2', 'q3'] }), costUsd: 0.02 },
+      { text: JSON.stringify(doc), costUsd: 0.03 }
+    ])
+    const { app, gateway, logs } = await start(model, {
+      config: (config) => {
+        config.llm.monthlyBudgetUsd = 0.06
+      },
+      ports: {
+        search: { search: async () => [{ title: 'Source', url: 'https://example.com/', snippet: '' }] },
+        page: {
+          read: async () => ({ title: 'Source', text: 'Read text.' }),
+          download: async () => ({ data: Buffer.alloc(0), contentType: 'text/plain' })
+        }
+      }
+    })
+    await gateway.send(msg('m-1', '/research test topic'))
+    expect(await app.research.tick()).toBe('done')
+    expect(logs.filter((line) => line['event'] === 'alert' && line['kind'] === 'spend')).toEqual([
+      expect.objectContaining({ threshold: 0.8 })
+    ])
+  })
 })
 
 describe('per-chat tool call limit', () => {

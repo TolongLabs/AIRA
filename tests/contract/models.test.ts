@@ -9,7 +9,7 @@ import {
   toChatCompletionsBody
 } from '../../src/models/openai-client.js'
 import { createRoutedClient } from '../../src/models/routed-client.js'
-import { addSpend, countedSpend, monthOf, spendState } from '../../src/models/spend.js'
+import { addSpend, countedSpend, marksCrossed, monthOf, spendState } from '../../src/models/spend.js'
 import { ModelError, type ModelRequest } from '../../src/models/types.js'
 import { createLogger } from '../../src/records/logger.js'
 import type { ModelCallRecord } from '../../src/turn/types.js'
@@ -425,6 +425,20 @@ describe('spend', () => {
     expect(countedSpend(storage, '2026-01')).toBeCloseTo(2.5, 10)
     expect(countedSpend(storage, '2026-02')).toBe(0)
     expect(spendState(storage, 10, feb).spentUsd).toBe(0)
+  })
+
+  it('names each mark that one more call crosses, once', () => {
+    const storage = tmpStorage()
+    const now = () => new Date('2026-03-10T00:00:00Z')
+    const add = (costUsd: number) =>
+      storage.tx((db) => addSpend(db, { role: 'main', counted: true, costUsd, inputTokens: 1, outputTokens: 1 }, now))
+    expect(marksCrossed(storage, 10, 7.9, now)).toEqual([])
+    expect(marksCrossed(storage, 10, 8, now)).toEqual([0.8])
+    expect(marksCrossed(storage, 10, 12, now)).toEqual([0.8, 1])
+    expect(marksCrossed(storage, 0, 12, now)).toEqual([])
+    add(8)
+    expect(marksCrossed(storage, 10, 1, now)).toEqual([])
+    expect(marksCrossed(storage, 10, 2, now)).toEqual([1])
   })
 
   it('enforces 80% background and 100% reply thresholds, and treats budget 0 as uncapped', () => {

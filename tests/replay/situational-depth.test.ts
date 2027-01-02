@@ -48,6 +48,7 @@ function setup(options: {
   reply: string
   toolsOk?: string[]
   timeoutMs?: number
+  judgeAllowed?: () => boolean
 }) {
   const storage = tmpStorage()
   const config = testConfig((draft) => {
@@ -68,6 +69,7 @@ function setup(options: {
     config,
     harnessRules: 'test harness rules',
     turnJudge,
+    judgeAllowed: options.judgeAllowed,
     newSeed: () => 42
   })
   const runner = scriptedRunner(() => options.reply)
@@ -411,6 +413,20 @@ describe('situational depth rows', () => {
     expect(shapeBlock).not.toContain(COVERAGE_LINES.explanation)
     expect(shapeBlock).not.toContain('Stay under')
     expect(reply.content).toBe('Mortgages spread the cost over many years.')
+  })
+
+  it('asks the judge nothing from 80% of the budget, and the mood comes from the rules', async () => {
+    let allowed = false
+    const depth = setup({
+      judge: judgeFor('answer', 'ordinary'),
+      reply: 'Short answer.',
+      judgeAllowed: () => allowed
+    })
+    await depth.turn('that is awesome')
+    expect(depth.judgeCalls).toHaveLength(0)
+    allowed = true
+    await depth.turn('that is awesome')
+    expect(depth.judgeCalls).toHaveLength(1)
   })
 
   it('a judge timeout falls back to the rules', async () => {

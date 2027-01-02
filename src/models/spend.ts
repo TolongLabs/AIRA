@@ -44,7 +44,7 @@ export function countedSpend(storage: Storage, month: string): number {
 export interface SpendState {
   spentUsd: number
   budgetUsd: number
-  /** False from 80% of the budget: memory extraction and the mood judge stop. */
+  /** False from 80% of the budget: memory extraction, the judge's turn questions and Agents explain stop. */
   backgroundAllowed: boolean
   /** False from 100% of the budget: replies stop with the pack's limit line. */
   repliesAllowed: boolean
@@ -66,4 +66,11 @@ export function spendState(storage: Storage, budgetUsd: number, now: Clock = wal
     backgroundAllowed: spentUsd < budgetUsd * 0.8,
     repliesAllowed: spentUsd < budgetUsd
   }
+}
+
+/** The marks of the budget, 80% and 100%, that one more counted call of this cost crosses. Ask before it is added. */
+export function marksCrossed(storage: Storage, budgetUsd: number, costUsd: number, now: Clock = wallClock): number[] {
+  if (budgetUsd <= 0) return []
+  const spent = countedSpend(storage, monthOf(now()))
+  return [0.8, 1].filter((mark) => spent < budgetUsd * mark && spent + costUsd >= budgetUsd * mark)
 }
