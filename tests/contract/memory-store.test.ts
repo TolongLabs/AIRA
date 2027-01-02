@@ -612,6 +612,36 @@ describe('memory store', () => {
     expect(searchHistory(storage, chat.chatId, 'removed', 10)).toEqual([])
   })
 
+  it('searchHistory shows only window messages while memory is off, and summaries again once it is on', () => {
+    const storage = tmpStorage()
+    const chat = ensureChat(storage, { waId: '0000000000@g.us', type: 'group' })
+    storage.tx((db) => {
+      db.prepare(
+        "INSERT INTO session_message (chat_id, role, sender_id, content, created_at) VALUES (?, 'user', 's1', 'more tea', '2026-11-16T00:01:00.000Z')"
+      ).run(chat.chatId)
+      addSummary(
+        db,
+        chat.chatId,
+        { kind: 'episode', value: 'Discussed oolong tea' },
+        clockAt('2026-11-16T00:04:00.000Z')
+      )
+    })
+    const message = { at: '2026-11-16T00:01:00.000Z', senderId: 's1', text: 'more tea' }
+    const summary = { at: '2026-11-16T00:04:00.000Z', text: 'Discussed oolong tea' }
+    for (const level of ['global', 'type', 'chat'] as const) {
+      const setting = {
+        level,
+        scope: level === 'global' ? '' : level === 'type' ? 'group' : chat.chatId,
+        key: 'features.memory',
+        actor: 'test'
+      }
+      setSetting(storage, { ...setting, value: false })
+      expect(searchHistory(storage, chat.chatId, 'tea', 10)).toEqual([message])
+      setSetting(storage, { ...setting, value: true })
+      expect(searchHistory(storage, chat.chatId, 'tea', 10)).toEqual([summary, message])
+    }
+  })
+
   it('createMemoryPort checkNote enforces validation, judge availability, threshold and timeout', async () => {
     const storage = tmpStorage()
     const chat = ensureChat(storage, { waId: 'fake-chat-port', type: 'dm' })

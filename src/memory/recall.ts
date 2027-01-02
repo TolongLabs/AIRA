@@ -101,7 +101,10 @@ export function searchMemory(storage: Storage, chatId: string, query: string, li
   return rows.map(rowToFound)
 }
 
-/** What was said in this chat before: window messages and episode summaries that contain the words, newest first. */
+/**
+ * What was said in this chat before: window messages and episode summaries that contain the words, newest first.
+ * Summaries are memory, so they stay out while memory is off for the chat.
+ */
 export function searchHistory(
   storage: Storage,
   chatId: string,
@@ -143,7 +146,9 @@ export function searchHistory(
     text: row.content
   }))
 
-  const episodes = searchMemory(storage, chatId, query, limit)
+  const chat = getChat(storage, chatId)
+  const memoryOff = chat !== undefined && resolveSetting(storage, chat, 'features.memory').value === false
+  const episodes = (memoryOff ? [] : searchMemory(storage, chatId, query, limit))
     .filter((item) => item.kind === 'episode')
     .map((item) => ({ at: item.updatedAt, text: item.value }))
 

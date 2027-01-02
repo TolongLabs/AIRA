@@ -324,7 +324,7 @@ use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and na
 | `feedback_link`   | Opens a private feedback report and returns its Google Form link           | explicit | `/report`          | Direct      | `features.feedback`  |
 | `research_start`  | Starts a research job ([Research](research.md))                            | explicit | `/research`        | Direct      | `features.research`  |
 | `report_pdf`      | Renders the open offer's findings as a PDF                                 | explicit | `/pdf`             | Direct      | `features.research`  |
-| `lingo_note`      | Files what one of this chat's words means                                  | implicit | none               |             | none                 |
+| `lingo_note`      | Files what one of this chat's words means                                  | implicit | none               |             | `features.memory`    |
 | `help`            | Lists the commands this chat may use                                       | explicit | `/help`            | Direct      | none                 |
 | `list`            | Says what AIRA can do in this chat, in plain words                         | explicit | `/list`            | Direct      | none                 |
 

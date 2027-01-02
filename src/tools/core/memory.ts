@@ -172,6 +172,7 @@ export function historySearchTool(ports: ToolPorts): ToolDefinition<z.infer<type
 export function lingoNoteTool(ports: ToolPorts): ToolDefinition<z.infer<typeof lingoSchema>> {
   return {
     name: 'lingo_note',
+    feature: 'features.memory',
     description: 'Files what one of this chat words means.',
     schema: lingoSchema,
     mode: 'implicit',
