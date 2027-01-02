@@ -498,7 +498,7 @@ describe('feedback persistence and sync', () => {
       db.prepare(
         `INSERT INTO session_message (turn_id, chat_id, role, content, created_at)
          VALUES (?, 'chat-feedback', 'assistant', 'test reply', ?)`
-      ).run(turnId, NOW)
+      ).run(turnId, '2026-01-01T00:00:00.000Z')
       db.prepare(
         `UPDATE feedback_report SET state = 'received', form_seq = 1, answers = '{}', received_at = ?
          WHERE report_id = ?`

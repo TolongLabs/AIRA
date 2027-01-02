@@ -192,11 +192,16 @@ archived. So it still goes on time while the [disk guard](storage.md#disk-guard)
 fails. The other records then wait for the archive ([ADR-0302](../decisions/0302-remove-private-text-before-the-archive.md)).
 
 A finished research job goes `records.windowDays` after its delivery, but not while its PDF offer is open. One that was
-never delivered goes `records.retentionDays` after it ended.
+never delivered goes `records.retentionDays` after it ended, or after its last update when it has no end time.
 
 When `records.retentionDays` is shorter than the lifetime of a turn's text, the turn record stays as long as that text.
 
-A quote of a message is cleared when that message leaves the window, because a later forget could not find the copy.
+A later forget finds a quote only through the message it copies. So the job clears each quote whose message is not
+stored with its text in the window, such as one that a group's row limit removed. A forget clears the quotes of the group messages it deletes.
+A quote of AIRA's own words stays until its message is known to be older than the window.
+
+Before the job deletes the archived records, it compares them with the exported rows. If a message changed the set during
+the export, it deletes nothing, removes the files and runs again at the next hourly check.
 
 Two rows never fall to the cutoff. A turn whose state is `running` is kept, and the newest `session_message` row
 always stays: it is the high-water mark the memory cursors count from, and an empty window table would hand out the

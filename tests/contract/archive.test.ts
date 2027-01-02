@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { FailureKind } from '../../src/records/kinds.js'
 import { pruneRecords } from '../../src/records/retention.js'
 import { recordModelCall, startJobRun, updateTurnRecord } from '../../src/records/turn-record.js'
+import { ensureChat } from '../../src/settings/chats.js'
 import { archiveAndPrune, writeParquet } from '../../src/storage/archive.js'
 import type { Storage } from '../../src/storage/database.js'
 import { insertFailure } from '../../src/storage/failures.js'
@@ -167,6 +168,54 @@ describe('archiveAndPrune', () => {
 
     expect(storage.read((db) => db.prepare('SELECT count(*) FROM turn').pluck().get())).toBe(1)
     expect(readdirSync(parent)).toEqual(['not-a-dir'])
+    storage.check()
+  })
+
+  it('deletes only what it exported when a message comes during the export', async () => {
+    const storage = tmpStorage()
+    const archiveDir = tmpDir('aira-archive-')
+    const old = '2026-01-10T10:00:00.000Z'
+    seedTurn(storage, { turnId: 't-old', mid: 'm-1', at: old })
+    const { chatId } = ensureChat(storage, { waId: 'fake-dm-photo', type: 'dm' })
+    const say = (mid: string, at: string) =>
+      storage.tx((db) =>
+        db
+          .prepare(
+            "INSERT INTO session_message (chat_id, role, content, mid, created_at) VALUES (?, 'user', 'x', ?, ?)"
+          )
+          .run(chatId, mid, at)
+      )
+    // An abandoned photo request, held by the newest row of the window.
+    storage.tx((db) => {
+      db.prepare(
+        "INSERT INTO inbound_message (chat_id, mid, sender_id, state, received_at) VALUES (?, 'photo', 's', 'received', ?)"
+      ).run(chatId, old)
+      db.prepare(
+        `INSERT INTO web_photo_ingress (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin,
+           created_at, deadline, forget_epoch) VALUES (?, 'photo', 's', 'route', ?, 'owned', 'command', ?, ?, 0)`
+      ).run(chatId, 'a'.repeat(64), old, old)
+    })
+    say('photo', old)
+    const run = () =>
+      archiveAndPrune(storage, {
+        archiveDir,
+        config: CONFIG,
+        enabled: true,
+        now: () => new Date('2026-06-15T00:00:00.000Z')
+      })
+    const inbound = () => storage.read((db) => db.prepare('SELECT mid FROM inbound_message ORDER BY mid').pluck().all())
+
+    const running = run()
+    say('newer', '2026-06-14T00:00:00.000Z')
+    await expect(running).rejects.toThrow('records changed during the archive export')
+    expect(inbound()).toEqual(['m-1', 'photo'])
+    expect(readdirSync(archiveDir, { recursive: true }).filter((name) => String(name).endsWith('.parquet'))).toEqual([])
+
+    const result = await run()
+    expect(inbound()).toEqual([])
+    const file = result!.files.find((name) => name.startsWith('inbound_message'))!
+    const rows = await readParquetRows(join(archiveDir, file))
+    expect(rows.map((row) => row['mid']).sort()).toEqual(['m-1', 'photo'])
     storage.check()
   })
 

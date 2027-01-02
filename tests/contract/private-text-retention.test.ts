@@ -3,6 +3,7 @@ import { prunePrivateText, pruneRecords } from '../../src/records/retention.js'
 import { ensureChat } from '../../src/settings/chats.js'
 import type { Storage } from '../../src/storage/database.js'
 import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
+import { clearGroupContext } from '../../src/turn/group-context.js'
 import { tmpStorage } from '../support/tmp.js'
 
 const CONFIG = { retentionDays: 90, diagnosticsHours: 72, windowDays: 7, feedbackDays: 90 }
@@ -176,6 +177,55 @@ describe('private text retention (#762)', () => {
     message(storage, chatId, 2, 'about that', 'm-quoting', ['my secret', 'g-1'])
     prune(storage)
     expect(column(storage, 'SELECT quote FROM session_message')).toEqual([null])
+  })
+
+  const groupRow = (storage: Storage, chatId: string, mid: string, days: number, content: string | null) =>
+    storage.tx((db) =>
+      db
+        .prepare("INSERT INTO group_context (chat_id, mid, sender_id, content, created_at) VALUES (?, ?, 's', ?, ?)")
+        .run(chatId, mid, content, daysAgo(days))
+    )
+
+  it('clears a quote whose message is no longer stored', () => {
+    // The row limit of a group had already removed it, so nothing says how old the text is.
+    const { storage, chatId } = setup()
+    message(storage, chatId, 2, 'about that', 'm-quoting', ['my secret', 'evicted'])
+    prune(storage)
+    expect(column(storage, 'SELECT quote FROM session_message')).toEqual([null])
+  })
+
+  it('keeps a quote whose message is in the window, beside an older empty marker', () => {
+    const { storage, chatId } = setup()
+    groupRow(storage, chatId, 'm-source', 8, null)
+    message(storage, chatId, 6, 'still here', 'm-source')
+    message(storage, chatId, 2, 'about that', 'm-quoting', ['still here', 'm-source'])
+    prune(storage)
+    expect(column(storage, 'SELECT quote FROM session_message ORDER BY id')).toEqual([null, 'still here'])
+  })
+
+  it('clears the quotes of group messages that a forget removes', () => {
+    const { storage, chatId } = setup()
+    groupRow(storage, chatId, 'g-1', 2, 'my secret')
+    message(storage, chatId, 2, 'kept', 'm-1')
+    message(storage, chatId, 1, 'about that', 'm-2', ['my secret', 'g-1'])
+    message(storage, chatId, 1, 'and this', 'm-3', ['kept', 'm-1'])
+    storage.tx((db) => clearGroupContext(db, chatId, daysAgo(0)))
+    expect(column(storage, 'SELECT quote FROM session_message ORDER BY id')).toEqual([null, null, 'kept'])
+  })
+
+  it('keeps the turn of the newest reply while that reply is in the window', () => {
+    const { storage, chatId } = setup()
+    const key = { chatId, mid: 'm-1', senderId: 's' }
+    receiveInbound(storage, key)
+    openTurn(storage, { turnId: 't', chatId, senderId: 's', kind: 'reply', mids: ['m-1'] })
+    closeTurn(storage, { turnId: 't', state: 'delivered', reply: 'the reply' })
+    storage.tx((db) => {
+      db.prepare('UPDATE turn SET received_at = ?').run(daysAgo(7.001))
+      db.prepare('UPDATE inbound_message SET received_at = ?').run(daysAgo(7.001))
+      db.prepare('UPDATE session_message SET created_at = ?').run(daysAgo(6.999))
+    })
+    pruneRecords(storage, { ...CONFIG, retentionDays: 1 }, { now: () => NOW })
+    expect(receiveInbound(storage, key)).toMatchObject({ status: 'answered' })
   })
 
   it('clears the quote of an old newest message whose text is already gone', () => {

@@ -223,10 +223,14 @@ export function readChain(
 }
 
 /**
- * Deletes all kept group context rows for one chat and leaves a forget mark, so a copy the gateway received before
+ * Deletes all kept group context rows for one chat with the quotes of them, and leaves a forget mark, so a copy the gateway received before
  * the forget but delivers after it is refused.
  */
 export function clearGroupContext(db: Db, chatId: string, at = isoNow()): number {
+  db.prepare(
+    `UPDATE session_message SET quote = NULL WHERE chat_id = ? AND quote IS NOT NULL AND quote_mid IN (
+       SELECT mid FROM group_context WHERE chat_id = ? AND content IS NOT NULL)`
+  ).run(chatId, chatId)
   const deleted = db.prepare('DELETE FROM group_context WHERE chat_id = ?').run(chatId).changes
   db.prepare(
     `INSERT INTO group_context (chat_id, mid, sender_id, content, created_at)
