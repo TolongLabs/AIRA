@@ -77,15 +77,21 @@ export function committedCommands<T extends { tool: string; kind: string }>(
   const byModel = receipts.filter((receipt) => placeOf(receipt) === undefined)
   const left = new Map<string, number>()
   for (const { tool } of byModel) left.set(tool, (left.get(tool) ?? 0) + 1)
-  let place = 0
+  const direct = commands.filter((command) => command.kind === 'direct')
+  for (const [place, command] of direct.entries()) {
+    const own = receipts.filter((receipt) => placeOf(receipt) === place && receipt.tool === command.tool)
+    if (own.length > 0) done.add(command)
+    for (const receipt of own) answered.add(receipt)
+  }
+  // A command that was switched off since moves the later ones, so a receipt left over still stands for one of its tool.
+  for (const receipt of receipts) {
+    if (placeOf(receipt) === undefined || answered.has(receipt)) continue
+    const command = direct.find((item) => item.tool === receipt.tool && !done.has(item))
+    if (command) done.add(command)
+    if (direct.some((item) => item.tool === receipt.tool)) answered.add(receipt)
+  }
   for (const command of commands) {
-    if (command.kind === 'direct') {
-      const at = place++
-      const own = receipts.filter((receipt) => placeOf(receipt) === at && receipt.tool === command.tool)
-      if (own.length > 0) done.add(command)
-      for (const receipt of own) answered.add(receipt)
-      continue
-    }
+    if (command.kind === 'direct') continue
     const count = left.get(command.tool) ?? 0
     if (count === 0) continue
     done.add(command)

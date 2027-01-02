@@ -104,6 +104,7 @@ A committed command is not run again. For plain text, the model is told what was
 - A command of the repeated message, direct or skill-style, whose own tool committed is answered by code from its
   receipts, with no model call for it. Each change is one line. The message's other commands run. A direct command is
   matched to the receipt of its own place in the message, so an equal command beside it can still run.
+  A receipt whose place no longer fits, because a command was switched off since, counts for one of the same tool.
 - A model that runs after a lost turn, for plain text or another command, gets the committed changes in an
   `already_done` block. Its tools are offered as usual: only the block says what not to do again.
 - A file that a receipt names and storage still holds is attached. One that is gone is said to be gone.

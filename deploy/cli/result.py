@@ -183,9 +183,10 @@ def exit_for_envelope(envelope: dict) -> int:
 
 
 # A command that the owner is told to run, not one that a sentence only mentions.
-ADVICE = re.compile(r"((?:[Rr]un|with:|see|use|or) aira (?:setup|doctor|update"
+ADVICE = re.compile(r"((?:[Rr]un|with:|see|use|or) aira (?:setup|doctor|whatsapp (?:prepare|remove)(?: --apply)?|update"
                     r"(?: (?:on|off|status|run|remove|bootstrap|notices(?: (?:on|off|status))?)\b)?)(?![\w-]))"
-                    r"(?!(?: [\w.-]+)* --home)[.,;]?")
+                    # It has its installation already, or is about another one.
+                    r"(?!(?: [\w.-]+)* (?:--home|--apply|from the folder))[.,;]?")
 
 
 def name_installation(envelope: dict, chosen: str | None) -> None:
@@ -202,6 +203,8 @@ def name_installation(envelope: dict, chosen: str | None) -> None:
     for field in ("message", "recovery"):
         if (envelope.get("error") or {}).get(field):
             envelope["error"][field] = named(envelope["error"][field])
+    if (envelope.get("notices") or {}).get("apply"):
+        envelope["notices"]["apply"] = named(envelope["notices"]["apply"])
 
 
 def emit(envelope: dict, as_json: bool) -> int:

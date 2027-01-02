@@ -3,6 +3,7 @@ import type { ModelClient, ModelRequest } from '../../src/models/types.js'
 import { setSetting } from '../../src/settings/settings.js'
 import type { Db } from '../../src/storage/database.js'
 import { interruptRunningTurns } from '../../src/storage/recovery.js'
+import { committedCommands } from '../../src/turn/lost-work.js'
 import { type Answer, msg, queueModel, startApp } from '../support/app.js'
 import { holdAfter } from '../support/hold.js'
 
@@ -178,6 +179,28 @@ describe('what a lost turn committed, beside work it had not', () => {
     const last = core.model.requests[0]!.messages.at(-1)!.content as string
     expect(last.match(/<\/already_done>/g)).toHaveLength(1)
     expect(last.endsWith('</already_done>')).toBe(true)
+  })
+})
+
+describe('the places of commands that changed since', () => {
+  const command = (name: string, tool: string) => ({ name, tool, kind: 'direct' as const })
+  const receipt = (tool: string, place: number, kind: string) => ({
+    receiptId: `r_${place}`,
+    callId: place ? `t:command:${place}` : 't:command',
+    tool,
+    kind,
+    target: null,
+    state: null
+  })
+
+  it('runs nothing again when a command before it was switched off', () => {
+    const research = command('research', 'research_start')
+    const queued = receipt('research_start', 1, 'research.queued')
+    expect(committedCommands([research], [queued])).toEqual({ done: new Set([research]), answered: [queued] })
+
+    const [mute, unmute] = [command('mute', 'set_mute'), command('unmute', 'set_mute')]
+    const both = [receipt('set_mute', 1, 'mute.on'), receipt('set_mute', 2, 'mute.off')]
+    expect(committedCommands([mute, unmute], both)).toEqual({ done: new Set([mute, unmute]), answered: both })
   })
 })
 

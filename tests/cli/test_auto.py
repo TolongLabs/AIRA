@@ -883,6 +883,10 @@ class CommandTests(unittest.TestCase):
                 ("Turn that off with: aira update off --home /x", "Turn that off with: aira update off --home /x"),
                 ("run aira update apply v1.10.0 --accept-gap --home /x",
                  "run aira update apply v1.10.0 --accept-gap --home /x"),
+                ("Run aira update notices off from the folder it names, or inspect the unit files.",
+                 "Run aira update notices off from the folder it names, or inspect the unit files."),
+                ("x: the WhatsApp runtime was not moved; run aira whatsapp prepare --apply.",
+                 f"x: the WhatsApp runtime was not moved; run aira whatsapp prepare --apply {named}"),
                 ("Managed by CI; aira update changes nothing.", "Managed by CI; aira update changes nothing.")):
             with self.subTest(text):
                 envelope = error_envelope("update", "op", CommandError("c", text, "update", text), warnings=[text])
@@ -890,6 +894,9 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(envelope["error"]["recovery"], expected)
                 self.assertEqual(envelope["error"]["message"], expected)
                 self.assertEqual(envelope["warnings"], [expected])
+                envelope["notices"] = {"apply": text}
+                name_installation(envelope, home)
+                self.assertEqual(envelope["notices"]["apply"], expected)
                 name_installation(envelope, None)
                 self.assertEqual(envelope["warnings"], [expected])
 
