@@ -71,7 +71,7 @@ import { type Breaker, createBreaker } from './models/breaker.js'
 import { localRouterClient } from './models/local-router-client.js'
 import { createOpenAiClient } from './models/openai-client.js'
 import { createRoutedClient, photoResolverEffort } from './models/routed-client.js'
-import { addSpend, spendState } from './models/spend.js'
+import { addSpend, marksCrossed, spendState } from './models/spend.js'
 import { createSubscriptionRunner, withSubscriptionFallback } from './models/subscription-runner.js'
 import { createToolServer } from './models/tool-server.js'
 import { type ModelClient, ModelError, type ModelResponse } from './models/types.js'
@@ -474,6 +474,12 @@ export async function createApp(options: AppOptions): Promise<App> {
       onOpen: (role) => alerter.raise('breaker_open', { role })
     })
     const limits = { maxCallsPerTurn: config.tools.maxCallsPerTurn, timeBudgetMs: config.tools.timeBudgetMs }
+    /** Every counted call passes here before its cost is added, so whichever call crosses a mark raises the alert. */
+    const alertSpend = (costUsd = 0): void => {
+      for (const threshold of marksCrossed(storage, config.llm.monthlyBudgetUsd, costUsd, now)) {
+        alerter.raise('spend', { threshold })
+      }
+    }
     /** The API runner on one model, with an optional second model behind it. */
     const apiRunner = (first: RoleTargets, second: RoleTargets | undefined, roleBreaker: Breaker): TurnRunner =>
       createApiRunner({
@@ -507,15 +513,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             transport: 'api',
             onCall: (call) => {
               onCall(call)
-              const budget = config.llm.monthlyBudgetUsd
-              const spent = spendState(storage, budget, now).spentUsd
-              if (budget > 0 && call.costUsd !== undefined) {
-                for (const threshold of [0.8, 1]) {
-                  if (spent < budget * threshold && spent + call.costUsd >= budget * threshold) {
-                    alerter.raise('spend', { threshold })
-                  }
-                }
-              }
+              alertSpend(call.costUsd)
             },
             onSpendError,
             onAuthFailure: (role) => alerter.raise('model_auth', { role }),
@@ -758,6 +756,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             )
             throw error
           }
+          alertSpend(response.costUsd)
           storage.tx((db) => {
             addSpend(
               db,
@@ -811,6 +810,7 @@ export async function createApp(options: AppOptions): Promise<App> {
             logger,
             alerter,
             packs,
+            alertSpend,
             gatewayToken: standaloneGateway?.gatewayToken ?? legacyToken,
             diskOk: () => started.diskGuard.state().level === 'ok',
             standby,
@@ -953,7 +953,7 @@ export async function createApp(options: AppOptions): Promise<App> {
       harnessRules,
       judge: moodJudge,
       turnJudge,
-      situationalAllowed: () => spendState(storage, config.llm.monthlyBudgetUsd, now).backgroundAllowed,
+      judgeAllowed: () => spendState(storage, config.llm.monthlyBudgetUsd, now).backgroundAllowed,
       recall: (input) =>
         recallForTurn(storage, {
           chatId: input.context.chat.chatId,
@@ -1102,6 +1102,7 @@ export async function createApp(options: AppOptions): Promise<App> {
           storage,
           transport: 'api',
           onCall: (call) => {
+            alertSpend(call.costUsd)
             storage.tx((db) =>
               recordModelCall(db, {
                 jobId: modelRecordContext.getStore()?.jobId,

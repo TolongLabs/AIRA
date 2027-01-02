@@ -600,6 +600,30 @@ describe('prompt builder', () => {
 
   const fixedNow = () => new Date('2026-01-02T03:04:05.000Z')
 
+  it('does not ask the mood-only judge from 80% of the budget', async () => {
+    let allowed = false
+    let asked = 0
+    const builder = createPromptBuilder({
+      storage: tmpStorage(),
+      config: { prompt: { maxSystemTokens: 8000 }, judge: { mood: 'on', moodMinProbability: 0.3, timeoutMs: 1000 } },
+      harnessRules: 'Harness rules text.',
+      judge: {
+        judge: async () => {
+          asked++
+          return { mood: 'cheerful', probability: 0.9 }
+        }
+      },
+      judgeAllowed: () => allowed,
+      newSeed: () => 5,
+      now: fixedNow
+    })
+    await builder.build(makeTurnInput({}))
+    expect(asked).toBe(0)
+    allowed = true
+    await builder.build(makeTurnInput({}))
+    expect(asked).toBe(1)
+  })
+
   it('keeps a recalled note inside its block: a note cannot close the block or add a line', async () => {
     const builder = createPromptBuilder({
       storage: tmpStorage(),

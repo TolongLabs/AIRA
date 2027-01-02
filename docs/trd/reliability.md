@@ -206,8 +206,8 @@ An alert is a durable JSON line appended to `alerts.jsonl` on the data volume, p
 The operator reads this file; direct delivery to the owner's chat is not configured. Each line contains the alert
 kind and timestamp, never message text or identity. A `social_check` line also names its `types`, each a platform and
 a case type. Alerts are rate limited per kind. `social_layout` differs in both, as below.
-A reply-loop call that crosses 80% or 100% of the monthly budget raises a spend alert. **Gap ([#765][gap-765]):** memory, research and
-Agents spend can cross either mark with no alert. An unmarked gateway request gets no reply and a failure record, with
+A counted call that crosses 80% or 100% of the monthly budget raises a spend alert, whether a reply, memory, research or
+Agents made it. An unmarked gateway request gets no reply and a failure record, with
 no alert. Start-up faults raise a deploy health alert when storage is available.
 
 Kinds:
@@ -240,5 +240,3 @@ Code lives in `src/turn/pipeline.ts` (queueing, admission, batching, deadlines),
 delivery rule), `src/turn/window.ts` (claims and reads), and `src/storage/turns.ts` (inbound rows, open and close).
 Window mechanics (claims, ordering, replay of merged messages) are owned by
 [System](system.md#gateway-contract).
-
-[gap-765]: https://github.com/TolongLabs/AIRA/issues/765

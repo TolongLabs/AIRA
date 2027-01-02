@@ -22,6 +22,8 @@ interface Dependencies {
   config: Config
   logger: Logger
   alerter: Alerter
+  /** Raises the spend alert when a call of this cost crosses a mark. Called before the cost is added. */
+  alertSpend: (costUsd: number | undefined) => void
   diskOk: () => boolean
   /** A candidate core starts no sweep. */
   standby?: boolean
@@ -81,6 +83,7 @@ export function integrateAgents(deps: Dependencies) {
           return pack
         },
         record(cost) {
+          deps.alertSpend(cost.costUsd)
           storage.tx((db) => {
             recordModelCall(db, { ...cost, effort: 'normal' })
             if (cost.inputTokens !== undefined && cost.outputTokens !== undefined)

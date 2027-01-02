@@ -369,13 +369,14 @@ the API runner, each research call and each Agents model call. The cost of a cal
 reports. When it reports none, the cost is the token counts times the role's prices in `config.yml`. A role with no
 reported cost and prices of 0 costs nothing on record, so set its prices before relying on the cap.
 
-**Gap ([#765][gap-765]):** judge and media calls are not added to `spend`, so they do not count against the cap.
+Judge and media calls are not added to `spend`, so they do not count against the cap. The judge client reads no cost or
+token count, and no price is configured for it. The media model runs on the [free tier](media-pipelines.md) of its own
+key.
 
 At 80% of `llm.monthlyBudgetUsd`, background work stops: memory extraction, the judge's
-[situational questions](prompt-engine.md#reply-depth) and Agents explain. **Gap ([#765][gap-765]):** the judge's mood question is still
-asked. At 100%, replies stop with the pack's limit line. A monthly budget of 0 or less switches both gates off:
-background work and replies run with no spend check. A subscription run's estimated cost is kept on its records, not in
-`spend`, and does not count against the cap.
+mood and [situational questions](prompt-engine.md#reply-depth), and Agents explain. At 100%, replies stop with the
+pack's limit line. A monthly budget of 0 or less switches both gates off: background work and replies run with no spend
+check. A subscription run's estimated cost is kept on its records, not in `spend`, and does not count against the cap.
 
 Claude's API reports no cost, so `main` carries Claude Haiku 5.5's prices: 0.10 in, 0.50 out and 0.01 for a cache
 read, per million tokens, for prompts up to 100,000 tokens. The ModelScope fallback is paid in its own daily
@@ -402,5 +403,3 @@ credit, about one per call, not in dollars, so its prices are 0 and it does not 
 | `llm.<role>.usdPerMTokIn`, `usdPerMTokOut`, `usdPerMTokCached` | see `config.yml`        | Prices for `main` and `fallback`, in US dollars per million tokens |
 
 Media settings are in [Media Pipelines](media-pipelines.md#configuration).
-
-[gap-765]: https://github.com/TolongLabs/AIRA/issues/765
