@@ -34,7 +34,7 @@ UNSENT_HELP_S = 120
 # A model apply can restart the core. Longer than that, it cannot be read.
 UNREADABLE_S = 60
 # The commands that a text of this module can name.
-COMMANDS = re.compile(r"\baira (?:start|setup|doctor|dashboard|update(?: off)?|"
+COMMANDS = re.compile(r"\baira (?:start|setup|doctor|dashboard|update(?: o(?:n|ff))?|"
                       r"login(?: --new)?|logs(?: --component \w+)?|"
                       r"whatsapp (?:prepare|remove|status)(?: --apply)?)\b")
 NEXT = {
@@ -191,7 +191,7 @@ class Guide:
         if not self.option:
             return text
         # A command that already names its installation keeps it.
-        return re.sub(f"({COMMANDS.pattern})[.,;]?(?!(?: off)? --home)", lambda found: found[1] + self.option, text)
+        return re.sub(f"({COMMANDS.pattern})[.,;]?(?!(?: o(?:n|ff))? --home)", lambda found: found[1] + self.option, text)
 
     # What is observed
 

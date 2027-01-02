@@ -4,8 +4,10 @@ installer faked. The installer's own transaction is tested in tests/contract and
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -18,8 +20,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy"))
 
-from cli import auto, install  # noqa: E402
-from cli.result import CommandError  # noqa: E402
+from cli import auto, install, launcher, main  # noqa: E402
+from cli.result import CommandError, emit, error_envelope, name_installation, ok_envelope  # noqa: E402
 
 REAL_TREE, REAL_INSTALL = auto._tree, auto._install
 
@@ -856,6 +858,55 @@ class CommandTests(unittest.TestCase):
                             ({"reason": "other", "version": None}, "status")):
             with self.subTest(hold), mock.patch.object(auto, "_host_hold", return_value=hold):
                 self.assertEqual(auto._next_command(home, {}), f"aira update {words} --home '/srv/aira one'")
+
+    def test_human_output_prints_the_next_command_ready_to_copy(self):
+        command = "aira update status --home " + shlex.quote("/srv/a'ira é")
+        envelope = ok_envelope("update", "op")
+        envelope["updater"] = {"installed": "v1.9.0", "next": command}
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            emit(envelope, False)
+        self.assertIn(f"\nnext: {command}\n", out.getvalue())
+        self.assertEqual(out.getvalue().count("--home"), 1)
+        self.assertEqual(envelope["updater"]["next"], command)
+
+    def test_advice_names_the_chosen_installation(self):
+        home = "/srv/aira one"
+        named = "--home '/srv/aira one'"
+        for text, expected in (
+                ("Run aira update, then retry.", f"Run aira update {named} then retry."),
+                ("Run aira update status; the timer recovers it.",
+                 f"Run aira update status {named} the timer recovers it."),
+                ("Run aira setup to resume, or aira doctor to diagnose.",
+                 f"Run aira setup {named} to resume, or aira doctor {named} to diagnose."),
+                ("The timer is missing; run aira update notices on.",
+                 f"The timer is missing; run aira update notices on {named}"),
+                ("Turn that off with: aira update off --home /x", "Turn that off with: aira update off --home /x"),
+                ("run aira update apply v1.10.0 --accept-gap --home /x",
+                 "run aira update apply v1.10.0 --accept-gap --home /x"),
+                ("Managed by CI; aira update changes nothing.", "Managed by CI; aira update changes nothing.")):
+            with self.subTest(text):
+                envelope = error_envelope("update", "op", CommandError("c", text, "update", text), warnings=[text])
+                name_installation(envelope, home)
+                self.assertEqual(envelope["error"]["recovery"], expected)
+                self.assertEqual(envelope["error"]["message"], expected)
+                self.assertEqual(envelope["warnings"], [expected])
+                name_installation(envelope, None)
+                self.assertEqual(envelope["warnings"], [expected])
+
+    def test_an_update_command_names_the_installation_in_its_advice(self):
+        for argv, env in ((["--home", "/srv/other", "update", "on"], {}), (["update", "on"], {"AIRA_HOME": "/srv/other"})):
+            refusal = CommandError("update_open", "An update is not settled.", "update", "Run aira update, then retry.")
+            with self.subTest(argv), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(auto, "run", side_effect=refusal), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                main.main([*argv, "--json"])
+            self.assertEqual(json.loads(out.getvalue())["error"]["recovery"],
+                             "Run aira update --home /srv/other then retry.")
+
+    def test_an_interrupted_setup_names_its_installation(self):
+        with mock.patch.object(auto, "enrol", side_effect=KeyboardInterrupt):
+            self.assertTrue(auto.after_setup(Path("/srv/other")).endswith("aira update on --home /srv/other"))
+            self.assertTrue(auto.after_setup(launcher.fresh_home_default()).endswith("aira update on"))
 
     def test_a_complete_standalone_install_is_refused_only_what_belongs_to_a_host(self):
         install.write_manifest(self.host.home, install.Manifest(
