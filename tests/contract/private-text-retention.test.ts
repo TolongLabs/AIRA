@@ -228,6 +228,7 @@ describe('private text retention (#762)', () => {
     message(storage, chatId, 2, 'your reminders: dentist', 'known')
     openTurn(storage, { turnId: 't', chatId, senderId: 's', kind: 'reply', mids: [] })
     storage.tx((db) => {
+      db.prepare("UPDATE session_message SET role = 'assistant', turn_id = 't'").run()
       const { id } = db.prepare('SELECT id FROM session_message').get() as { id: number }
       db.prepare(
         `INSERT INTO standalone_delivery
