@@ -348,7 +348,7 @@ describe('core tools', () => {
     ])
   })
 
-  it('hides and refuses note and recall while off, but keeps help and forget usable', async () => {
+  it('hides and refuses note, recall and lingo_note while off, but keeps help and forget usable', async () => {
     const fakes = makeFakePorts()
     const { storage, registry, makeCtx } = setup({ memory: fakes.memory })
     const ctx = makeCtx({ waId: '0000000000@g.us', senderId: 'member' })
@@ -358,7 +358,9 @@ describe('core tools', () => {
     const offered = registry.offered(ctx).map((tool) => tool.schema.name)
     expect(offered).not.toContain('note')
     expect(offered).not.toContain('recall')
+    expect(offered).not.toContain('lingo_note')
     expect(offered).toContain('forget')
+    expect(offered).toContain('history_search')
     const help = await registry.call('help', {}, ctx, { callId: 'off-help', source: 'command' })
     expect(JSON.stringify(help)).not.toContain('/remember')
     expect(JSON.stringify(help)).not.toContain('/recall')
@@ -373,6 +375,9 @@ describe('core tools', () => {
         ).toMatchObject({ ok: false, kind: 'refused' })
       }
     }
+    expect(
+      await registry.call('lingo_note', { word: 'teh', meaning: 'tea' }, ctx, { callId: 'off-lingo', source: 'model' })
+    ).toMatchObject({ ok: false, kind: 'refused' })
     expect(
       await registry.call('forget', { query: 'tea' }, ctx, { callId: 'off-find', source: 'command' })
     ).toMatchObject({ ok: true, data: { candidates: [{ itemId: 'kept' }] } })

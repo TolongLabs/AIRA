@@ -282,9 +282,9 @@ chat. Live context has its own switch: see [Data](data.md#setting-keys) for `fea
 - **Queued work is skipped.** The worker checks the switch before a job and again before it applies, and ends the job
   as skipped (`memory_off`).
 - **Off means nothing is recalled.** Recall returns no facts for the chat, and the prompt has no memory block.
-  **Gap ([#763][gap-763]):** `history_search` (`/history`) ignores the switch and still returns episode summaries with window messages.
+  `history_search` (`/history`) searches the message window only and leaves out episode summaries.
 - **`note` (`/remember`) is refused** with the pack's refusal line, and `/help` leaves out `/remember` and `/recall`.
-  **Gap ([#763][gap-763]):** `lingo_note` ignores the switch and still stores words.
+  `lingo_note` is not offered and stores no word.
 - **Stored facts are kept, not used.** Turning memory off does not delete anything. The facts stay out of every
   prompt while the switch is off, and come back when it is turned on. `/forget` still works while it is off, so a
   member can remove a named fact either way. Deleting by switch would make a mistaken click lose data for good.
@@ -309,6 +309,5 @@ chat. Live context has its own switch: see [Data](data.md#setting-keys) for `fea
 `llm.monthlyBudgetUsd` pauses background work from 80 percent of the cap. Code paths are listed under [Write
 Path](#write-path), [Recall](#recall) and [Migration](#migration).
 
-[gap-763]: https://github.com/TolongLabs/AIRA/issues/763
 [gap-766]: https://github.com/TolongLabs/AIRA/issues/766
 [gap-768]: https://github.com/TolongLabs/AIRA/issues/768
