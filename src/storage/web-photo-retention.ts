@@ -21,8 +21,8 @@ export function forgetPhotoEvidence(db: Db, chatId: string, at: string): void {
   ).run(at, chatId)
 }
 
-/** Private verbatim data follows the window lifetime; dedup bindings follow the inbound lifetime. */
-export function prunePhotoEvidence(db: Db, at: string, windowCutoff: string, retentionCutoff: string): void {
+/** Private verbatim data follows the window lifetime. */
+export function prunePhotoEvidence(db: Db, at: string, windowCutoff: string): void {
   pruneAssistantQuotes(db, windowCutoff)
   // Source rows cascade on deletion. A delayed ordinary turn can have older ingress than either source row.
   db.prepare(
@@ -52,15 +52,24 @@ export function prunePhotoEvidence(db: Db, at: string, windowCutoff: string, ret
   db.prepare(
     'DELETE FROM web_photo_clarification WHERE expires_at <= ? OR EXISTS (SELECT 1 FROM web_photo_ingress p WHERE p.chat_id = web_photo_clarification.chat_id AND p.inbound_mid = web_photo_clarification.origin_mid AND p.created_at < ?)'
   ).run(at, windowCutoff)
+}
+
+/** Dedup bindings follow the inbound lifetime. `deleteInbound` archives the inbound rows before it deletes them. */
+export function retirePhotoIngress(
+  db: Db,
+  retentionCutoff: string,
+  deleteInbound: (where: string, params: string[]) => number
+): number {
   // Retire abandoned, never-started ingress after the dedup horizon. Preserve a reserved
   // high-water window row until the ordinary window pruner removes it.
-  db.prepare(
-    `DELETE FROM inbound_message WHERE received_at < ? AND turn_id IS NULL AND EXISTS (
+  const retired = deleteInbound(
+    `received_at < ? AND turn_id IS NULL AND EXISTS (
       SELECT 1 FROM web_photo_ingress p WHERE p.chat_id = inbound_message.chat_id
         AND p.inbound_mid = inbound_message.mid AND p.disposition = 'owned')
       AND NOT EXISTS (SELECT 1 FROM session_message s WHERE s.chat_id = inbound_message.chat_id
-        AND s.mid = inbound_message.mid)`
-  ).run(retentionCutoff)
+        AND s.mid = inbound_message.mid)`,
+    [retentionCutoff]
+  )
   // Don't orphan still-running ownership or a dedup binding with an extant inbound row.
   db.prepare(
     `DELETE FROM web_photo_ingress WHERE created_at < ?
@@ -71,4 +80,5 @@ export function prunePhotoEvidence(db: Db, at: string, windowCutoff: string, ret
       AND NOT EXISTS (SELECT 1 FROM session_message s WHERE s.chat_id = web_photo_ingress.chat_id
         AND s.mid = web_photo_ingress.inbound_mid)`
   ).run(retentionCutoff)
+  return retired
 }

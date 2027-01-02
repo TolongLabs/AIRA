@@ -424,6 +424,12 @@ describe('one native photo attempt and immutable reply', () => {
     pruneRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
     expect(f.content()).toBe('[removed]') // the high-water row survives pruning, its text does not
     expect(f.delivery.ack(ack)).toBe(true)
+    expect(f.storage.read((db) => db.prepare('SELECT count(*) FROM assistant_native_quote').pluck().get())).toBe(0)
+    expect(
+      f.storage.read((db) =>
+        db.prepare('SELECT text_quote_source_id FROM standalone_delivery WHERE delivery_id=?').pluck().get(ack.id)
+      )
+    ).toBeNull()
     expect(
       f.storage.read((db) => db.prepare("SELECT mid FROM session_message WHERE role='assistant'").pluck().get())
     ).toBeNull()
@@ -440,6 +446,12 @@ describe('one native photo attempt and immutable reply', () => {
     pruneRecords(f.storage, { retentionDays: 90, diagnosticsHours: 72, windowDays: 1 }, { now: f.now })
     expect(f.content()).toBe('[removed]')
     expect(f.delivery.ack(ack)).toBe(true)
+    expect(f.storage.read((db) => db.prepare('SELECT count(*) FROM assistant_native_quote').pluck().get())).toBe(0)
+    expect(
+      f.storage.read((db) =>
+        db.prepare('SELECT text_quote_source_id FROM standalone_delivery WHERE delivery_id=?').pluck().get(ack.id)
+      )
+    ).toBeNull()
     expect(
       f.storage.read((db) => readVerifiedAssistantQuote(db, f.attempt.chatId, 'native-text', reply.confirmed, 0))
     ).toBeUndefined()

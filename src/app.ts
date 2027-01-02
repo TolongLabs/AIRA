@@ -1207,10 +1207,13 @@ export async function createApp(options: AppOptions): Promise<App> {
         let counts: Record<string, number> | undefined
         let feedbackExpired = 0
         try {
-          feedbackExpired = storage.tx((db) => expireFeedback(db, now().toISOString()))
+          // One clock for the whole attempt, so the second pass removes no private row that the first one kept.
+          const at = now()
+          feedbackExpired = storage.tx((db) => expireFeedback(db, at.toISOString()))
           // Private text goes first and on its own: a paused or failed archive must not keep it.
-          counts = storage.tx((db) => prunePrivateText(db, config.records, now()))
-          if (counts['research_job']) schedule.sync()
+          counts = storage.tx((db) => prunePrivateText(db, config.records, at))
+          // Always, so that an attempt after a failed rewrite puts the schedule right.
+          schedule.sync()
           const result =
             config.archive.enabled === 'on'
               ? (
@@ -1218,10 +1221,10 @@ export async function createApp(options: AppOptions): Promise<App> {
                     archiveDir: paths.archive,
                     config: config.records,
                     enabled: !started.diskGuard.state().paused.archive,
-                    now
+                    now: () => at
                   })
                 )?.retention
-              : pruneRecords(storage, config.records, { now })
+              : pruneRecords(storage, config.records, { now: () => at })
           if (result) {
             for (const [table, count] of Object.entries(result.counts)) counts[table] = (counts[table] ?? 0) + count
             // Pruning also writes a success receipt. Keep the attempt opened before work as the single run.

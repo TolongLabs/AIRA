@@ -40,7 +40,8 @@ A tool does one thing, and that thing happens fully or not at all.
 2. **One transaction.** A state change is one database transaction. The receipt is built after it commits. See
    [Persistence](storage.md#what-a-write-promises).
 3. **Safe to repeat.** Every call carries a call id. A handler that sees a call id it has already completed returns
-   the stored result and changes nothing.
+   the stored result and changes nothing. Once `records.windowDays` has cleared that result, the call is refused and
+   still changes nothing.
 4. **No hidden second effect.** A tool that reads does not also send. A tool that sends does not also file. Sending
    a file to the chat is its own step with its own receipt.
 5. **One target for a removal.** A tool that removes or cancels acts on exactly one row, named by id. It never

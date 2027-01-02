@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { prunePrivateText, pruneRecords } from '../../src/records/retention.js'
 import { ensureChat } from '../../src/settings/chats.js'
 import type { Storage } from '../../src/storage/database.js'
+import { closeTurn, openTurn, receiveInbound } from '../../src/storage/turns.js'
 import { tmpStorage } from '../support/tmp.js'
 
 const CONFIG = { retentionDays: 90, diagnosticsHours: 72, windowDays: 7, feedbackDays: 90 }
@@ -40,9 +41,9 @@ describe('private text retention (#762)', () => {
     const { storage, chatId } = setup()
     storage.tx((db) => {
       const add = db.prepare(
-        "INSERT INTO tool_result (call_id, chat_id, tool, result, created_at) VALUES (?, ?, 'forget', ?, ?)"
+        "INSERT INTO tool_result (call_id, chat_id, tool, result, created_at) VALUES (?, ?, 'note', ?, ?)"
       )
-      const result = JSON.stringify({ ok: true, data: { candidates: [{ text: 'likes tea' }] }, receiptId: 'r_1' })
+      const result = JSON.stringify({ ok: true, data: { text: 'likes tea' }, receiptId: 'r_1' })
       add.run('old', chatId, result, daysAgo(8))
       add.run('new', chatId, result, daysAgo(6))
     })
@@ -114,6 +115,117 @@ describe('private text retention (#762)', () => {
       { id: 2, content: '[removed]', quote: null }
     ])
     expect(prune(storage)['session_message']).toBe(0)
+  })
+
+  it('keeps text for its own lifetime when turn records are kept for less time', () => {
+    const { storage, chatId } = setup()
+    storage.tx((db) => {
+      db.prepare(
+        `INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at, ended_at)
+         VALUES ('t', ?, 's', 'reply', 'failed', 'receive', ?, ?)`
+      ).run(chatId, daysAgo(2), daysAgo(2))
+      db.prepare("INSERT INTO failure_diagnostics (turn_id, request, created_at) VALUES ('t', 'request', ?)").run(
+        daysAgo(2)
+      )
+    })
+    message(storage, chatId, 2, 'two days old', 'm-1')
+    storage.tx((db) => db.prepare("UPDATE session_message SET turn_id = 't'").run())
+    message(storage, chatId, 1, 'newest', 'm-2')
+    pruneRecords(storage, { ...CONFIG, retentionDays: 1 }, { now: () => NOW })
+    expect(column(storage, 'SELECT content FROM session_message ORDER BY id')).toEqual(['two days old', 'newest'])
+    expect(column(storage, 'SELECT request FROM failure_diagnostics')).toEqual(['request'])
+    expect(column(storage, 'SELECT turn_id FROM turn')).toEqual(['t'])
+    pruneRecords(storage, { ...CONFIG, retentionDays: 1 }, { now: () => new Date(NOW.getTime() + 6 * 86_400_000) })
+    expect(column(storage, 'SELECT turn_id FROM turn')).toEqual([])
+  })
+
+  it('leaves abandoned photo rows to the archive, which exports and counts them', () => {
+    const { storage, chatId } = setup()
+    storage.tx((db) => {
+      db.prepare(
+        "INSERT INTO inbound_message (chat_id, mid, sender_id, state, received_at) VALUES (?, 'photo', 's', 'received', ?)"
+      ).run(chatId, daysAgo(100))
+      db.prepare(
+        `INSERT INTO web_photo_ingress (chat_id, inbound_mid, sender_id, route_id, evidence_hash, disposition, origin,
+           created_at, deadline, forget_epoch, subject, depiction)
+         VALUES (?, 'photo', 's', 'route', ?, 'owned', 'command', ?, ?, 0, 'a private subject', 'single')`
+      ).run(chatId, 'a'.repeat(64), daysAgo(100), daysAgo(100))
+    })
+    prune(storage)
+    expect(column(storage, 'SELECT mid FROM inbound_message')).toEqual(['photo'])
+    expect(column(storage, 'SELECT subject FROM web_photo_ingress')).toEqual([null])
+    const archived: string[] = []
+    const { counts } = pruneRecords(storage, CONFIG, {
+      now: () => NOW,
+      beforeDelete: (table, rows) => archived.push(...rows.map((row) => `${table}:${String(row['mid'])}`))
+    })
+    expect(archived).toEqual(['inbound_message:photo'])
+    expect(counts['inbound_message']).toBe(1)
+    expect(column(storage, 'SELECT inbound_mid FROM web_photo_ingress')).toEqual([])
+  })
+
+  it('clears a quote of an expired group message that AIRA was not asked about', () => {
+    const { storage, chatId } = setup()
+    storage.tx((db) =>
+      db
+        .prepare(
+          "INSERT INTO group_context (chat_id, mid, sender_id, content, created_at) VALUES (?, 'g-1', 's', 'my secret', ?)"
+        )
+        .run(chatId, daysAgo(8))
+    )
+    message(storage, chatId, 2, 'about that', 'm-quoting', ['my secret', 'g-1'])
+    prune(storage)
+    expect(column(storage, 'SELECT quote FROM session_message')).toEqual([null])
+  })
+
+  it('clears the quote of an old newest message whose text is already gone', () => {
+    const { storage, chatId } = setup()
+    message(storage, chatId, 8, '[removed]', 'm-1', ['my secret', 'unknown'])
+    prune(storage)
+    expect(column(storage, 'SELECT quote FROM session_message')).toEqual([null])
+  })
+
+  it('clears the facts that an older release stored with a forget search, whatever their age', () => {
+    const { storage, chatId } = setup()
+    const stored = { ok: true, data: { forgotten: false, candidates: [{ itemId: 'm', text: 'likes tea' }] } }
+    storage.tx((db) =>
+      db
+        .prepare("INSERT INTO tool_result (call_id, chat_id, tool, result, created_at) VALUES ('c', ?, 'forget', ?, ?)")
+        .run(chatId, JSON.stringify({ ...stored, receiptId: 'r_1' }), daysAgo(0))
+    )
+    prune(storage)
+    expect(JSON.parse(column(storage, 'SELECT result FROM tool_result')[0] as string)).toEqual({
+      ok: true,
+      data: { forgotten: false, candidates: [] },
+      receiptId: 'r_1'
+    })
+  })
+
+  it('keeps a delivered research job while its PDF offer is open', () => {
+    const { storage, chatId } = setup()
+    storage.tx((db) => {
+      const add = db.prepare(
+        `INSERT INTO research_job (job_id, chat_id, requester_id, topic, state, payload, run_after, offer,
+           offer_expires_at, created_at, updated_at, ended_at, delivered_at)
+         VALUES (?, ?, 's', 'topic', 'done', '{}', ?, 'open', ?, ?, ?, ?, ?)`
+      )
+      const old = daysAgo(8)
+      add.run('open', chatId, old, daysAgo(-1), old, old, old, old)
+      add.run('ended', chatId, old, daysAgo(1), old, old, old, old)
+    })
+    prune(storage)
+    expect(column(storage, 'SELECT job_id FROM research_job')).toEqual(['open'])
+  })
+
+  it('does not send the removal mark when an answered message comes again', () => {
+    const { storage, chatId } = setup()
+    const key = { chatId, mid: 'm-1', senderId: 's' }
+    receiveInbound(storage, key)
+    openTurn(storage, { turnId: 't', chatId, senderId: 's', kind: 'reply', mids: ['m-1'] })
+    closeTurn(storage, { turnId: 't', state: 'delivered', reply: 'the reply' })
+    expect(receiveInbound(storage, key)).toMatchObject({ status: 'answered' })
+    storage.tx((db) => db.prepare("UPDATE session_message SET content = '[removed]'").run())
+    expect(receiveInbound(storage, key)).toEqual({ status: 'dropped' })
   })
 
   it('is part of the normal retention job', () => {

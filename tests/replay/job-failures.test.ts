@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type App, type AppOptions, createApp } from '../../src/app.js'
@@ -139,6 +139,7 @@ describe('background and judge failure records', () => {
       ).run(chatId, old, old, old, old)
     })
     storage.close()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const { app } = await startApp(queueModel([{ text: 'Ready.' }]), {
       dataDir,
       config: (config) => {
@@ -151,12 +152,17 @@ describe('background and judge failure records', () => {
     expect(count('research_job')).toBe(0)
     // Archived records wait for the archive.
     expect(count('turn')).toBe(1)
-    expect(readFileSync(join(dataDir, 'gateway', 'schedule.json'), 'utf8')).not.toContain('rs_old')
+    const schedule = join(dataDir, 'gateway', 'schedule.json')
+    expect(readFileSync(schedule, 'utf8')).not.toContain('rs_old')
     const run = app.storage.read((db) =>
       db.prepare("SELECT outcome, counts FROM job_run WHERE kind = 'retention'").get()
     ) as { outcome: string; counts: string }
     expect(run.outcome).toBe('paused')
     expect(JSON.parse(run.counts)).toMatchObject({ failure_diagnostics: 1, research_job: 1 })
+    // A rewrite that failed is put right by the next attempt, which has no job left to delete.
+    writeFileSync(schedule, 'rs_old')
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    await vi.waitFor(() => expect(readFileSync(schedule, 'utf8')).not.toContain('rs_old'))
   })
 
   it('calls onError once and records backup_failed when a transaction inside takeSnapshot throws', async () => {

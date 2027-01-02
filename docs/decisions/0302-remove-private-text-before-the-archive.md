@@ -8,7 +8,7 @@
 
 The retention job removes text that people wrote first, in its own transaction, and then archives and deletes the other
 records. Finished reminders, delivered research jobs and stored tool results follow `records.windowDays`. The stored
-result of a forget search does not hold the facts it found.
+result of a forget search does not hold the facts it found, and the facts that older releases stored there are cleared.
 
 ## Rationale
 
@@ -19,7 +19,8 @@ archived, so it has no reason to wait.
 ## Consequences
 
 - A tool call that is repeated with the same id after the window is refused. It does not run again.
-- A research job that was never delivered is dropped after `records.retentionDays`.
+- A research job that was never delivered is dropped `records.retentionDays` after it ended.
+- A turn record stays as long as its text, also when `records.retentionDays` is shorter.
 - Older snapshots still hold the text until `backup.keepDays` removes them.
 - Report files have no expiry. That stays a separate decision.
 
