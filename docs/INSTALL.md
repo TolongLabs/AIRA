@@ -18,7 +18,7 @@ needed on the installation host. No model key, Hermes or registry login is neede
 ## Install and Open the Dashboard
 
 ```sh
-git clone --branch v1.11.0 https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.12.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
@@ -54,7 +54,7 @@ The commands below assume `aira` is available; substitute the printed path or `.
 
 ## Which Version You Have
 
-These commands install the v1.11.0 launcher. The guide inside a tag is frozen, and this page is the corrected one. It
+These commands install the v1.12.0 launcher. The guide inside a tag is frozen, and this page is the corrected one. It
 can also describe commands your release lacks.
 
 **Coming from v1.8.0:** `start`, `whatsapp`, `login`, `pack`, `agents`, `update notices` and `attach-web-photos` are new

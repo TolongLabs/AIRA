@@ -371,7 +371,7 @@ No host Node.js, Bun, model key, Hermes or registry login is needed for setup.
 ### Quick Setup
 
 ```sh
-git clone --branch v1.11.0 https://github.com/TolongLabs/AIRA.git
+git clone --branch v1.12.0 https://github.com/TolongLabs/AIRA.git
 cd AIRA
 ./aira setup
 ```
@@ -382,7 +382,9 @@ resumes with Docker unless deliberately stopped. Use `./aira` or the printed own
 To be guided from installation to a first reply, run `./aira start` in place of `./aira setup`. See
 [Guided Start](docs/INSTALL.md#guided-start).
 
-Automatic updates need a release after v1.11.0. See [Automatic Updates](docs/INSTALL.md#automatic-updates).
+Setup also turns on automatic updates when the host has a systemd user manager with lingering. Check them with
+`./aira update status`, or leave them off with `./aira setup --no-auto-update`. See
+[Automatic Updates](docs/INSTALL.md#automatic-updates).
 
 > **Never Commit `.env`, A Real Character Pack, Or Real Chat Data.** Only the fictional `example` pack belongs in
 > `characters/`.
