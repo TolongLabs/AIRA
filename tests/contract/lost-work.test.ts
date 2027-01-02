@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelClient, ModelRequest } from '../../src/models/types.js'
 import { setSetting } from '../../src/settings/settings.js'
+import type { Db } from '../../src/storage/database.js'
 import { interruptRunningTurns } from '../../src/storage/recovery.js'
 import { type Answer, msg, queueModel, startApp } from '../support/app.js'
 import { holdAfter } from '../support/hold.js'
@@ -99,6 +100,13 @@ describe('a repeat of a message whose lost turn committed a change', () => {
   })
 })
 
+/** Makes the lost turn's one receipt that of the direct command at `place`. */
+function asDirect(db: Db, tool: string, kind: string, place: string) {
+  db.pragma('defer_foreign_keys = ON')
+  db.prepare("UPDATE receipt SET tool=?, kind=?, state=NULL, call_id=turn_id || ':command' || ?").run(tool, kind, place)
+  db.prepare("UPDATE tool_result SET tool=?, call_id=turn_id || ':command' || ?").run(tool, place)
+}
+
 const asked = (model: ReturnType<typeof queueModel>) =>
   JSON.stringify(model.requests.map((request) => request.messages))
 
@@ -118,8 +126,7 @@ describe('what a lost turn committed, beside work it had not', () => {
     // The message held a second command that the lost turn never reached.
     core.app.storage.tx((db) => {
       db.prepare("UPDATE session_message SET content='/mute /research cats' WHERE mid='mid-1'").run()
-      db.prepare("UPDATE receipt SET tool='set_mute', kind='mute.on'").run()
-      db.prepare("UPDATE tool_result SET tool='set_mute'").run()
+      asDirect(db, 'set_mute', 'mute.on', '')
     })
     setSetting(core.app.storage, {
       level: 'chat',
@@ -134,6 +141,34 @@ describe('what a lost turn committed, beside work it had not', () => {
     expect(count(core, 'SELECT count(*) FROM research_job')).toBe(1)
     expect(count(core, "SELECT count(*) FROM receipt WHERE kind='mute.on'")).toBe(1)
     expect(core.model.requests).toHaveLength(0)
+  })
+
+  it('matches a receipt to the place of its command, also after a second loss', async () => {
+    const text = '/research /research cats'
+    const core = await lost('/remind me tomorrow to water the plant', [remind])
+    setSetting(core.app.storage, {
+      level: 'chat',
+      scope: core.chatId,
+      key: 'commands.maxPerMessage',
+      value: 3,
+      actor: 'test'
+    })
+    // The first command only asked for a topic. The second one queued a job, which has ended since.
+    core.app.storage.tx((db) => {
+      db.prepare("UPDATE session_message SET content=? WHERE mid='mid-1'").run(text)
+      asDirect(db, 'research_start', 'research.queued', ':1')
+    })
+    for (const _ of [1, 2]) {
+      const reply = await core.send('mid-1', text)
+      expect(reply).toContain('Research Started')
+      expect(reply).toContain('Topic')
+      expect(count(core, 'SELECT count(*) FROM research_job')).toBe(0)
+      core.app.storage.tx((db) => {
+        db.prepare("DELETE FROM session_message WHERE role='assistant'").run()
+        db.prepare("UPDATE turn SET state='interrupted'").run()
+        db.prepare("UPDATE inbound_message SET state='received', closed_at=NULL").run()
+      })
+    }
   })
 
   it('keeps a nested tag from closing the block', async () => {

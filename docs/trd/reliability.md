@@ -102,7 +102,8 @@ A committed command is not run again. For plain text, the model is told what was
   one that another member of the chat asked for. Scheduled turns and owned photo turns are not counted.
 - A receipt for a call that changed nothing, such as a busy research request or a forget search, does not count.
 - A command of the repeated message, direct or skill-style, whose own tool committed is answered by code from its
-  receipts, with no model call for it. Each change is one line. The message's other commands run.
+  receipts, with no model call for it. Each change is one line. The message's other commands run. A direct command is
+  matched to the receipt of its own place in the message, so an equal command beside it can still run.
 - A model that runs after a lost turn, for plain text or another command, gets the committed changes in an
   `already_done` block. Its tools are offered as usual: only the block says what not to do again.
 - A file that a receipt names and storage still holds is attached. One that is gone is said to be gone.

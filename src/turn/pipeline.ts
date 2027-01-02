@@ -762,6 +762,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     const spent = committedCommands(matched, newest.lost?.receipts ?? [])
     const open = matched.filter((command) => !spent.done.has(command))
     const direct = open.filter((command) => command.kind === 'direct')
+    // A command keeps its place when an earlier one is done, so that a second loss finds the right receipt.
+    const places = matched.filter((command) => command.kind === 'direct')
     const commands = open.filter((command) => command.kind !== 'direct')
     const describe = (receipts: typeof spent.answered) =>
       storage.read((db) => describeLostWork(db, receipts, (iso) => when(iso, config.format?.timeZone ?? 'UTC')))
@@ -1087,8 +1089,8 @@ export function createTurnService(deps: TurnServiceDeps): TurnService {
     }
     if (!commands.length && answers.length + direct.length) stamp('built')
     if (deps.commands && direct.length) {
-      for (const [index, command] of direct.entries()) {
-        const result = await deps.commands.runDirect({ ...command, index }, context)
+      for (const command of direct) {
+        const result = await deps.commands.runDirect({ ...command, index: places.indexOf(command) }, context)
         if (!result.ok) {
           failDirect(result, `the command ${command.name} failed`)
           answers.push('**That Did Not Work**\nTry Again In A Minute')
