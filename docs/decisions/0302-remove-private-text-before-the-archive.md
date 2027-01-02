@@ -19,7 +19,9 @@ archived, so it has no reason to wait.
 ## Consequences
 
 - A tool call that is repeated with the same id after the window is refused. It does not run again.
-- A research job that was never delivered is dropped `records.retentionDays` after it ended.
+- A research job that was never delivered is dropped `records.retentionDays` after it ended, or after its last update
+  when it has no end time. A delivered one stays while its PDF offer is open.
+- A quote is cleared when its message is no longer stored with its text, also when the message is only a day old.
 - A turn record stays as long as its text, also when `records.retentionDays` is shorter.
 - Older snapshots still hold the text until `backup.keepDays` removes them.
 - Report files have no expiry. That stays a separate decision.

@@ -120,6 +120,7 @@ export async function archiveAndPrune(
 
   // Pass 1: collect rows inside a transaction that always rolls back so nothing is deleted yet.
   const grouped = new Map<string, Map<string, Record<string, unknown>[]>>()
+  const collected: string[] = []
   try {
     storage.tx(() => {
       pruneRecords(storage, options.config, {
@@ -139,6 +140,7 @@ export async function archiveAndPrune(
               byMonth.set(month, bucket)
             }
             bucket.push({ ...row })
+            collected.push(`${table} ${JSON.stringify(row)}`)
           }
         }
       })
@@ -158,20 +160,28 @@ export async function archiveAndPrune(
         if (rel !== '') files.push(rel)
       }
     }
+
+    // Pass 3: prune for real with the same clock. A message that came during the export can change which rows are due.
+    // Nothing is deleted then, and the next attempt exports them again.
+    const retention = storage.tx(() => {
+      const deleted: string[] = []
+      const result = pruneRecords(storage, options.config, {
+        now: fixedNow,
+        beforeDelete: (table, rows) => {
+          assertNotVerbatim(table)
+          for (const row of rows) deleted.push(`${table} ${JSON.stringify(row)}`)
+        }
+      })
+      if (deleted.sort().join('\n') !== collected.sort().join('\n')) {
+        throw new Error('records changed during the archive export')
+      }
+      return result
+    })
+    return { retention, files }
   } catch (error) {
     for (const rel of files) {
       rmSync(join(options.archiveDir, rel), { force: true })
     }
     throw error
   }
-
-  // Pass 3: prune for real with the same clock.
-  const retention = pruneRecords(storage, options.config, {
-    now: fixedNow,
-    beforeDelete: (table) => {
-      assertNotVerbatim(table)
-    }
-  })
-
-  return { retention, files }
 }

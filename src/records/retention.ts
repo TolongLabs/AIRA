@@ -3,6 +3,7 @@ import { pruneFeedbackAnswers } from '../feedback/store.js'
 import { FORGOTTEN_MESSAGE } from '../memory/types.js'
 import { type Db, type Storage } from '../storage/database.js'
 import { prunePhotoEvidence, retirePhotoIngress } from '../storage/web-photo-retention.js'
+import { clearUnsourcedQuotes } from '../storage/window-quote.js'
 
 // Retention pruning by table (docs/trd/records.md#retention).
 
@@ -56,15 +57,7 @@ export function prunePrivateText(db: Db, config: RetentionConfig, nowDate: Date)
     )
   }
 
-  // A quote is a copy of its message's text. Once the message is gone, a forget could not find the copy.
-  db.prepare(
-    `UPDATE session_message SET quote = NULL WHERE quote IS NOT NULL AND EXISTS (
-       SELECT 1 FROM session_message s WHERE s.chat_id = session_message.chat_id
-         AND s.mid = session_message.quote_mid AND s.created_at < ?
-       UNION ALL
-       SELECT 1 FROM group_context g WHERE g.chat_id = session_message.chat_id
-         AND g.mid = session_message.quote_mid AND g.created_at < ?)`
-  ).run(windowCutoff, windowCutoff)
+  clearUnsourcedQuotes(db, windowCutoff)
   // The newest window row always stays. Its id is the high-water mark the memory cursors count from: an empty
   // table would hand out the same ids again, and memory would skip the new messages. Only its text goes.
   counts['session_message'] = remove(
@@ -143,12 +136,12 @@ export function pruneRecords(
     }
 
     // The retained user row must stay claimed until the window high-water mark advances. Text that is still here is
-    // within its own lifetime, and its turn stays with it. The newest row only loses its link.
+    // within its own lifetime, and its turn stays with it.
     const oldTurnsWhere = `state <> 'running' AND received_at < ? AND turn_id IS NOT (
       SELECT turn_id FROM session_message WHERE id = (SELECT max(id) FROM session_message) AND role = 'user'
     ) AND NOT EXISTS (SELECT 1 FROM failure_diagnostics d WHERE d.turn_id = turn.turn_id)
       AND NOT EXISTS (SELECT 1 FROM session_message m WHERE m.turn_id = turn.turn_id
-        AND m.created_at >= '${windowCutoff}' AND m.id < (SELECT max(id) FROM session_message))`
+        AND m.created_at >= '${windowCutoff}')`
     const oldTurnSubquery = `turn_id IN (SELECT turn_id FROM turn WHERE ${oldTurnsWhere})`
 
     // Jobs go before turns: deleting a turn clears `job_run.turn_id`, and the archive must keep it. A job's notice turn
