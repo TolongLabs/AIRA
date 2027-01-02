@@ -1238,11 +1238,14 @@ def possible():
     return _lingering() and _systemctl("show-environment")[0]
 
 
+def _option(home):
+    return "" if not home or home == launcher.fresh_home_default() else f" --home {shlex.quote(str(home))}"
+
+
 def sentence(home=None):
     """What setup and the guided start say, since neither asks."""
-    option = "" if not home or home == launcher.fresh_home_default() else f" --home {shlex.quote(str(home))}"
     return (f"{SENTENCE}; a message sent during an update may stay unanswered. "
-            f"Turn that off with: aira update off{option}")
+            f"Turn that off with: aira update off{_option(home)}")
 
 
 def after_setup(home):
@@ -1254,7 +1257,7 @@ def after_setup(home):
     except (OSError, ValueError, compose.RunError):
         return f"{STAYS_MANUAL}: the updater could not be set up."
     except KeyboardInterrupt:  # The installation is finished; only this optional step was not.
-        return f"{STAYS_MANUAL}: interrupted. Turn them on with: aira update on"
+        return f"{STAYS_MANUAL}: interrupted. Turn them on with: aira update on{_option(home)}"
     return sentence(home)
 
 

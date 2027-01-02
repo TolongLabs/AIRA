@@ -10,8 +10,10 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import shlex
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import (
     CHATBOT_STATES,
@@ -180,6 +182,31 @@ def exit_for_envelope(envelope: dict) -> int:
     }.get(name, EXIT_OPERATIONAL)
 
 
+# A command that the owner is told to run, not one that a sentence only mentions.
+ADVICE = re.compile(r"((?:[Rr]un|with:|see|use|or) aira (?:setup|doctor|whatsapp (?:prepare|remove)(?: --apply)?|update"
+                    r"(?: (?:on|off|status|run|remove|bootstrap|notices(?: (?:on|off|status))?)\b)?)(?![\w-]))"
+                    # It has its installation already, or is about another one.
+                    r"(?!(?: [\w.-]+)* (?:--home|--apply|from the folder))[.,;]?")
+
+
+def name_installation(envelope: dict, chosen: str | None) -> None:
+    """Add the installation that the owner chose to each command of the advice. Without it, the command would reach
+    the one that AIRA_HOME or the locator names. No punctuation follows the path, so a copy cannot take any with it."""
+    if not chosen:
+        return
+    option = " --home " + shlex.quote(str(Path(chosen).expanduser().absolute()))
+
+    def named(text):
+        return ADVICE.sub(lambda found: found[1] + option, text)
+
+    envelope["warnings"] = [named(warning) for warning in envelope.get("warnings", [])]
+    for field in ("message", "recovery"):
+        if (envelope.get("error") or {}).get(field):
+            envelope["error"][field] = named(envelope["error"][field])
+    if (envelope.get("notices") or {}).get("apply"):
+        envelope["notices"]["apply"] = named(envelope["notices"]["apply"])
+
+
 def emit(envelope: dict, as_json: bool) -> int:
     """Write the envelope. Returns the process exit code."""
     if as_json:
@@ -333,7 +360,14 @@ def render_human(envelope: dict) -> None:
         sys.stdout.write(f"warning: {warning}\n")
     for key in ("config", "setting", "attach", "update", "updater", "notices", "backup", "agents"):
         if key in envelope:
-            sys.stdout.write(f"{key}: " + json.dumps(envelope[key], indent=2, sort_keys=True) + "\n")
+            value, command = envelope[key], None
+            if key == "updater" and value.get("next"):
+                # A command to copy: JSON would escape its quotes and its letters.
+                value = {name: item for name, item in value.items() if name != "next"}
+                command = envelope[key]["next"]
+            sys.stdout.write(f"{key}: " + json.dumps(value, indent=2, sort_keys=True) + "\n")
+            if command:
+                sys.stdout.write(f"next: {command}\n")
     if "pack" in envelope:
         render_pack_human(envelope["pack"])
     dashboard = envelope.get("dashboard")

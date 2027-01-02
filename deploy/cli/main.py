@@ -15,7 +15,8 @@ from . import (
     install, launcher, login, notices, operations, pack, prompt, start, update, whatsapp,
 )
 from .result import (
-    CommandError, args_error, conflict_error, emit, error_envelope, exit_for_envelope, ok_envelope, operational_error,
+    CommandError, args_error, conflict_error, emit, error_envelope, exit_for_envelope, name_installation, ok_envelope,
+    operational_error,
 )
 
 
@@ -396,6 +397,8 @@ def main(argv=None, repo_root=None):
     except (OSError, ValueError, compose.RunError):
         result = error_envelope(command, op, operational_error("path_unwritable", "Installation state could not be read.",
                                                                command, "Check the selected installation and permissions."))
+    if command in ("status", "update"):
+        name_installation(result, getattr(args, "home", None) or os.environ.get("AIRA_HOME"))
     reference = result["operationId"]
     component = {"setup": "setup", "update": "update", "restore": "update", "attach-hermes": "gateway",
                  "attach-web-photos": "gateway"}.get(command, "cli")

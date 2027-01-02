@@ -7,7 +7,14 @@ import { words } from '../tools/commands.js'
 /** Receipts of a commit that changed nothing: its call may run again. */
 const NOTHING_CHANGED = ['research.topic_requested', 'research.busy', 'research.no_offer', 'memory.forget_barrier']
 
-type LostReceipt = { receiptId: string; kind: string; tool: string; target: string | null; state: string | null }
+type LostReceipt = {
+  receiptId: string
+  callId: string
+  kind: string
+  tool: string
+  target: string | null
+  state: string | null
+}
 
 export interface LostWork {
   turnId: string
@@ -34,7 +41,7 @@ export function lostWork(db: Db, chatId: string, mid: string): LostWork | undefi
   if (!turn) return undefined
   const receipts = db
     .prepare(
-      `SELECT receipt_id AS receiptId, kind, tool, target, state FROM receipt
+      `SELECT receipt_id AS receiptId, call_id AS callId, kind, tool, target, state FROM receipt
        WHERE chat_id = ? AND turn_id = ? AND kind NOT IN (SELECT value FROM json_each(?))
        ORDER BY rowid`
     )
@@ -50,25 +57,48 @@ export function takeOverLostWork(db: Db, chatId: string, lost: LostWork, turnId:
   }
 }
 
+/** The place of a receipt's direct command among those of its message, from its call id. Undefined for other calls. */
+function placeOf(receipt: LostReceipt): number | undefined {
+  const found = /:command(?::(\d+))?$/.exec(receipt.callId)
+  return found ? Number(found[1] ?? 0) : undefined
+}
+
 /**
  * Splits the work of a lost turn over the commands of the repeated message. A command whose own tool committed is
- * done and answered from its receipts.
+ * done and answered from its receipts. A direct command takes the receipt of its own place: another one of the same
+ * tool can have changed nothing. The model makes the calls of the other commands, so those go by their tool.
  */
-export function committedCommands<T extends { tool: string }>(
+export function committedCommands<T extends { tool: string; kind: string }>(
   commands: readonly T[],
   receipts: readonly LostReceipt[]
 ): { done: Set<T>; answered: LostReceipt[] } {
   const done = new Set<T>()
+  const answered = new Set<LostReceipt>()
+  const byModel = receipts.filter((receipt) => placeOf(receipt) === undefined)
   const left = new Map<string, number>()
-  for (const { tool } of receipts) left.set(tool, (left.get(tool) ?? 0) + 1)
+  for (const { tool } of byModel) left.set(tool, (left.get(tool) ?? 0) + 1)
+  const direct = commands.filter((command) => command.kind === 'direct')
+  for (const [place, command] of direct.entries()) {
+    const own = receipts.filter((receipt) => placeOf(receipt) === place && receipt.tool === command.tool)
+    if (own.length > 0) done.add(command)
+    for (const receipt of own) answered.add(receipt)
+  }
+  // A command that was switched off since moves the later ones, so a receipt left over still stands for one of its tool.
+  for (const receipt of receipts) {
+    if (placeOf(receipt) === undefined || answered.has(receipt)) continue
+    const command = direct.find((item) => item.tool === receipt.tool && !done.has(item))
+    if (command) done.add(command)
+    if (direct.some((item) => item.tool === receipt.tool)) answered.add(receipt)
+  }
   for (const command of commands) {
+    if (command.kind === 'direct') continue
     const count = left.get(command.tool) ?? 0
     if (count === 0) continue
     done.add(command)
     left.set(command.tool, count - 1)
+    for (const receipt of byModel) if (receipt.tool === command.tool) answered.add(receipt)
   }
-  const tools = new Set([...done].map((command) => command.tool))
-  return { done, answered: receipts.filter((receipt) => tools.has(receipt.tool)) }
+  return { done, answered: receipts.filter((receipt) => answered.has(receipt)) }
 }
 
 const SAID: Record<string, string> = {
