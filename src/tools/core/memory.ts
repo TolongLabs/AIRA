@@ -135,6 +135,8 @@ export function forgetTool(ports: ToolPorts): ToolDefinition<z.infer<typeof forg
         memory.forgetPending(db, { chatId: context.chat.chatId })
         return {
           data: { forgotten: false, candidates },
+          // The facts stay out of the stored result, or a forgotten one would live on there.
+          stored: { forgotten: false, candidates: [] },
           receipt: { kind: 'memory.forget_barrier' }
         }
       })

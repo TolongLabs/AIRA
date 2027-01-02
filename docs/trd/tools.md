@@ -351,7 +351,8 @@ use keeps the pack voice. See [Agents MCP](agents.md#commands) for `/dev` and na
   in scheduled turns, no host schedule file write. See [standalone reminders](system.md#standalone-reminders).
 - `recall` returns 8 items and `history_search` 10. A query caps at 200 characters and note text at 500 characters.
 - `note` is checked by the judge port before the commit, outside any transaction.
-- `forget` with only a query removes nothing. It returns candidates and still commits a forget-barrier receipt.
+- `forget` with only a query removes nothing. It returns candidates and still commits a forget-barrier receipt. The
+  stored result leaves the candidates out, because it would keep the text of a fact that is then forgotten.
 - `reminder_set` needs a future ISO due time and text of at most 500 characters. `reminder_cancel` only cancels the
   sender's own active reminder. Another chat's id reads as nonexistent.
 - A failed schedule-file rewrite warns `reminder_schedule_sync_failed` and leaves the committed row. The next change

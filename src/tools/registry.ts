@@ -22,7 +22,7 @@ import { type SourceLookup, searchLookup } from '../turn/sources.js'
 import type { OfferedTool, TurnContext } from '../turn/types.js'
 import { ownedPhotoToolSchema } from './core/web.js'
 import { outcomePayload } from './outcomes.js'
-import type { Receipt, ReceiptDraft, ToolContext, ToolDefinition, ToolFailure, ToolResult } from './types.js'
+import type { CommitDraft, Receipt, ToolContext, ToolDefinition, ToolFailure, ToolResult } from './types.js'
 
 const TOOL_NAME = /^[a-z][a-z0-9_]{1,39}$/
 const EXTERNAL_TOOL_NAME = /^[a-z][a-z0-9_-]{0,31}\.[A-Za-z0-9_-]{1,64}$/
@@ -275,7 +275,8 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     if (row.tool !== def.name || row.chat_id !== chatId) {
       return { ok: false, kind: 'invalid', reason: 'call id belongs to another call' }
     }
-    const parsed = JSON.parse(row.result) as { ok: true; data: unknown; receiptId?: string }
+    const parsed = JSON.parse(row.result) as { ok: true; data: unknown; receiptId?: string; expired?: true }
+    if (parsed.expired) return { ok: false, kind: 'refused', reason: 'stored tool result has expired' }
     if (def.name === 'send_photo' && (parsed.data as { prepared?: boolean } | null)?.prepared === true) {
       return { ok: false, kind: 'refused', reason: 'a native preparation receipt is not a legacy attachment' }
     }
@@ -343,7 +344,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
     // caller was already told the call failed.
     let ended = false
 
-    const commit = <T>(write: (db: Db) => { data: T; receipt: ReceiptDraft }): { data: T; receipt: Receipt } => {
+    const commit = <T>(write: (db: Db) => CommitDraft<T>): { data: T; receipt: Receipt } => {
       if (!def.mutates) {
         throw new Error(`tool ${def.name} cannot commit because mutates is false`)
       }
@@ -358,7 +359,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
       commitCalled = true
       const out = deps.storage.tx((db) => {
         checkPhotoCommit(db)
-        const { data, receipt: draft } = write(db)
+        const { data, stored = data, receipt: draft } = write(db)
         const at = isoNow(now)
         const reused = draft.reuseReceiptId
           ? (db
@@ -387,7 +388,7 @@ export function createToolRegistry(deps: RegistryDeps): ToolRegistry {
           context.turnId,
           context.chat.chatId,
           def.name,
-          JSON.stringify({ ok: true, data, ...(reused ? { receiptId: reused.receipt_id } : {}) }),
+          JSON.stringify({ ok: true, data: stored, ...(reused ? { receiptId: reused.receipt_id } : {}) }),
           at
         )
 

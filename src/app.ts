@@ -28,7 +28,7 @@ import { createStandaloneModelStore } from './config/standalone-models.js'
 import { ensureStandaloneOwnerToken, privateCredentialsDiffer } from './config/standalone-owner.js'
 import { createStandaloneSetup } from './config/standalone-setup.js'
 import { createConfigStatus } from './config/status.js'
-import { expireFeedback, pruneFeedbackAnswers } from './feedback/store.js'
+import { expireFeedback } from './feedback/store.js'
 import { createFeedbackSync, type FeedbackSync } from './feedback/sync.js'
 import { withAttachments } from './format/attachments.js'
 import { createReplyCleaner } from './format/clean.js'
@@ -80,7 +80,7 @@ import type { MoodJudge } from './prompt/mood.js'
 import { readReplySticker, selectReplySticker, withStickers } from './prompt/stickers.js'
 import { createLogger, type Logger } from './records/logger.js'
 import { createRedactor, secretsFromEnv } from './records/redact.js'
-import { pruneRecords } from './records/retention.js'
+import { prunePrivateText, pruneRecords } from './records/retention.js'
 import { endJobRun, recordFailure, recordModelCall, startJobRun } from './records/turn-record.js'
 import { okToolsOfTurn } from './records/turn-view.js'
 import { renderNote, renderReport } from './render/render.js'
@@ -1208,6 +1208,9 @@ export async function createApp(options: AppOptions): Promise<App> {
         let feedbackExpired = 0
         try {
           feedbackExpired = storage.tx((db) => expireFeedback(db, now().toISOString()))
+          // Private text goes first and on its own: a paused or failed archive must not keep it.
+          counts = storage.tx((db) => prunePrivateText(db, config.records, now()))
+          if (counts['research_job']) schedule.sync()
           const result =
             config.archive.enabled === 'on'
               ? (
@@ -1220,7 +1223,7 @@ export async function createApp(options: AppOptions): Promise<App> {
                 )?.retention
               : pruneRecords(storage, config.records, { now })
           if (result) {
-            counts = result.counts
+            for (const [table, count] of Object.entries(result.counts)) counts[table] = (counts[table] ?? 0) + count
             // Pruning also writes a success receipt. Keep the attempt opened before work as the single run.
             storage.tx((db) => db.prepare('DELETE FROM job_run WHERE id = ?').run(result.jobRunId))
             outcome = 'ok'
@@ -1242,16 +1245,6 @@ export async function createApp(options: AppOptions): Promise<App> {
             )
           )
         } finally {
-          // Normal retention owns answer pruning. A paused or failed archive must not extend private retention.
-          if (outcome !== 'ok') {
-            const cleared = storage.tx((db) =>
-              pruneFeedbackAnswers(
-                db,
-                new Date(now().getTime() - config.records.feedbackDays * 86_400_000).toISOString()
-              )
-            )
-            counts = { ...counts, feedback_answers: (counts?.['feedback_answers'] ?? 0) + cleared }
-          }
           counts = { ...counts, feedback_expired: feedbackExpired }
           storage.tx((db) => endJobRun(db, runId, { outcome, counts }, now))
         }

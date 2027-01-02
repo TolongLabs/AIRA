@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type App, type AppOptions, createApp } from '../../src/app.js'
@@ -118,6 +119,44 @@ describe('background and judge failure records', () => {
     const { app } = await startApp(queueModel([{ text: 'Ready.' }]), { dataDir })
     expect(app.storage.read((db) => db.prepare('SELECT * FROM failure_diagnostics').all())).toEqual([])
     expect(app.storage.read((db) => db.prepare("SELECT * FROM job_run WHERE kind = 'retention'").all())).toHaveLength(2)
+  })
+
+  it('removes private text and refreshes the schedule while the disk guard pauses the archive (#762)', async () => {
+    const dataDir = tmpDir()
+    const storage = tmpStorage({ dir: dataDir })
+    const old = new Date(Date.now() - 100 * 86_400_000).toISOString()
+    const { chatId } = ensureChat(storage, { waId: 'test-chat', type: 'group' })
+    storage.tx((db) => {
+      db.prepare(
+        "INSERT INTO turn (turn_id, chat_id, sender_id, kind, state, stage, received_at, ended_at) VALUES ('old', ?, 'member', 'reply', 'failed', 'receive', ?, ?)"
+      ).run(chatId, old, old)
+      db.prepare(
+        "INSERT INTO failure_diagnostics (turn_id, request, created_at) VALUES ('old', 'invented request', ?)"
+      ).run(old)
+      db.prepare(
+        `INSERT INTO research_job (job_id, chat_id, requester_id, topic, state, payload, run_after, created_at, updated_at, ended_at)
+         VALUES ('rs_old', ?, 'member', 'invented topic', 'failed', '{}', ?, ?, ?, ?)`
+      ).run(chatId, old, old, old, old)
+    })
+    storage.close()
+    const { app } = await startApp(queueModel([{ text: 'Ready.' }]), {
+      dataDir,
+      config: (config) => {
+        config.archive.enabled = 'on'
+        config.storage.minFreeMb = Number.MAX_SAFE_INTEGER
+      }
+    })
+    const count = (table: string) => app.storage.read((db) => db.prepare(`SELECT count(*) FROM ${table}`).pluck().get())
+    expect(count('failure_diagnostics')).toBe(0)
+    expect(count('research_job')).toBe(0)
+    // Archived records wait for the archive.
+    expect(count('turn')).toBe(1)
+    expect(readFileSync(join(dataDir, 'gateway', 'schedule.json'), 'utf8')).not.toContain('rs_old')
+    const run = app.storage.read((db) =>
+      db.prepare("SELECT outcome, counts FROM job_run WHERE kind = 'retention'").get()
+    ) as { outcome: string; counts: string }
+    expect(run.outcome).toBe('paused')
+    expect(JSON.parse(run.counts)).toMatchObject({ failure_diagnostics: 1, research_job: 1 })
   })
 
   it('calls onError once and records backup_failed when a transaction inside takeSnapshot throws', async () => {

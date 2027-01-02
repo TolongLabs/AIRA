@@ -139,7 +139,6 @@ extracted either.
 | Where                                                                      | Until                                                                           |
 | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | AIRA's own replies                                                         | The window's retention, `records.windowDays`                                    |
-| The stored result of a `/forget` search, which lists matching facts        | No limit. See [Records](records.md#redaction)                                   |
 | Another message that said the same thing, and a summary of another episode | The window's retention; the summary stays until it is forgotten by its own fact |
 | Local snapshots                                                            | `backup.keepDays`                                                               |
 | The off-host copy                                                          | That repository's own prune horizon                                             |

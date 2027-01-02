@@ -28,6 +28,13 @@ export type FailureCode =
   | 'douyin_recognition_only'
 
 /** What a state change was: built by code from the committed result, never from the model's words. */
+/** What a handler commits. `stored` is kept for a repeated call in place of `data`, when `data` quotes private text. */
+export interface CommitDraft<T> {
+  data: T
+  stored?: unknown
+  receipt: ReceiptDraft
+}
+
 export interface ReceiptDraft {
   /** What happened, such as `reminder.created`. */
   kind: string
@@ -83,7 +90,7 @@ export interface ToolContext extends TurnContext {
    * The one transaction of a state change. The handler's writes, the stored result of the call and its receipt
    * commit together or not at all. A handler may call it once. Only a tool with `mutates: true` may call it.
    */
-  commit<T>(write: (db: Db) => { data: T; receipt: ReceiptDraft }): { data: T; receipt: Receipt }
+  commit<T>(write: (db: Db) => CommitDraft<T>): { data: T; receipt: Receipt }
 }
 
 export interface ToolCommand {

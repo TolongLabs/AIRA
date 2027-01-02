@@ -283,11 +283,11 @@ and when the chat's chaining, live context or active status ends. They are in sn
 
 The host's storage pool has filled before, and the old system then failed to open its database.
 
-| Level    | Condition                                 | The Core Does                                                                   |
-| -------- | ----------------------------------------- | ------------------------------------------------------------------------------- |
-| Warn     | Free space under `storage.minFreeMb`      | Alerts. Empties `cache/`. Pauses the archive job, and with it pruning           |
-| Critical | Free space under `storage.criticalFreeMb` | Alerts. Pauses memory extraction. Keeps replying and keeps writing turn records |
-| Error    | A write fails with an I/O error           | Fails that transaction, writes nothing partial, records `storage_error`, alerts |
+| Level    | Condition                                 | The Core Does                                                                                              |
+| -------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Warn     | Free space under `storage.minFreeMb`      | Alerts. Empties `cache/`. Pauses the archive job and the records that wait for it. Private text still goes |
+| Critical | Free space under `storage.criticalFreeMb` | Alerts. Pauses memory extraction. Keeps replying and keeps writing turn records                            |
+| Error    | A write fails with an I/O error           | Fails that transaction, writes nothing partial, records `storage_error`, alerts                            |
 
 Free space is checked at start-up and every `storage.checkEveryMin` minutes.
 

@@ -414,11 +414,9 @@ describe('retention pruning', () => {
     expect(result.counts['failure_diagnostics']).toBe(2)
     expect(result.counts['group_context']).toBe(1)
     // Both window messages are past the window. The newest row of the table always stays: its id is the
-    // high-water mark the memory cursors count from.
+    // high-water mark the memory cursors count from. Its text goes.
     expect(result.counts['session_message']).toBe(1)
-    expect(storage.read((db) => db.prepare('SELECT content FROM session_message').pluck().all())).toEqual([
-      'recent reply'
-    ])
+    expect(storage.read((db) => db.prepare('SELECT content FROM session_message').pluck().all())).toEqual(['[removed]'])
 
     const remainingTurns = storage.read((db) =>
       db.prepare('SELECT turn_id FROM turn ORDER BY turn_id').pluck().all()

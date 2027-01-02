@@ -163,21 +163,21 @@ No external telemetry or automatic diagnostic upload.
 
 Verbatim text is kept in these places:
 
-| Store                 | Holds                                                          | Retention                                |
-| --------------------- | -------------------------------------------------------------- | ---------------------------------------- |
-| `session_message`     | The conversation window the bot needs to work                  | `records.windowDays`                     |
-| `group_context`       | Group messages not sent to AIRA, kept for context chaining     | `records.windowDays`, at most 50 a chat  |
-| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem      | `records.diagnosticsHours`               |
-| `feedback_report`     | Zod-checked answers submitted through the feedback form        | `records.feedbackDays`                   |
-| `web_photo_*`         | Subjects, plans and drafted replies of photo requests          | Scrubbed after `records.windowDays`      |
-| `memory_item`         | Facts and summaries                                            | Until forgotten ([Memory](memory.md))    |
-| `reminder`            | The text to remind about                                       | Never pruned                             |
-| `research_job`        | The topic and the findings                                     | Never pruned                             |
-| `tool_result`         | What a tool returned, such as the facts a forget search listed | Never pruned                             |
-| `agent_*`             | Agent session content                                          | Owned by [Agents MCP](agents.md#privacy) |
+| Store                 | Holds                                                      | Retention                                                                       |
+| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `session_message`     | The conversation window the bot needs to work              | `records.windowDays`                                                            |
+| `group_context`       | Group messages not sent to AIRA, kept for context chaining | `records.windowDays`, at most 50 a chat                                         |
+| `failure_diagnostics` | The request and reply of a failed turn, for a post-mortem  | `records.diagnosticsHours`                                                      |
+| `feedback_report`     | Zod-checked answers submitted through the feedback form    | `records.feedbackDays`                                                          |
+| `web_photo_*`         | Subjects, plans and drafted replies of photo requests      | Scrubbed after `records.windowDays`                                             |
+| `memory_item`         | Facts and summaries                                        | Until forgotten ([Memory](memory.md))                                           |
+| `reminder`            | The text to remind about                                   | `records.windowDays` after it fired for the last time or was cancelled          |
+| `research_job`        | The topic and the findings                                 | `records.windowDays` after delivery; `records.retentionDays` if never delivered |
+| `tool_result`         | What a state-changing tool returned                        | Cleared after `records.windowDays`                                              |
+| `agent_*`             | Agent session content                                      | Owned by [Agents MCP](agents.md#privacy)                                        |
 
-**Gap ([#762][gap-762]):** nothing deletes `reminder`, `research_job` or `tool_result` rows, so their text stays for good. The reminder
-schema says its text is pruned with the reminder.
+A cleared `tool_result` row keeps its call id and its receipt, so a repeated call is refused and does not run again. A
+report file has no expiry of its own.
 
 ## Retention
 
@@ -187,12 +187,15 @@ Each attempt opens a `job_run` row before work and closes it with its outcome, i
 days, setting changes kept. Pruning writes its own `job_run` row with counts. Rows are exported to the archive before
 they are deleted. See [Persistence](storage.md#analytics-and-the-archive).
 
-**Gap ([#762][gap-762]):** with `archive.enabled` on, its default, nothing is pruned while the [disk guard](storage.md#disk-guard) pauses
-the archive. That includes window messages and diagnostics. Only feedback answers still expire and clear.
+The job removes the text of the stores above first, in its own transaction (`prunePrivateText`). None of it is ever
+archived. So it still goes on time while the [disk guard](storage.md#disk-guard) pauses the archive, or when an export
+fails. The other records then wait for the archive ([ADR-0302](../decisions/0302-remove-private-text-before-the-archive.md)).
+
+A quote of a message is cleared when that message leaves the window, because a later forget could not find the copy.
 
 Two rows never fall to the cutoff. A turn whose state is `running` is kept, and the newest `session_message` row
 always stays: it is the high-water mark the memory cursors count from, and an empty window table would hand out the
-same ids again. `pruneRecords` in `src/records/retention.ts` takes an optional `beforeDelete` callback, called inside
+same ids again. Its text is replaced with `[removed]` once it is older than the window. `pruneRecords` in `src/records/retention.ts` takes an optional `beforeDelete` callback, called inside
 the same transaction with each table's rows before deletion, so an archive job can export them first.
 
 Feedback answers are the exception to archival. The daily job marks unused references expired after
@@ -235,5 +238,3 @@ not become pending again.
 | Redaction                      | `src/records/redact.ts`                             |
 | Retention pruning              | `src/records/retention.ts`                          |
 | Turn view and aggregate report | `src/records/turn-view.ts`, `src/records/report.ts` |
-
-[gap-762]: https://github.com/TolongLabs/AIRA/issues/762
