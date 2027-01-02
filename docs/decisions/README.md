@@ -80,7 +80,7 @@ Where the record came from.
 ## Architecture
 
 Process boundaries, the gateway contract, turns, tools, commands, models, reply formatting, media and
-social readers. 192 records, in ID order.
+social readers. 193 records, in ID order.
 
 | ID       | Date       | Decision                                                                                | Status                                                        |
 | -------- | ---------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -194,7 +194,7 @@ social readers. 192 records, in ID order.
 | ADR-0108 | 2026-11-21 | [Require Verified Native Attachments for Group Autofetch][ADR-0108]                     | Partially superseded by [ADR-0180]                            |
 | ADR-0109 | 2026-11-21 | [Separate Media Handoff From Confirmed Delivery][ADR-0109]                              | Accepted                                                      |
 | ADR-0110 | 2026-11-22 | [Raise the TikWM Lookup Timeouts][ADR-0110]                                             | Accepted                                                      |
-| ADR-0111 | 2026-11-22 | [Use the First-Party Lemon8 Article Page][ADR-0111]                                     | Accepted                                                      |
+| ADR-0111 | 2026-11-22 | [Use the First-Party Lemon8 Article Page][ADR-0111]                                     | Superseded by [ADR-0301]                                      |
 | ADR-0112 | 2026-11-22 | [Recognise Verified Douyin Routes at T0][ADR-0112]                                      | Accepted                                                      |
 | ADR-0113 | 2026-11-22 | [Recognise Xiaohongshu and Rednote Links at T0][ADR-0113]                               | Accepted, superseded by [ADR-0114] when the mirror is enabled |
 | ADR-0114 | 2026-11-22 | [Promote Rednote to an Opt-In Apify Mirror][ADR-0114]                                   | Accepted                                                      |
@@ -272,10 +272,11 @@ social readers. 192 records, in ID order.
 | ADR-0273 | 2027-01-01 | [Read X Posts Through vxTwitter Second][ADR-0273]                                       | Accepted                                                      |
 | ADR-0274 | 2027-01-01 | [Read the Reddit Archive After a Rate Limit][ADR-0274]                                  | Accepted                                                      |
 | ADR-0294 | 2027-01-01 | [Run a Lost Message Once on Its Repeat][ADR-0294]                                       | Accepted                                                      |
-| ADR-0295 | 2027-01-01 | [Read Named-Page Pfbid Links and Record a Bot Check][ADR-0295]                          | Accepted                                                      |
+| ADR-0295 | 2027-01-01 | [Read Named-Page Pfbid Links and Record a Bot Check][ADR-0295]                          | Accepted, partly superseded by [ADR-0301]                     |
 | ADR-0296 | 2027-01-01 | [Give the Plain Reason a Post Sends Nothing][ADR-0296]                                  | Accepted                                                      |
 | ADR-0297 | 2027-01-01 | [Alert Only When an Unreadable Page Costs the Member][ADR-0297]                         | Accepted                                                      |
 | ADR-0298 | 2027-01-01 | [Count Only a Real Not-There Answer for a Made-Up Post][ADR-0298]                       | Accepted                                                      |
+| ADR-0301 | 2027-01-03 | [Stop Reading Lemon8 Posts][ADR-0301]                                                   | Accepted                                                      |
 
 [ADR-0185]: 0185-let-a-pack-switch-off-bubble-capitals.md
 [ADR-0188]: 0188-use-a-fail-closed-standalone-hermes-adapter.md
@@ -469,6 +470,7 @@ social readers. 192 records, in ID order.
 [ADR-0296]: 0296-give-the-plain-reason-a-post-sends-nothing.md
 [ADR-0297]: 0297-alert-only-when-an-unreadable-page-costs-the-member.md
 [ADR-0298]: 0298-count-only-a-real-not-there-answer-for-a-made-up-post.md
+[ADR-0301]: 0301-stop-reading-lemon8-posts.md
 
 ## Data
 

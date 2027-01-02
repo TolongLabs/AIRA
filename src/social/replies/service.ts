@@ -43,7 +43,6 @@ const FETCHERS: Record<SocialPlatform, ReplyFetcher> = {
   bilibili: fetchBilibiliReplies,
   threads: fetchThreadsReplies,
   facebook: async () => failed('facebook', 'unsupported'),
-  lemon8: async () => failed('lemon8', 'unsupported'),
   rednote: async () => failed('rednote', 'unsupported'),
   douyin: async () => failed('douyin', 'unsupported'),
   linkedin: async () => failed('linkedin', 'unsupported')

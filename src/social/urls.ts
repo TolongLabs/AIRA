@@ -11,7 +11,6 @@ export type SocialPlatform =
   | 'bilibili'
   | 'threads'
   | 'facebook'
-  | 'lemon8'
   | 'rednote'
   | 'douyin'
   | 'linkedin'
@@ -27,7 +26,6 @@ export const PLATFORM_NAME: Record<SocialPlatform, string> = {
   instagram: 'Instagram',
   facebook: 'Facebook',
   bilibili: 'Bilibili',
-  lemon8: 'Lemon8',
   rednote: 'Rednote',
   douyin: 'Douyin',
   linkedin: 'LinkedIn'
@@ -61,7 +59,6 @@ const HOSTS: Record<SocialPlatform, string[]> = {
   bilibili: ['bilibili.com', 'b23.tv'],
   threads: ['threads.com', 'threads.net'],
   facebook: ['facebook.com', 'fb.watch'],
-  lemon8: ['lemon8-app.com'],
   rednote: ['xiaohongshu.com', 'rednote.com', 'xhslink.com', 'xhslink.cn'],
   douyin: ['douyin.com', 'iesdouyin.com'],
   linkedin: ['linkedin.com', 'lnkd.in']
@@ -378,28 +375,6 @@ function parseFacebook(url: URL, host: string, unknown: boolean): SocialPostTarg
   return null
 }
 
-// Lemon8 is read on its own hosts only. A post is `www.lemon8-app.com/@handle/{19-digit id}`, or the same path on the
-// apex `lemon8-app.com`; both name the www address. Its handle is written with `@` or `%40`. Shares name a code on
-// their own host: `s.lemon8-app.com/s/{code}` and `v.lemon8-app.com/al/{code}`.
-function parseLemon8(url: URL, host: string): SocialPostTarget | null {
-  if (host === 'www.lemon8-app.com' || host === 'lemon8-app.com') {
-    const match = url.pathname.replace(/%40/gi, '@').match(/^\/@([\w.]+)\/(\d{19})\/?$/)
-    if (!match) return null
-    const [, profile = '', id = ''] = match
-    const post = target('lemon8', id, `https://www.lemon8-app.com/@${profile}/${id}`, profile)
-    return { ...post, lookupKey: `lemon8:${profile.toLowerCase()}:${id}` }
-  }
-  if (host === 's.lemon8-app.com') {
-    const code = url.pathname.match(/^\/s\/([a-z0-9]+)\/?$/i)?.[1]
-    return code ? shareTarget('lemon8', code, `https://s.lemon8-app.com/s/${code}`, `lemon8:s:${code}`) : null
-  }
-  if (host === 'v.lemon8-app.com') {
-    const code = url.pathname.match(/^\/al\/([a-z0-9]+)\/?$/i)?.[1]
-    return code ? shareTarget('lemon8', code, `https://v.lemon8-app.com/al/${code}`, `lemon8:v:${code}`) : null
-  }
-  return null
-}
-
 // Rednote (Xiaohongshu) is read on its own hosts only. A note is `/explore/{24-hex}` or `/discovery/item/{24-hex}` on
 // apex or www of xiaohongshu.com and rednote.com, normalized to www.xiaohongshu.com/explore/{id}. Short links on
 // xhslink.com (`/{code}` or `/o/{code}`) and xhslink.cn (`/o/{code}`) resolve via the guarded share resolver.
@@ -506,8 +481,6 @@ function parseFor(platform: SocialPlatform, url: URL, host: string, unknown: boo
       return parseThreads(url, unknown)
     case 'facebook':
       return parseFacebook(url, host, unknown)
-    case 'lemon8':
-      return parseLemon8(url, host)
     case 'rednote':
       return parseRednote(url, host)
     case 'douyin':

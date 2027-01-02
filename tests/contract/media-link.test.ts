@@ -2623,13 +2623,13 @@ it('keeps the attempts of a lookup that ran out of time', async () => {
   expect(seen).toEqual({ attempts: [{ readerId: 'x.fxtwitter', ok: false, reason: 'timeout', ms: 50 }] })
 })
 
-describe('lemon8 intake download policy', () => {
-  const LEMON8_IMG = 'https://p16-lemon8-cross-sign.tiktokcdn.com/tos-maliva-i-avgv0qqbbk-jp/abc123.webp'
-  const LEMON8_CLIP = 'https://v16-lemon8.tiktokcdn.com/tos-maliva-v-avgv0qqbbk-jp/clip012.mp4'
+describe('TikTok CDN download policy', () => {
+  const CDN_IMG = 'https://p16-sign.tiktokcdn.com/tos-maliva-i-avgv0qqbbk-jp/abc123.webp'
+  const CDN_CLIP = 'https://v16.tiktokcdn.com/tos-maliva-v-avgv0qqbbk-jp/clip012.mp4'
 
-  it('does not classify Lemon8 CDN bytes as a TikTok mirror asset', () => {
-    for (const url of [LEMON8_IMG, LEMON8_CLIP]) {
-      expect(enabledMirrorAsset(url, 'lemon8', { tiktok: 'read_and_group' })).toBe(false)
+  it('does not classify a file of another platform on that CDN as a TikTok mirror asset', () => {
+    for (const url of [CDN_IMG, CDN_CLIP]) {
+      expect(enabledMirrorAsset(url, 'threads', { tiktok: 'read_and_group' })).toBe(false)
       expect(enabledMirrorAsset(url, 'tiktok', { tiktok: 'read_and_group' })).toBe(true)
       expect(enabledMirrorAsset(url, 'tiktok', { tiktok: 'off' })).toBe(false)
     }
@@ -2638,13 +2638,13 @@ describe('lemon8 intake download policy', () => {
   it('passes the source platform into the intake downloader', async () => {
     const download = vi.fn(async () => ({ data: Buffer.from('image-bytes'), contentType: 'image/jpeg' }))
     const post = makePost({
-      platform: 'lemon8',
-      id: '7234567890123456789',
-      canonicalUrl: 'https://www.lemon8-app.com/@sample/7234567890123456789',
-      target: makeTarget('lemon8', '7234567890123456789'),
+      platform: 'threads',
+      id: 'Example1234',
+      canonicalUrl: 'https://www.threads.com/@sample/post/Example1234',
+      target: makeTarget('threads', 'Example1234'),
       photoCount: 1,
-      photoUrls: [LEMON8_IMG],
-      imageUrl: LEMON8_IMG
+      photoUrls: [CDN_IMG],
+      imageUrl: CDN_IMG
     })
     const watcher: MediaWatcher = {
       async watch(file) {
@@ -2667,12 +2667,12 @@ describe('lemon8 intake download policy', () => {
     const result = await reader.read(['https://x.com/testuser/status/99'], 5000, { media: true, social: true })
     expect(result.links?.[0]?.reading?.description).toContain('Shows image/jpeg')
     expect(download).toHaveBeenCalledWith(
-      LEMON8_IMG,
+      CDN_IMG,
       expect.any(AbortSignal),
       expect.any(Number),
       undefined,
       undefined,
-      'lemon8'
+      'threads'
     )
   })
 })

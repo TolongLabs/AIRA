@@ -3,7 +3,6 @@ import type { ReaderResult, SocialReader } from './chain.js'
 import { isFacebookPrivateGroupPage, parseFacebookPage } from './facebook.js'
 import { type Lookup, publicAddress } from './fetch.js'
 import { parseInstagramPageResult } from './instagram.js'
-import { isLemon8BotCheck, parseLemon8Page } from './lemon8.js'
 import { fetchPostPage, META_PAGE_HEADERS, pageHoldsPost } from './meta.js'
 import { createMirrorReader, createTikTokApifyReader, type MirrorPlatform } from './mirror-readers.js'
 import {
@@ -219,11 +218,6 @@ const adapters: Record<SocialPlatform, PlatformAdapter> = {
     group: ['video'],
     extractorRequired: true,
     readers: (_, env) => [ytDlpReader(env)]
-  },
-  lemon8: {
-    read: ['text', 'preview', 'photos', 'video'],
-    group: ['photos', 'video'],
-    readers: (_, env) => [lemon8PageReader(env)]
   },
   rednote: {
     read: ['text', 'preview', 'photos', 'video'],
@@ -582,94 +576,6 @@ function facebookPageReader(
         }
         onGated()
         return { ok: false, reason: 'gated' }
-      } catch {
-        return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'network_error' }
-      }
-    }
-  }
-}
-
-const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
-const LEMON8_ORIGIN = 'https://www.lemon8-app.com'
-const LEMON8_REGION = /^[a-z]{2}$/i
-
-/** The two-letter `region` of a URL, or null. The caller adds nothing else from a URL. */
-function lemon8Region(value: string | undefined): string | null {
-  if (!value) return null
-  let region: string | null
-  try {
-    region = new URL(value).searchParams.get('region')
-  } catch {
-    return null
-  }
-  return region && LEMON8_REGION.test(region) ? region : null
-}
-
-/** A post's address on `base`, with only its two-letter region added. Tracking parameters never reach the page. */
-function lemon8Address(base: string, region: string | null): URL {
-  const url = new URL(base)
-  if (region) url.searchParams.set('region', region)
-  return url
-}
-
-/**
- * The page of a Lemon8 post, requested with the region its address carries. One redirect is followed, and only to the
- * www address of the same post and author, keeping its handle case and a two-letter region. A self-redirect, another
- * post, an invalid region or a second redirect yields null. Every body that is not read is released.
- */
-async function fetchLemon8Page(
-  fetcher: typeof fetch,
-  target: SocialPostTarget,
-  signal: AbortSignal
-): Promise<Response | null> {
-  const requested = lemon8Address(target.canonicalUrl, lemon8Region(target.originalUrl))
-  const first = await fetcher(requested, { headers: META_PAGE_HEADERS, signal })
-  if (!REDIRECT_STATUSES.has(first.status)) return first
-  await first.body?.cancel()
-  const location = first.headers.get('location')
-  if (!location) return null
-  let next: URL
-  try {
-    next = new URL(location, requested)
-  } catch {
-    return null
-  }
-  if (next.origin !== LEMON8_ORIGIN || next.username || next.password) return null
-  const named = parseOfficialSocialPostUrl(next.href)
-  if (!named || named.lookupKey !== target.lookupKey) return null
-  const region = lemon8Region(next.href)
-  if (!region) return null
-  const followed = lemon8Address(named.canonicalUrl, region)
-  if (followed.href === requested.href) return null
-  const second = await fetcher(followed, { headers: META_PAGE_HEADERS, signal })
-  if (REDIRECT_STATUSES.has(second.status)) {
-    await second.body?.cancel()
-    return null
-  }
-  return second
-}
-
-/** Lemon8's logged-out article page: text, author, photos and video. There is no extractor fallback. */
-function lemon8PageReader(env: ReaderEnv): SocialReader {
-  return {
-    id: 'lemon8.page',
-    kind: 'page_meta',
-    provides: ALL_FIELDS,
-    timeoutMs: env.httpTimeoutMs,
-    isConfigured: () => true,
-    async read(target, ctx): Promise<ReaderResult> {
-      try {
-        const response = await fetchLemon8Page(ctx.fetcher, target, ctx.signal)
-        if (!response) return { ok: false, reason: 'redirect' }
-        if (!response.ok) {
-          await response.body?.cancel()
-          return { ok: false, reason: `http_${response.status}` }
-        }
-        const html = await response.text()
-        const post = parseLemon8Page(html, target, ctx.maxTextChars)
-        if (post) return { ok: true, post }
-        // A bot check is a refusal. It is never solved or worked around.
-        return { ok: false, reason: isLemon8BotCheck(html) ? 'bot_check' : 'no_post_data' }
       } catch {
         return { ok: false, reason: ctx.signal.aborted ? 'timeout' : 'network_error' }
       }

@@ -1,7 +1,7 @@
 # ADR-0295: Read Named-Page Pfbid Links and Record a Bot Check
 
 - **Date:** 2027-01-01
-- **Status:** Accepted
+- **Status:** Accepted, partly superseded by [ADR-0301](0301-stop-reading-lemon8-posts.md)
 - **Group:** [Architecture](README.md#architecture)
 
 ## Decision
